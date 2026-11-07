@@ -1,0 +1,15 @@
+{
+  "applicationId": "b4da2d5e-5275-475c-9431-88e7cd9303a1",
+  "applicationName": "Workshop Desk Evaluation",
+  "targetUri": "http://127.0.0.1:4174/",
+  "controlCount": 19,
+  "controlsWithSelectors": 17,
+  "dynamicControls": [
+    "Request Rows",
+    "Review Request"
+  ],
+  "pageResponds": true,
+  "httpStatus": 200,
+  "contentSha256": "315F509AFA14BDC387755386010CBCAE5AB09D054227A9C40B100D80A42C6E23",
+  "controlManifestSha256": "1996A1780A9EE38317FA3F1E86CEB2DEF1D100403F79B5068373319250459A66"
+}

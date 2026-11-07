@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "applicationHint": "Store",
+  "applicationAliases": {
+    "Store": "37f75783-264b-4f77-9948-6d1c286b7e6d"
+  },
+  "controlAliases": {
+    "Email field": [
+      "37f75783-264b-4f77-9948-6d1c286b7e6d/2ea2a6f8-2a35-4352-b202-1f779177744d@1.0"
+    ]
+  },
+  "dataNotes": "Repeat with Email values first@example.invalid and second@example.invalid.",
+  "steps": [
+    {
+      "instructionId": "step-1",
+      "order": 1,
+      "text": "Fill the Email field with the current row's Email value."
+    },
+    {
+      "instructionId": "step-2",
+      "order": 2,
+      "text": "Assert that the Email field contains that row's Email value."
+    },
+    {
+      "instructionId": "step-3",
+      "order": 3,
+      "text": "Check whether the captured Submit button is enabled."
+    },
+    {
+      "instructionId": "step-4",
+      "order": 4,
+      "text": "If Submit is enabled, click it; otherwise fail the test."
+    }
+  ]
+}

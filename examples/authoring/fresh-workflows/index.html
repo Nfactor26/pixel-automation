@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workshop Desk — Authoring Evaluation</title>
+<style>
+body{font:16px/1.45 system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#182433}section{border:1px solid #ccd5df;border-radius:10px;padding:1rem;margin:1rem 0}label{display:block;margin:.55rem 0}input,select{padding:.5rem;min-width:16rem}button{padding:.5rem .8rem;margin:.2rem}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;border-bottom:1px solid #ccd5df;text-align:left}.notice{padding:.6rem;background:#edf7ee} [hidden]{display:none!important}
+</style></head>
+<body>
+<h1>Workshop Desk</h1><p>Local demonstration app for Pixel Automation authoring evaluations. Data exists only in this page session.</p>
+<section aria-labelledby="request-title"><h2 id="request-title">Workshop requests</h2>
+<label>Customer name <input id="customer-name" autocomplete="off"></label>
+<label>Contact email <input id="contact-email" type="email" autocomplete="off"></label>
+<label>Workshop <select id="workshop"><option value="">Choose a workshop</option><option>Screen Printing</option><option>Woodworking</option><option>Clay Basics</option></select></label>
+<label>Seats <input id="seat-count" type="number" min="1" max="8" value="1"></label>
+<label><input id="terms" type="checkbox"> I agree to the workshop terms</label>
+<button id="submit-request" disabled>Submit request</button>
+<p id="request-error" role="alert" hidden></p><p id="request-success" class="notice" role="status" hidden></p>
+</section>
+<section aria-labelledby="queue-title"><h2 id="queue-title">Request queue</h2>
+<label>Search requests <input id="queue-search" autocomplete="off"></label>
+<p>Visible requests: <strong id="visible-count">0</strong></p>
+<table><thead><tr><th>Customer</th><th>Email</th><th>Workshop</th><th>Seats</th><th>State</th><th>Action</th></tr></thead><tbody id="request-rows"></tbody></table>
+<p id="empty-queue">No requests match the search.</p>
+</section>
+<section aria-labelledby="review-title"><h2 id="review-title">Request review</h2>
+<p>Selected request: <span id="selected-request">None</span></p>
+<label>Decision <select id="decision"><option value="">Choose a decision</option><option value="approved">Approve</option><option value="waitlist">Waitlist</option></select></label>
+<button id="save-decision" disabled>Save decision</button>
+<p id="decision-result" class="notice" role="status" hidden></p>
+</section>
+<section aria-labelledby="load-title"><h2 id="load-title">Availability</h2><p id="availability-loading">Checking workshop availability…</p><p id="availability-ready" hidden>Availability updated for today.</p></section>
+<script>
+(()=>{
+ const $=s=>document.querySelector(s), rows=[];let selected=null;
+ const formFields=['#customer-name','#contact-email','#workshop','#seat-count','#terms'];
+ function refresh(){const q=$('#queue-search').value.trim().toLowerCase(),shown=rows.filter(r=>!q||Object.values(r).some(v=>String(v).toLowerCase().includes(q)));$('#request-rows').replaceChildren(...shown.map(r=>{const tr=document.createElement('tr');tr.dataset.email=r.email;for(const v of [r.name,r.email,r.workshop,r.seats,r.state]){const td=document.createElement('td');td.textContent=v;tr.append(td)}const td=document.createElement('td'),b=document.createElement('button');b.textContent='Review';b.setAttribute('aria-label','Review '+r.email);b.addEventListener('click',()=>{selected=r;$('#selected-request').textContent=r.email;$('#decision').value='';$('#decision-result').hidden=true});td.append(b);tr.append(td);return tr}));$('#visible-count').textContent=shown.length;$('#empty-queue').hidden=shown.length>0;}
+ function ready(){const valid=$('#customer-name').value.trim()&&$('#contact-email').validity.valid&&$('#contact-email').value&&$('#workshop').value&&Number($('#seat-count').value)>=1&&Number($('#seat-count').value)<=8&&$('#terms').checked;$('#submit-request').disabled=!valid;}
+ formFields.forEach(s=>$(s).addEventListener('input',ready));formFields.forEach(s=>$(s).addEventListener('change',ready));
+ $('#submit-request').addEventListener('click',()=>{const email=$('#contact-email').value.trim().toLowerCase();if(rows.some(r=>r.email===email)){$('#request-error').textContent='A request already exists for this email.';$('#request-error').hidden=false;$('#request-success').hidden=true;return}const r={name:$('#customer-name').value.trim(),email,workshop:$('#workshop').value,seats:Number($('#seat-count').value),state:'Pending'};rows.push(r);$('#request-error').hidden=true;$('#request-success').textContent='Request saved for '+r.name+'.';$('#request-success').hidden=false;refresh()});
+ $('#queue-search').addEventListener('input',refresh);
+ $('#decision').addEventListener('change',()=>$('#save-decision').disabled=!selected||!$('#decision').value);
+ $('#save-decision').addEventListener('click',()=>{if(!selected)return;selected.state=$('#decision').value==='approved'?'Approved':'Waitlist';$('#decision-result').textContent='Decision saved: '+selected.state+'.';$('#decision-result').hidden=false;refresh()});
+ setTimeout(()=>{$('#availability-loading').hidden=true;$('#availability-ready').hidden=false},900);
+ refresh();
+})();
+</script></body></html>

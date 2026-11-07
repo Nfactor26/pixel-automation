@@ -1,0 +1,122 @@
+{
+  "applicationId": "b4da2d5e-5275-475c-9431-88e7cd9303a1",
+  "applicationName": "Workshop Desk Evaluation",
+  "targetUri": "http://127.0.0.1:4174/",
+  "controls": [
+    {
+      "id": "8309fcbf-e0b3-4cd4-98de-7556032bf799",
+      "name": "Customer Name",
+      "selector": "#customer-name",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/8309fcbf-e0b3-4cd4-98de-7556032bf799@1.0"
+    },
+    {
+      "id": "02d0d10a-893a-48aa-9567-c5985e56d0aa",
+      "name": "Contact Email",
+      "selector": "#contact-email",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/02d0d10a-893a-48aa-9567-c5985e56d0aa@1.0"
+    },
+    {
+      "id": "0cc2f45b-6303-43f8-a725-2b2826a53412",
+      "name": "Workshop",
+      "selector": "#workshop",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/0cc2f45b-6303-43f8-a725-2b2826a53412@1.0"
+    },
+    {
+      "id": "6dbc34d8-6a58-42d7-8d0f-4d69056f90ab",
+      "name": "Seat Count",
+      "selector": "#seat-count",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/6dbc34d8-6a58-42d7-8d0f-4d69056f90ab@1.0"
+    },
+    {
+      "id": "39a85c11-88db-4caa-8c21-39bb698c64f6",
+      "name": "Terms Checkbox",
+      "selector": "#terms",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/39a85c11-88db-4caa-8c21-39bb698c64f6@1.0"
+    },
+    {
+      "id": "a2e9add7-0ad6-4605-ba88-fd7191f08ae5",
+      "name": "Submit Request",
+      "selector": "#submit-request",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/a2e9add7-0ad6-4605-ba88-fd7191f08ae5@1.0"
+    },
+    {
+      "id": "61e174ee-9685-4bd3-9480-2d643e150886",
+      "name": "Request Error",
+      "selector": "#request-error",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/61e174ee-9685-4bd3-9480-2d643e150886@1.0"
+    },
+    {
+      "id": "cfbcccd8-eb12-4c7d-88c7-bf4f5aa75c43",
+      "name": "Request Success",
+      "selector": "#request-success",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/cfbcccd8-eb12-4c7d-88c7-bf4f5aa75c43@1.0"
+    },
+    {
+      "id": "4f56dcd1-f9b9-410e-b18e-216b1466b4f9",
+      "name": "Queue Search",
+      "selector": "#queue-search",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/4f56dcd1-f9b9-410e-b18e-216b1466b4f9@1.0"
+    },
+    {
+      "id": "f23de12f-e1e7-4c7b-8c80-b1fdd1ee7d4c",
+      "name": "Visible Request Count",
+      "selector": "#visible-count",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/f23de12f-e1e7-4c7b-8c80-b1fdd1ee7d4c@1.0"
+    },
+    {
+      "id": "27fb621b-3add-4b55-8141-2458ed1acf9a",
+      "name": "Request Rows",
+      "selector": "#request-rows tr",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/27fb621b-3add-4b55-8141-2458ed1acf9a@1.0"
+    },
+    {
+      "id": "353dab9d-ffa3-424e-bf03-2ede084ee146",
+      "name": "Review Request",
+      "selector": "button[aria-label^='Review ']",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/353dab9d-ffa3-424e-bf03-2ede084ee146@1.0"
+    },
+    {
+      "id": "ed70f91e-488b-4a90-9991-dc094cea46ee",
+      "name": "Selected Request",
+      "selector": "#selected-request",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/ed70f91e-488b-4a90-9991-dc094cea46ee@1.0"
+    },
+    {
+      "id": "b38e8d33-bcb8-4123-9944-9970a2e62a53",
+      "name": "Decision",
+      "selector": "#decision",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/b38e8d33-bcb8-4123-9944-9970a2e62a53@1.0"
+    },
+    {
+      "id": "c2d1c8c6-ec7c-4c99-9b72-81d340fc96aa",
+      "name": "Save Decision",
+      "selector": "#save-decision",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/c2d1c8c6-ec7c-4c99-9b72-81d340fc96aa@1.0"
+    },
+    {
+      "id": "be719848-c246-48df-8b48-6937f49e6065",
+      "name": "Decision Result",
+      "selector": "#decision-result",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/be719848-c246-48df-8b48-6937f49e6065@1.0"
+    },
+    {
+      "id": "0937c692-d187-499e-9c0f-9ca478281def",
+      "name": "Availability Loading",
+      "selector": "#availability-loading",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/0937c692-d187-499e-9c0f-9ca478281def@1.0"
+    },
+    {
+      "id": "ed0d847e-052f-4e02-8484-8646f62d1dcc",
+      "name": "Availability Ready",
+      "selector": "#availability-ready",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/ed0d847e-052f-4e02-8484-8646f62d1dcc@1.0"
+    },
+    {
+      "id": "803ef2ce-747f-4a3d-b32a-dda6af6585f7",
+      "name": "Empty Queue",
+      "selector": "#empty-queue",
+      "alias": "b4da2d5e-5275-475c-9431-88e7cd9303a1/803ef2ce-747f-4a3d-b32a-dda6af6585f7@1.0"
+    }
+  ]
+}
+

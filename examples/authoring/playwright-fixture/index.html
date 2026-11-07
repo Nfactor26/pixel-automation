@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixel Playwright Authoring Fixture</title>
+  <style>
+    body { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; color: #1c2430; }
+    section { border: 1px solid #cbd2dc; border-radius: .5rem; padding: 1rem 1.25rem; margin: 1rem 0; }
+    label { display: block; margin-bottom: .25rem; }
+    input { padding: .5rem; min-width: 18rem; }
+    button { padding: .5rem .8rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Pixel Playwright Authoring Fixture</h1>
+  <p>This local page exposes stable controls for authoring and validating Playwright steps.</p>
+
+  <section aria-labelledby="matching-heading">
+    <h2 id="matching-heading">Text matching</h2>
+    <p id="status-exact">Order [42]</p>
+    <p id="status-pattern">ORDER 9</p>
+  </section>
+
+  <section aria-labelledby="form-heading">
+    <h2 id="form-heading">Input and disabled state</h2>
+    <label for="email-input">Email</label>
+    <input id="email-input" type="email" value="" autocomplete="off">
+    <p><button id="disabled-submit" type="button" disabled>Submit (disabled)</button></p>
+    <p><button id="enabled-submit" type="button">Submit</button></p>
+    <p id="submit-event" aria-live="polite">No submit click recorded.</p>
+  </section>
+
+  <section aria-labelledby="delay-heading">
+    <h2 id="delay-heading">Delayed visibility</h2>
+    <p id="busy-indicator">Loading fixture data…</p>
+    <p id="ready-message" hidden>Fixture data is ready</p>
+  </section>
+
+  <script>
+    document.querySelector('#enabled-submit').addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      document.querySelector('#submit-event').textContent = 'Button received ' + (event.button === 2 ? 'right' : 'non-right') + ' click';
+    });
+    // Deliberately delayed, but deterministic enough for a 2-second wait assertion.
+    window.setTimeout(() => {
+      document.querySelector('#busy-indicator').hidden = true;
+      document.querySelector('#ready-message').hidden = false;
+    }, 1200);
+  </script>
+</body>
+</html>
+

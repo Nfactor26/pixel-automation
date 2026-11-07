@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(WindowsTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Pixel.Automation.Core/Pixel.Automation.Core.csproj" />
+    <ProjectReference Include="../Pixel.Automation.Core.Components/Pixel.Automation.Core.Components.csproj" />
+    <ProjectReference Include="../Pixel.Automation.RunTime/Pixel.Automation.RunTime.csproj" />
+    <ProjectReference Include="../Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.csproj" />
+    <ProjectReference Include="../Pixel.Automation.UIA.Components/Pixel.Automation.UIA.Components.csproj" />
+    <ProjectReference Include="../Pixel.Automation.IO.Components/Pixel.Automation.IO.Components.csproj" />
+    <ProjectReference Include="../Pixel.Automation.Scripting.Components/Pixel.Automation.Scripting.Components.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="$(MicrosoftCodeAnalysisCSharpScriptingVersion)" />
+    <PackageReference Include="Dawn.Guard" Version="$(DawnGuardVersion)" />
+    <PackageReference Include="Polly" Version="$(PollyVersion)" />
+    <PackageReference Include="Serilog" Version="$(SerilogVersion)" />
+  </ItemGroup>
+</Project>
+
+
