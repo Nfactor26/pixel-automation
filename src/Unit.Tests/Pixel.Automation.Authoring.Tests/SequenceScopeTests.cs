@@ -1,4 +1,5 @@
 using NUnit.Framework;
+using System.Text.RegularExpressions;
 using Pixel.Automation.Authoring;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Components.Sequences;
@@ -164,6 +165,9 @@ public class SequenceScopeTests
             directory = directory.Parent;
         Assert.That(directory, Is.Not.Null, "Cannot locate the repository smoke example.");
         var example = SpecJson.Read<AutomationSpec>(Path.Combine(directory!.FullName, "examples/authoring/pixel-identity-smoke.json"));
+        Assert.That(example.DataModels.Keys, Is.EquivalentTo(new[] { "ProcessDataModel.cs", "RegistrationRow.cs" }));
+        Assert.That(example.DataModels.Values.All(source => Regex.Matches(source, @"\bclass\s+").Count == 1), Is.True,
+            "Keep each top-level data model class in its own source file.");
         var steps = example.Fixtures.Single().Tests.Single().Steps;
         Assert.That(steps, Has.Count.EqualTo(2));
         Assert.That(steps.All(s => s.Component == typeof(SequenceEntity).FullName && !string.IsNullOrWhiteSpace(s.Name)

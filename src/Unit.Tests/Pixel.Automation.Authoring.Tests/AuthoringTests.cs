@@ -17,11 +17,17 @@ public class AuthoringTests
     internal static AutomationSpec Example() => new()
     {
         Name = "Authoring Smoke", Namespace = "Pixel.Generated.Smoke",
-        DataModels = new() { ["Models.cs"] = """
+        DataModels = new()
+        {
+            ["ProcessDataModel.cs"] = """
 namespace Pixel.Generated.Smoke;
 public class ProcessDataModel { }
+""",
+            ["Row.cs"] = """
+namespace Pixel.Generated.Smoke;
 public class Row { public bool DeleteFile { get; set; } public string FilePath { get; set; } = ""; }
-""" },
+"""
+        },
         DataSources = [new() { Key = "rows", Name = "Rows", RowType = "Pixel.Generated.Smoke.Row",
             Code = "System.Collections.Generic.IEnumerable<Row> GetDataRows() { yield return new Row { DeleteFile = true }; yield return new Row { DeleteFile = false }; }" }],
         Fixtures = [new() { Key = "fixture", Name = "Fixture", Tests = [new() {

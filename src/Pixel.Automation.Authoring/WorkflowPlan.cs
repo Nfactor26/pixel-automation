@@ -89,8 +89,9 @@ public static class WorkflowPlanCompiler
         if (!dataModels.Values.Any(source => Regex.IsMatch(source,
                 @"\b(class|struct|record)\s+ProcessDataModel\b", RegexOptions.CultureInvariant)))
         {
-            var file = "ProcessDataModel.Generated.cs";
-            while (dataModels.ContainsKey(file)) file = "Generated." + file;
+            const string file = "ProcessDataModel.cs";
+            if (dataModels.ContainsKey(file))
+                throw new AuthoringException("MODEL_FILE_CONFLICT", "ProcessDataModel.cs is present but does not define ProcessDataModel.");
             dataModels[file] = $"namespace {plan.Namespace}; public class ProcessDataModel {{ }}";
         }
         var dataSources = AutomationSpecDefaults.EnsureDefaultEmptyDataSource(plan.DataSources);

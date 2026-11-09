@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Interfaces;
@@ -35,9 +36,15 @@ public sealed class AuthoringContext
             var root = doc.RootElement;
             if (root.TryGetProperty("IsDeleted", out var deleted) && deleted.GetBoolean()) continue;
             var app = root.GetProperty("ApplicationDetails");
-            if (!app.GetProperty("$type").GetString()!.Contains("Pixel.Automation.Web.Playwright.Components.WebApplication,")) continue;
+            var applicationType = app.GetProperty("$type").GetString()!;
+            if (!applicationType.Contains("Pixel.Automation.Web.Playwright.Components.WebApplication,") &&
+                !applicationType.Contains("Pixel.Automation.UIA.Components.WinApplication,")) continue;
             var id = app.GetProperty("ApplicationId").GetString()!;
-            context.Applications.Add(new(id, id, app.GetProperty("ApplicationName").GetString()!, file));
+            var screens = root.TryGetProperty("Screens", out var screenArray) && screenArray.ValueKind == JsonValueKind.Array
+                ? screenArray.EnumerateArray().Select(s => new ScreenResource(s.GetProperty("ScreenName").GetString()!, s.GetProperty("ScreenId").GetString()!)).ToList()
+                : [];
+            context.Applications.Add(new(id, id, app.GetProperty("ApplicationName").GetString()!, file)
+                { Screens = screens, Type = applicationType });
             var controlsPath = Path.Combine(Path.GetDirectoryName(file)!, "Controls");
             if (!Directory.Exists(controlsPath)) continue;
             foreach (var controlFile in EnumerateFilesWithoutLinks(controlsPath, "*.dat"))
@@ -49,8 +56,21 @@ public sealed class AuthoringContext
                 var version = control.GetProperty("Version").GetString()!;
                 ValidateCapturePath(context.ApplicationsDirectory, controlFile, id, controlId, version,
                     id + "/" + controlId + "@" + version);
+                var nativeDetails = control.TryGetProperty("ControlDetails", out var details) ? details : default;
+                var nativeType = nativeDetails.ValueKind == JsonValueKind.Object && nativeDetails.TryGetProperty("$type", out var nativeTypeElement)
+                    ? nativeTypeElement.GetString() ?? "unknown" : "unknown";
+                var screen = screens.FirstOrDefault(s =>
+                {
+                    var nativeScreen = screenArray.EnumerateArray().FirstOrDefault(item => item.GetProperty("ScreenId").GetString() == s.Id);
+                    return nativeScreen.ValueKind == JsonValueKind.Object && nativeScreen.TryGetProperty("AvailableControls", out var available) &&
+                        available.EnumerateArray().Any(controlIdElement => controlIdElement.GetString() == controlId);
+                });
                 context.Controls.Add(new(id + "/" + controlId + "@" + version, id, controlId,
-                    control.GetProperty("ControlName").GetString()!, version, controlFile));
+                    control.GetProperty("ControlName").GetString()!, version, controlFile)
+                {
+                    ScreenId = screen?.Id,
+                    Type = nativeType
+                });
             }
         }
         // Installation reference assemblies match the designer, not the CLI's current directory.
@@ -89,21 +109,27 @@ public sealed class AuthoringContext
             "System.Text.RegularExpressions", "System.Threading.Tasks"], StringComparer.Ordinal);
         if (settingsScope.TryGetProperty("defaultScriptImports", out configured))
             foreach (var item in ReadStringArray(configured, "defaultScriptImports")) imports.Add(item);
-        // The initial authoring CLI supports Playwright projects. Resolve the same provider
-        // attached to WebApplicationEntity instead of maintaining a duplicate DLL/import list.
-        var providerType = typeof(WebApplicationEntity).GetCustomAttributes(typeof(ImportReferencesFromAttribute), false)
-            .OfType<ImportReferencesFromAttribute>().FirstOrDefault()?.ReferencesProvider;
-        if (providerType == null)
-            throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", "Playwright application entity has no ImportReferencesFrom provider.");
-        var provider = Activator.CreateInstance(providerType, nonPublic: true) as IScriptReferencesProvider
-            ?? throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", $"Could not create script references provider '{providerType.FullName}'.");
-        foreach (var reference in provider.GetAssemblyReferences())
+        // Resolve each selected application's native script provider. This keeps technology
+        // references and imports aligned with the runtime entities used by generated workflows.
+        var entityTypes = context.Applications.Select(a => a.Type.Contains("Pixel.Automation.UIA.Components.WinApplication,")
+                ? typeof(Pixel.Automation.UIA.Components.WinApplicationEntity)
+                : typeof(WebApplicationEntity))
+            .Distinct()
+            .DefaultIfEmpty(typeof(WebApplicationEntity));
+        foreach (var entityType in entityTypes)
         {
-            var path = ResolveInstalledReference(context.PixelHome, Path.GetFileName(reference));
-            AddUnique(context.References.ScriptEditorReferences, path);
-            AddUnique(context.References.ScriptEngineReferences, path);
+            var providerType = entityType.GetCustomAttribute<ImportReferencesFromAttribute>()?.ReferencesProvider
+                ?? throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", $"{entityType.Name} has no script references provider.");
+            var provider = Activator.CreateInstance(providerType, nonPublic: true) as IScriptReferencesProvider
+                ?? throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", $"Could not create script references provider '{providerType.FullName}'.");
+            foreach (var reference in provider.GetAssemblyReferences())
+            {
+                var path = ResolveInstalledReference(context.PixelHome, Path.GetFileName(reference));
+                AddUnique(context.References.ScriptEditorReferences, path);
+                AddUnique(context.References.ScriptEngineReferences, path);
+            }
+            foreach (var import in provider.GetImports()) imports.Add(import);
         }
-        foreach (var import in provider.GetImports()) imports.Add(import);
         context.References.ScriptImports = imports.ToList();
         context.References.WhiteListedReferences = context.References.CommonEditorReferences
             .Select(Path.GetFileNameWithoutExtension).Where(n => n != null).Cast<string>().ToArray();
@@ -184,7 +210,8 @@ public sealed class AuthoringContext
             && !Path.IsPathRooted(relative);
     }
 
-    private static string ResolveApplicationInventory(string pixelHome)
+    /// <summary>Resolves the application inventory configured by this Pixel runtime.</summary>
+    public static string ResolveApplicationInventory(string pixelHome)
     {
         var settingsPath = Path.Combine(pixelHome, "appsettings.json");
         using var settings = JsonDocument.Parse(File.ReadAllText(settingsPath), new JsonDocumentOptions
@@ -234,8 +261,17 @@ public sealed class AuthoringContext
     }
 }
 
-public sealed record ApplicationResource(string Alias, string Id, string Name, string File);
-public sealed record ControlResource(string Alias, string ApplicationId, string Id, string Name, string Version, string File);
+public sealed record ApplicationResource(string Alias, string Id, string Name, string File)
+{
+    public List<ScreenResource> Screens { get; init; } = [];
+    public string Type { get; init; } = "";
+}
+public sealed record ScreenResource(string Name, string Id);
+public sealed record ControlResource(string Alias, string ApplicationId, string Id, string Name, string Version, string File)
+{
+    public string? ScreenId { get; init; }
+    public string Type { get; init; } = "unknown";
+}
 
 
 

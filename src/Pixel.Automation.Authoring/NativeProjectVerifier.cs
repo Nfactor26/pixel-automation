@@ -19,11 +19,18 @@ namespace Pixel.Automation.Authoring;
 /// <summary>Checks the files actually exported, including C# and cross-file references; never executes scripts.</summary>
 public static class NativeProjectVerifier
 {
-    public static void Verify(string projectDirectory)
+    public static void Verify(string projectDirectory, AuthoringContext? runtimeContext = null) =>
+        VerifyCore(projectDirectory, runtimeContext, null);
+
+    internal static void VerifyVersion(string projectDirectory, string version, AuthoringContext runtimeContext) =>
+        VerifyCore(projectDirectory, runtimeContext, version);
+
+    private static void VerifyCore(string projectDirectory, AuthoringContext? runtimeContext, string? selectedVersion)
     {
         var serializer = new NativeSerializer();
         var project = serializer.Deserialize<AutomationProject>(Directory.GetFiles(projectDirectory, "*.atm").Single());
-        foreach (var version in project.AvailableVersions)
+        foreach (var version in project.AvailableVersions.Where(item =>
+            selectedVersion == null || item.ToString() == selectedVersion))
         {
             var root = Path.Combine(projectDirectory, version.ToString());
             var modelSpec = new AutomationSpec
@@ -42,6 +49,9 @@ public static class NativeProjectVerifier
             }
             string ReadScript(string relative) => File.ReadAllText(SafePath(root, relative));
             var refs = Load<ProjectReferences>("References.ref");
+            if (refs.TestDataSources == null || refs.TestDataSources.Count == 0)
+                throw new AuthoringException("TEST_DATA_GROUP_REQUIRED", "References.ref must contain at least one test-data group; Pixel's native default is 'Group-1'.");
+            if (runtimeContext != null) ValidateRuntimeReferences(refs.EditorReferences, runtimeContext.PixelHome);
             var ids = new HashSet<string>();
             var processScript = compiler.Start(compiler.ResolveType(project.Namespace + ".ProcessDataModel"),
                 ReadScript("Scripts/InitializeEnvironment.csx"));
@@ -142,6 +152,78 @@ public static class NativeProjectVerifier
                 return script;
             }
         }
+    }
+
+    public static string ClassifyProject(string projectDirectory)
+    {
+        var serializer = new NativeSerializer();
+        var project = serializer.Deserialize<AutomationProject>(Directory.GetFiles(projectDirectory, "*.atm").Single());
+        var runnable = false;
+        foreach (var version in project.AvailableVersions)
+        {
+            var root = Path.Combine(projectDirectory, version.ToString());
+            var refs = serializer.Deserialize<ProjectReferences>(Path.Combine(root, "References.ref"));
+            var sourceIds = refs.TestDataSources.SelectMany(group => group.Collection).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var fixtureId in refs.Fixtures)
+            {
+                var fixturePath = Path.Combine(root, "TestCases", fixtureId, fixtureId);
+                var fixture = serializer.Deserialize<TestFixture>(fixturePath + ".fixture");
+                if (fixture.IsMuted || fixture.IsDeleted) continue;
+                foreach (var testId in fixture.TestCases)
+                {
+                    var test = serializer.Deserialize<TestCase>(Path.Combine(root, "TestCases", fixtureId, testId, testId + ".test"));
+                    if (!test.IsMuted && !test.IsDeleted && !string.IsNullOrWhiteSpace(test.TestDataId) && sourceIds.Contains(test.TestDataId))
+                        runnable = true;
+                }
+            }
+        }
+        if (runnable) return "runnable";
+        var hasFixtures = project.AvailableVersions.Any(version =>
+        {
+            var refs = serializer.Deserialize<ProjectReferences>(Path.Combine(projectDirectory, version.ToString(), "References.ref"));
+            return refs.Fixtures.Count > 0;
+        });
+        return hasFixtures ? "not-runnable" : "scaffold";
+    }
+
+    public static void ValidateRuntimeReferences(EditorReferences references, string pixelHome)
+    {
+        var groups = new (string Name, IEnumerable<string> Paths)[]
+        {
+            ("common", references.CommonEditorReferences), ("code", references.CodeEditorReferences),
+            ("script-editor", references.ScriptEditorReferences), ("script-engine", references.ScriptEngineReferences)
+        };
+        foreach (var (name, paths) in groups)
+        foreach (var reference in paths)
+        {
+            var full = Path.GetFullPath(Path.Combine(pixelHome, reference));
+            var relative = Path.GetRelativePath(Path.GetFullPath(pixelHome), full);
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || !File.Exists(full) || HasLinkedPath(pixelHome, full))
+                throw new AuthoringException("DESIGNER_REFERENCE_MISSING", $"The {name} reference '{reference}' does not resolve to an assembly in selected runtime '{pixelHome}'. Expected: '{full}'.", property: reference);
+            try
+            {
+                _ = AssemblyName.GetAssemblyName(full);
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or FileNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                throw new AuthoringException("DESIGNER_REFERENCE_INVALID", $"The {name} reference '{reference}' is not a readable managed assembly in selected runtime '{pixelHome}': {ex.GetBaseException().Message}", property: reference);
+            }
+        }
+    }
+
+    private static bool HasLinkedPath(string root, string fullPath)
+    {
+        var rootPath = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var relative = Path.GetRelativePath(rootPath, Path.GetFullPath(fullPath));
+        var current = Path.GetFullPath(root);
+        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+        foreach (var part in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                return true;
+        }
+        return false;
     }
 
     private static string SafePath(string root, string relative)

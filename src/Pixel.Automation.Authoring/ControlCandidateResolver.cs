@@ -10,6 +10,9 @@ public sealed class StepRequest
     public Dictionary<string, List<string>> ControlAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<InstructionStep> Steps { get; set; } = [];
     public string? DataNotes { get; set; }
+    public Dictionary<string, string> ControlVersionPins { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> NativeControlVersionPins { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? ScreenHint { get; set; }
 }
 
 public sealed class InstructionStep
@@ -38,7 +41,17 @@ public sealed class InstructionResolution
     public string Query { get; set; } = "";
     public string Status { get; set; } = "not-found";
     public string? Clarification { get; set; }
+    public string? DiagnosticCode { get; set; }
     public List<ResolvedControlCandidate> Candidates { get; set; } = [];
+    public CaptureRequest? CaptureRequest { get; set; }
+}
+
+public sealed class CaptureRequest
+{
+    public string Application { get; set; } = "";
+    public string? Screen { get; set; }
+    public string TargetDescription { get; set; } = "";
+    public string BlockedStepKey { get; set; } = "";
 }
 
 public sealed class ResolvedControlCandidate
@@ -50,6 +63,9 @@ public sealed class ResolvedControlCandidate
     public string ApplicationAlias { get; set; } = "";
     public string ApplicationId { get; set; } = "";
     public string ApplicationName { get; set; } = "";
+    public string ControlType { get; set; } = "unknown";
+    public string? ScreenName { get; set; }
+    public string? ScreenId { get; set; }
     public double MatchScore { get; set; }
 }
 
@@ -86,11 +102,38 @@ public sealed class ControlCandidateResolver
             report.Status = "clarify";
             return report;
         }
+        (ApplicationResource App, ScreenResource Screen)? selectedScreen = null;
+        if (!string.IsNullOrWhiteSpace(request.ScreenHint))
+        {
+            var screens = apps.SelectMany(app => app.Screens.Select(screen => (App: app, Screen: screen))).ToArray();
+            var exact = screens.Where(x => x.Screen.Id.Equals(request.ScreenHint.Trim(), StringComparison.Ordinal) ||
+                x.Screen.Name.Equals(request.ScreenHint.Trim(), StringComparison.Ordinal)).ToArray();
+            var matches = exact.Length > 0 ? exact : screens.Where(x => EqualsText(x.Screen.Name, request.ScreenHint) || EqualsText(x.Screen.Id, request.ScreenHint)).ToArray();
+            if (matches.Length != 1)
+            {
+                report.ApplicationStatus = matches.Length == 0 ? "screen-not-found" : "screen-ambiguous";
+                report.ClarificationRequired = true;
+                report.Status = "clarify";
+                report.Steps.AddRange(request.Steps.OrderBy(step => step.Order).Select(step => new InstructionResolution
+                {
+                    InstructionId = step.InstructionId, Order = step.Order, Query = step.Text,
+                    Status = "screen-not-found", DiagnosticCode = matches.Length == 0 ? "SCREEN_NOT_FOUND" : "SCREEN_AMBIGUOUS",
+                    Clarification = matches.Length == 0 ? $"Screen '{request.ScreenHint}' is not present. Choose an application screen by name or ID." : $"Screen '{request.ScreenHint}' matches multiple screens. Choose the screen by ID."
+                }));
+                return report;
+            }
+            selectedScreen = matches[0];
+            apps = [selectedScreen.Value.App];
+        }
 
         var appIds = apps.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var resources = context.Controls.Where(c => appIds.Contains(c.ApplicationId))
-            .Select(control => (Control: control, NameTerms: Terms(control.Name)))
-            .ToArray();
+        var allResources = context.Controls.Select(control => (Control: control, NameTerms: Terms(control.Name))).ToArray();
+        var resources = allResources.Where(c => appIds.Contains(c.Control.ApplicationId)).ToArray();
+        if (!string.IsNullOrWhiteSpace(request.ScreenHint))
+        {
+            resources = resources.Where(resource => selectedScreen!.Value.App.Id.Equals(resource.Control.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                selectedScreen.Value.Screen.Id.Equals(resource.Control.ScreenId, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
         var aliases = request.ControlAliases
             .SelectMany(pair => pair.Value.Select(target => (Target: target, Terms: Terms(pair.Key))))
             .GroupBy(x => x.Target, StringComparer.OrdinalIgnoreCase)
@@ -98,19 +141,22 @@ public sealed class ControlCandidateResolver
         foreach (var step in request.Steps.OrderBy(s => s.Order))
         {
             var queryTerms = Terms(step.Text);
-            var ranked = resources
-                .Select(resource => new
+            var rankedAll = resources
+                .GroupBy(resource => $"{resource.Control.ApplicationId}/{resource.Control.Id}", StringComparer.OrdinalIgnoreCase)
+                .Select(group =>
                 {
-                    Control = resource.Control,
-                    Score = Math.Max(Score(queryTerms, resource.NameTerms), AliasScore(queryTerms, aliases, resource.Control))
+                    var captures = group.Select(resource => new
+                    {
+                        Control = resource.Control,
+                        Score = Math.Max(Score(queryTerms, resource.NameTerms), AliasScore(queryTerms, aliases, resource.Control))
+                    }).OrderByDescending(item => item.Score).ThenBy(item => item.Control.Version, StringComparer.OrdinalIgnoreCase).ToArray();
+                    return new { Key = group.Key, Capture = captures[0], Score = captures[0].Score, Captures = captures };
                 })
-                .Where(item => item.Score > 0)
+                .Where(identity => identity.Score > 0)
                 .OrderByDescending(item => item.Score)
-                .ThenBy(item => item.Control.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Control.ApplicationId, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(item => item.Control.Version, StringComparer.OrdinalIgnoreCase)
-                .Take(topK)
                 .ToArray();
+            var nativeProjectPin = rankedAll.Length == 0 ? null : request.NativeControlVersionPins.GetValueOrDefault(rankedAll[0].Key);
+            var ranked = rankedAll.Take(topK).ToArray();
             var result = new InstructionResolution
             {
                 InstructionId = step.InstructionId,
@@ -124,24 +170,83 @@ public sealed class ControlCandidateResolver
                 report.Steps.Add(result);
                 continue;
             }
-            if (ranked.Length == 0)
+            if (ranked.Length == 0 || rankedAll[0].Score < 0.80)
             {
+                var wrongApplication = allResources.Where(r => !appIds.Contains(r.Control.ApplicationId))
+                    .Select(r => (r.Control, Score: Score(queryTerms, r.NameTerms)))
+                    .Where(r => r.Score >= 0.8).OrderByDescending(r => r.Score).FirstOrDefault();
+                if (wrongApplication.Control is not null && wrongApplication.Score >= 0.8)
+                {
+                    result.Status = "wrong-application";
+                    result.DiagnosticCode = "CONTROL_WRONG_APPLICATION";
+                    result.Clarification = $"Control '{wrongApplication.Control.Name}' belongs to a different application than the selected application. Select the correct application before continuing.";
+                    report.Steps.Add(result);
+                    continue;
+                }
                 result.Status = "not-found";
                 result.Clarification = "No captured control name matched this step with enough confidence. Ask the user to select or capture the control.";
+                if (step.ControlIntent.Equals("required", StringComparison.OrdinalIgnoreCase) || MayRequireControl(step.Text))
+                {
+                    var app = selectedScreen?.App ?? (apps.Count == 1 ? apps[0] : null);
+                    var screen = selectedScreen?.Screen;
+                    if (screen is null && app is not null && app.Screens.Count == 1) screen = app.Screens[0];
+                    result.Status = "capture-required";
+                    result.DiagnosticCode = "CONTROL_CAPTURE_REQUIRED";
+                    result.CaptureRequest = new CaptureRequest
+                    {
+                        Application = app?.Alias ?? request.ApplicationHint ?? "application selection required",
+                        Screen = screen?.Name,
+                        TargetDescription = step.Text,
+                        BlockedStepKey = step.InstructionId
+                    };
+                    if (screen is null)
+                        result.Clarification = "The target screen is not specified. Select the application screen before capturing this control.";
+                }
             }
             else
             {
-                var lead = ranked[0];
-                var margin = ranked.Length > 1 ? lead.Score - ranked[1].Score : lead.Score;
+                var identity = rankedAll[0];
+                var lead = identity;
+                var margin = rankedAll.Length > 1 ? lead.Score - rankedAll[1].Score : lead.Score;
                 var clearMatch = lead.Score >= 0.80 && margin >= 0.15;
-                result.Status = clearMatch ? "matched" : "ambiguous";
                 if (!clearMatch)
-                    result.Clarification = lead.Score < 0.55
-                        ? "The captured-name overlap is weak. Ask the user to confirm the control or provide its captured name."
-                        : "Several captured controls are plausible. Ask the user to choose; do not select one automatically.";
-                var plausible = ranked.Where(x => x.Score >= Math.Max(0.4, lead.Score - 0.3)).DefaultIfEmpty(lead).ToArray();
-                result.Candidates = (clearMatch ? new[] { lead } : plausible)
-                    .Select(x => ToCandidate(x.Control, x.Score)).ToList();
+                {
+                    result.Status = "ambiguous";
+                    result.Clarification = "Several captured controls are plausible. Ask the user to choose; do not select one automatically.";
+                    result.Candidates = rankedAll.Where(x => x.Score >= Math.Max(0.4, lead.Score - 0.3)).Take(topK)
+                        .Select(x => ToCandidate(x.Capture.Control, x.Score)).ToList();
+                    report.Steps.Add(result);
+                    continue;
+                }
+                var pinAliases = identity.Captures.Select(c => c.Control.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var applicablePins = request.ControlVersionPins.Where(pin =>
+                    pin.Key.Equals(step.InstructionId, StringComparison.OrdinalIgnoreCase) ||
+                    pin.Key.Equals(lead.Capture.Control.Id, StringComparison.OrdinalIgnoreCase) ||
+                    pin.Key.Equals(lead.Key, StringComparison.OrdinalIgnoreCase) ||
+                    pinAliases.Contains(pin.Key)).ToArray();
+                var requiredVersion = nativeProjectPin;
+                if (requiredVersion is not null && !identity.Captures.Any(c => c.Control.Version.Equals(requiredVersion, StringComparison.OrdinalIgnoreCase)))
+                {
+                    result.Status = "version-conflict";
+                    result.DiagnosticCode = "CONTROL_VERSION_CONFLICT";
+                    result.Clarification = $"Project pins version '{requiredVersion}', which is not present in the captured inventory for control '{identity.Key}'.";
+                    result.Candidates = [ToCandidate(identity.Capture.Control, identity.Score)];
+                    report.Steps.Add(result);
+                    continue;
+                }
+                var selectedCapture = requiredVersion is null ? identity.Capture : identity.Captures.First(c => c.Control.Version.Equals(requiredVersion, StringComparison.OrdinalIgnoreCase));
+                var conflictingPin = applicablePins.FirstOrDefault(pin => !pin.Value.Equals(selectedCapture.Control.Version, StringComparison.OrdinalIgnoreCase));
+                if (conflictingPin.Key is not null)
+                {
+                    result.Status = "version-conflict";
+                    result.DiagnosticCode = "CONTROL_VERSION_CONFLICT";
+                    result.Clarification = $"Pinned control version '{conflictingPin.Value}' from '{conflictingPin.Key}' conflicts with captured version '{selectedCapture.Control.Version}' for step '{step.InstructionId}'. Update the pin or restore the pinned capture.";
+                    result.Candidates = [ToCandidate(selectedCapture.Control, selectedCapture.Score)];
+                    report.Steps.Add(result);
+                    continue;
+                }
+                result.Status = "matched";
+                result.Candidates = [ToCandidate(selectedCapture.Control, selectedCapture.Score)];
             }
             report.Steps.Add(result);
         }
@@ -149,7 +254,7 @@ public sealed class ControlCandidateResolver
         report.ModelContextControls = report.Steps.SelectMany(s => s.Candidates)
             .DistinctBy(c => c.Alias, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        report.ClarificationRequired = report.Steps.Any(s => s.Status is "not-found" or "ambiguous");
+        report.ClarificationRequired = report.Steps.Any(s => s.Status is "not-found" or "ambiguous" or "capture-required" or "version-conflict" or "wrong-application");
         report.Status = report.ClarificationRequired ? "clarify" : "resolved";
         return report;
     }
@@ -195,6 +300,9 @@ public sealed class ControlCandidateResolver
             ApplicationAlias = app.Alias,
             ApplicationId = app.Id,
             ApplicationName = app.Name,
+            ControlType = control.Type,
+            ScreenId = control.ScreenId,
+            ScreenName = app.Screens.FirstOrDefault(s => s.Id == control.ScreenId)?.Name,
             MatchScore = Math.Round(score, 3)
         };
     }

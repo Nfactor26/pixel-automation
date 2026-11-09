@@ -60,19 +60,21 @@ Review the schemas and examples for what QA has to provide, how uncertainty is s
 
 ### T07 · Append fixtures, tests and data sources as one staged change
 
-- [ ] Implement plan/apply for adding a fixture and its tests together, or adding a test to an existing fixture. Persist native metadata, process, scripts, data source, ordering, root tags and references. Stage and verify the affected files before committing them.
+- [x] Implement plan/apply for adding a fixture and its tests together, or adding a test to an existing fixture. Persist native metadata, process, scripts, data source, ordering, root tags and references. Stage and verify the affected files before committing them.
 - **Done when** a fixture and test can be added to an existing project, a data-driven case runs all expected rows, and unrelated project files and IDs are preserved. A validation failure leaves no partial fixture or test.
 
 ### T08 · Update a single scenario and protect existing work
 
-- [ ] Add targeted test updates with a stable case-to-native ID mapping. Preserve untouched cases and hand-authored files. Check the base revision before apply, guard the write against competing applies, and add rollback or recovery for interrupted multi-file changes.
+- [x] Add targeted test updates with a stable case-to-native ID mapping. Preserve untouched cases and hand-authored files. Check the base revision before apply, guard the write against competing applies, and add rollback or recovery for interrupted multi-file changes.
 - **Done when** a QA-described edit updates the same test ID, replaying the same edit is a no-op, a Designer edit after planning yields a stale-revision diagnostic, and an injected write failure leaves the project recoverable. Verify two cases can reuse the same local step key.
 
 ### R03 · Review persistence and incremental edits before prefabs
 
-Review a native project before and after create, append and edit. Check stable IDs, file scope, `References.ref`, test data association, stale revision handling and failed-apply behavior. Confirm the normal editor and runner agree on the project structure. **Next task is T09.**
+Review a native project before and after create, append and edit. Check stable IDs, file scope, `References.ref`, test data association, stale revision handling and failed-apply behavior. Confirm the normal editor and runner agree on the project structure. **Passed. Next active task is T11.**
 
 ## Milestone C · Create and invoke prefabs
+
+T09, T10 and R04 are deferred. Continue with the local run and repair workflow. The current release exercise can use a fixture and test with direct actions.
 
 ### T09 · Build a versioned prefab definition
 
@@ -99,6 +101,7 @@ Review the native prefab and its two call sites. Check model assembly packaging,
 
 - [ ] Carry step/check provenance through the plan, native output and run report. Make it possible for an agent to use a failure to propose a narrow change to an implementation detail. Surface any change to QA's expected value or comparison as a scenario edit.
 - **Done when** the agent can identify a broken step from the run result, repair the implementation and replay from a clean state. A deliberately incorrect application outcome still fails the intended assertion. Demonstrate fixture teardown after a failure.
+- Use the [Notepad UIA trial](t02-verification-handoff.md#notepad-uia-trial-and-recovery-evidence) as a recovery case. Distinguish a launcher PID that differs from the window owner's PID from a locator whose root name changes after editing. Keep proposed repairs scoped to the affected app or control and surface ambiguous window matches.
 
 ## Milestone E · Package the local authoring workflow
 

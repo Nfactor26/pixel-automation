@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Pixel.Automation.Authoring.Tests" />
     <ProjectReference Include="../Pixel.Automation.Core/Pixel.Automation.Core.csproj" />
     <ProjectReference Include="../Pixel.Automation.Core.Components/Pixel.Automation.Core.Components.csproj" />
     <ProjectReference Include="../Pixel.Automation.RunTime/Pixel.Automation.RunTime.csproj" />

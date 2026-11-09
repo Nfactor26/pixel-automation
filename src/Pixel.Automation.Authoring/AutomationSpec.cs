@@ -115,6 +115,7 @@ public sealed class AuthoringReport
     public bool Success => Diagnostics.Count == 0;
     public List<AuthoringDiagnostic> Diagnostics { get; set; } = [];
     public string? ProjectFile { get; set; }
+    public string? ProjectState { get; set; }
     public Dictionary<string, StepOrigin> Provenance { get; set; } = [];
 }
 

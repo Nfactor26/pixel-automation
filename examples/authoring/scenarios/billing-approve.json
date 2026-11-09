@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "key": "billing.approve-pending-invoice",
+  "title": "Approve a pending invoice",
+  "applications": ["billing-portal"],
+  "data": { "source": "pending-test-invoices", "inputs": ["invoiceNumber"] },
+  "preconditions": ["A test approver is signed in.", "The invoice is pending and owned by the test environment."],
+  "steps": [
+    { "key": "open-invoice", "instruction": "Open the invoice identified by invoiceNumber." },
+    {
+      "key": "approve",
+      "instruction": "Approve the invoice.",
+      "checks": [{ "key": "approved-status", "observable": "The invoice status", "comparison": "equals", "expected": "Approved" }]
+    }
+  ],
+  "cleanup": ["Restore the test invoice to Pending using the environment reset procedure."]
+}

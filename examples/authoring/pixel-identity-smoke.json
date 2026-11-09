@@ -7,7 +7,8 @@
     "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b"
   ],
   "dataModels": {
-    "Models.cs": "namespace Pixel.Automation.Generated.IdentitySmoke;\npublic class ProcessDataModel { }\npublic class RegistrationRow\n{\n    public string Email { get; set; } = \"\";\n    public bool DeleteTemporaryFile { get; set; }\n}"
+    "ProcessDataModel.cs": "namespace Pixel.Automation.Generated.IdentitySmoke;\npublic class ProcessDataModel { }",
+    "RegistrationRow.cs": "namespace Pixel.Automation.Generated.IdentitySmoke;\npublic class RegistrationRow\n{\n    public string Email { get; set; } = \"\";\n    public bool DeleteTemporaryFile { get; set; }\n}"
   },
   "dataSources": [
     {

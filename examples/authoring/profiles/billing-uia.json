@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "key": "billing-qa-windows-uia",
+  "scenarioKey": "billing.approve-pending-invoice",
+  "environment": "qa-windows",
+  "applications": [{
+    "alias": "billing-portal",
+    "workspaceAlias": "billing-desktop-qa",
+    "nativeApplicationId": "billing-desktop-app",
+    "plugin": "uia",
+    "launch": { "executable": "BillingPortal.exe", "arguments": "--test-environment" },
+    "screens": [{ "name": "invoices", "nativeId": "billing-window-screen" }]
+  }],
+  "setupScope": "perDataRow",
+  "teardownScope": "perDataRow"
+}

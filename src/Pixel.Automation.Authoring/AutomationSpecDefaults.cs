@@ -12,6 +12,16 @@ public static class AutomationSpecDefaults
         Code = "using System.Collections.Generic; using Pixel.Automation.Core.TestData; IEnumerable<EmptyModel> GetDataRows() { yield return new EmptyModel(); }"
     };
 
+    /// <summary>True only for the compiler-inserted empty source; scaffolds may omit it but cannot carry test data.</summary>
+    public static bool IsCanonicalEmptyDataSource(DataSourceSpec? source)
+    {
+        var canonical = EmptyDataSource();
+        return source != null && source.Key == canonical.Key && source.Name == canonical.Name &&
+            source.RowType == canonical.RowType && source.Kind == canonical.Kind && source.Code == canonical.Code &&
+            source.Csv == null && source.Fields == null && source.Rows == null &&
+            source.HasHeader == canonical.HasHeader && source.Delimiter == canonical.Delimiter;
+    }
+
     public static List<DataSourceSpec> EnsureDefaultEmptyDataSource(IEnumerable<DataSourceSpec>? sources)
     {
         var result = sources?.ToList() ?? [];

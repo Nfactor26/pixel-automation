@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "key": "billing-staging-playwright",
+  "scenarioKey": "billing.approve-pending-invoice",
+  "environment": "staging",
+  "applications": [{
+    "alias": "billing-portal",
+    "workspaceAlias": "billing-staging",
+    "nativeApplicationId": "billing-staging-app",
+    "plugin": "playwright",
+    "launch": { "browser": "chromium", "baseUrl": "https://billing.staging.example.test" },
+    "screens": [{ "name": "invoices", "nativeId": "billing-invoice-screen" }]
+  }],
+  "setupScope": "perDataRow",
+  "teardownScope": "perDataRow"
+}

@@ -7,6 +7,7 @@ try
         Console.WriteLine("""
 Pixel offline authoring (does not execute automation)
  catalog --pixel-home DIR --applications DIR --out DIR
+ application-ensure --pixel-home DIR --applications DIR --alias ALIAS --plugin playwright --name NAME --url URL --browser BROWSER --screens comma,separated,names --out FILE [--workspace-alias ALIAS] [--native-application-id ID]
  resolve-controls --request FILE --context DIR --out DIR [--top-k N]
  prepare-chat-turn --request FILE --context DIR --aliases FILE --out DIR [--top-k N]
  compile-plan --plan FILE --out SPEC.json
@@ -14,8 +15,15 @@ Pixel offline authoring (does not execute automation)
  remove-authoring-alias --kind application|control --name ALIAS --aliases FILE
  validate --spec FILE --context DIR --out DIR
  export --spec FILE --context DIR --out NEW_DIR
- verify --project DIR --out DIR
-Context DIR contains context.json created by catalog. resolve-controls returns a bounded candidate set per ordered user step; read resolution.json status and ask for clarification when required.
+ scaffold --spec FILE --context DIR --out NEW_DIR
+ project-plan --project DIR --version VERSION --spec FILE --context DIR [--fixture NATIVE_ID] --out NEW_FILE
+ project-apply --project DIR --version VERSION --spec FILE --context DIR [--fixture NATIVE_ID] --plan FILE --out NEW_FILE
+ project-update-plan --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --out NEW_FILE
+ project-update-apply --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --plan FILE --out NEW_FILE
+ project-recover --project DIR
+ verify --project DIR [--context DIR] --out DIR
+Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
+resolve-controls returns a bounded candidate set per ordered user step; read resolution.json status and ask for clarification when required.
 """);
         return 0;
     }
@@ -29,19 +37,60 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
     var allowed = command switch
     {
         "catalog" => new[] { "--pixel-home", "--applications", "--out" },
-        "resolve-controls" => new[] { "--request", "--context", "--out", "--top-k" },
-        "prepare-chat-turn" => new[] { "--request", "--context", "--aliases", "--out", "--top-k" },
+        "application-ensure" => new[] { "--pixel-home", "--applications", "--alias", "--plugin", "--name", "--url", "--browser", "--screens", "--out", "--workspace-alias", "--native-application-id" },
+        "resolve-controls" => new[] { "--request", "--context", "--out", "--top-k", "--project" },
+        "prepare-chat-turn" => new[] { "--request", "--context", "--aliases", "--out", "--top-k", "--project" },
         "compile-plan" => new[] { "--plan", "--out" },
         "set-authoring-alias" => new[] { "--kind", "--name", "--target", "--context", "--aliases" },
         "remove-authoring-alias" => new[] { "--kind", "--name", "--aliases" },
         "validate" or "export" => new[] { "--spec", "--context", "--out" },
-        "verify" => new[] { "--project", "--out" },
+        "scaffold" => new[] { "--spec", "--context", "--out" },
+        "project-plan" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--out" },
+        "project-apply" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--plan", "--out" },
+        "project-update-plan" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--out" },
+        "project-update-apply" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--plan", "--out" },
+        "project-recover" => new[] { "--project" },
+        "verify" => new[] { "--project", "--context", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
     };
     if (options.Keys.Except(allowed).Any()) throw new ArgumentException("Unrecognized option.");
-    if (command is not ("set-authoring-alias" or "remove-authoring-alias") && !options.ContainsKey("--out"))
+    if (command is not ("set-authoring-alias" or "remove-authoring-alias" or "project-recover") && !options.ContainsKey("--out"))
         throw new ArgumentException("Missing --out");
-    var output = options.TryGetValue("--out", out var outDirectory) ? Path.GetFullPath(outDirectory) : "";
+    var output = options.TryGetValue("--out", out var outDirectory) ? NormalizeOutputDirectory(outDirectory) : "";
+    if (command == "application-ensure")
+    {
+        if (!ReportPathGuard.HasSafeWindowsSpelling(Required("pixel-home")) ||
+            !ReportPathGuard.HasSafeWindowsSpelling(Required("applications")) ||
+            !ReportPathGuard.HasSafeWindowsSpelling(outDirectory ?? output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Application authoring paths must use standard drive or relative paths without device prefixes or alternate data streams.");
+        var applications = Path.GetFullPath(Required("applications"));
+        var pixelHome = Path.GetFullPath(Required("pixel-home"));
+        ApplicationAuthoringService.ValidateNoLinks(pixelHome);
+        var expectedApplications = AuthoringContext.ResolveApplicationInventory(pixelHome);
+        if (!string.Equals(applications.TrimEnd(Path.DirectorySeparatorChar), expectedApplications.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("RUNTIME_INVENTORY_PATH", $"Selected runtime loads applications from '{expectedApplications}'.");
+        var relativeInventory = Path.GetRelativePath(pixelHome, applications);
+        if (relativeInventory == ".." || relativeInventory.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relativeInventory))
+            throw new AuthoringException("INVENTORY_OUTSIDE_WORKSPACE", "Application inventory must be inside the selected Pixel workspace.");
+        ApplicationAuthoringService.ValidateNoLinks(applications);
+        ApplicationAuthoringService.ValidateNoLinks(output);
+        var outputFullPath = Path.GetFullPath(output);
+        var inventoryRelativeOutput = Path.GetRelativePath(applications, outputFullPath);
+        var settingsPath = Path.GetFullPath(Path.Combine(pixelHome, "appsettings.json"));
+        if (Directory.Exists(outputFullPath) || ReportPathGuard.HasFileInParentChain(outputFullPath) || ReportPathGuard.HasMultipleHardLinks(outputFullPath) ||
+            (inventoryRelativeOutput != ".." && !inventoryRelativeOutput.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(inventoryRelativeOutput)) ||
+            string.Equals(outputFullPath, settingsPath, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", $"Report output '{outputFullPath}' must be a non-directory, non-hard-linked file outside the application inventory and runtime settings file, with no file in its parent chain.");
+        options.TryGetValue("--workspace-alias", out var workspaceAlias);
+        options.TryGetValue("--native-application-id", out var nativeId);
+        var request = new ApplicationEnsureRequest(Required("alias"), Required("plugin"), Required("name"),
+            Required("url"), Required("browser"), Required("screens").Split(',', StringSplitOptions.TrimEntries));
+        var service = new ApplicationAuthoringService(applications);
+        var result = service.Ensure(request, workspaceAlias, nativeId);
+        SpecJson.Write(output, result);
+        Console.WriteLine($"Application {result.Alias}: {result.ApplicationId}; created={result.Created}; {result.Screens.Count} screen(s).");
+        return 0;
+    }
     if (command == "catalog")
     {
         var context = AuthoringContext.Discover(Required("pixel-home"), Required("applications"));
@@ -53,6 +102,7 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
     if (command == "resolve-controls")
     {
         var request = SpecJson.Read<StepRequest>(Required("request"));
+        LoadProjectPins(request, options);
         var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
         var topK = 3;
         if (options.TryGetValue("--top-k", out var topKValue) &&
@@ -61,7 +111,7 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
         var resolution = new ControlCandidateResolver(context, topK).Resolve(request);
         SpecJson.Write(Path.Combine(output, "resolution.json"), resolution);
         Console.WriteLine($"Control resolution: {resolution.Status}; {resolution.ModelContextControls.Count} candidate controls; clarification required: {resolution.ClarificationRequired}.");
-        return 0;
+        return resolution.Steps.Any(s => s.DiagnosticCode is not null) ? 2 : 0;
     }
     if (command is "set-authoring-alias" or "remove-authoring-alias")
     {
@@ -89,6 +139,7 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
     if (command == "prepare-chat-turn")
     {
         var request = SpecJson.Read<StepRequest>(Required("request"));
+        LoadProjectPins(request, options);
         var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
         var aliases = AuthoringAliasRegistry.Load(Required("aliases"));
         var topK = 3;
@@ -113,11 +164,122 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
         Console.WriteLine($"Compiled workflow plan with {spec.Fixtures.Count} fixture(s) to {output}.");
         return 0;
     }
+    if (command is "project-plan" or "project-apply" or "project-update-plan" or "project-update-apply" or "project-recover")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        var project = NormalizeOutputDirectory(requestedProject);
+        var service = new ProjectAppendService();
+        if (command == "project-recover")
+        {
+            var restored = service.Recover(project);
+            Console.WriteLine(JsonSerializer.Serialize(new { project, restoredFiles = restored }, SpecJson.Options));
+            return 0;
+        }
+        var relativeOutput = Path.GetRelativePath(project, output);
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || File.Exists(output) || Directory.Exists(output) ||
+            ReportPathGuard.HasFileInParentChain(output) || ReportPathGuard.HasLinkInPath(output) ||
+            (!Path.IsPathRooted(relativeOutput) && relativeOutput != ".." &&
+             !relativeOutput.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Choose a new, unlinked report file outside the native project.");
+        var spec = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var approved = command is "project-apply" or "project-update-apply"
+            ? SpecJson.Read<ProjectAppendPlan>(Required("plan")) : null;
+        var version = Required("version");
+        options.TryGetValue("--fixture", out var fixture);
+        options.TryGetValue("--test", out var test);
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        // Reserve the report path before applying. CreateNew cannot overwrite an input or existing report.
+        var reportStream = File.Open(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (reportStream)
+            {
+                var result = command switch
+                {
+                    "project-plan" => service.Plan(project, version, fixture, spec, context),
+                    "project-apply" => service.Apply(project, version, fixture, spec, context, approved!),
+                    "project-update-plan" => service.PlanUpdate(project, version, fixture, test, spec, context),
+                    _ => service.ApplyUpdate(project, version, fixture, test, spec, context, approved!)
+                };
+                JsonSerializer.Serialize(reportStream, result, SpecJson.Options);
+                Console.WriteLine($"{(approved == null ? "Planned" : "Applied")} {result.Changes.Count} native file change(s) for project {result.ProjectId} version {result.Version}.");
+            }
+        }
+        catch
+        {
+            File.Delete(output);
+            throw;
+        }
+        return 0;
+    }
     AuthoringReport report;
+    if (command == "scaffold")
+    {
+        var requestedSpecPath = Required("spec");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedSpecPath))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Scaffold input spec must use a standard drive or relative path without device prefixes or alternate data streams.");
+        var specPath = Path.GetFullPath(requestedSpecPath);
+        var reportPath = output + ".report.json";
+        ValidateScaffoldReportDestination(reportPath, specPath);
+        var spec = SpecJson.Read<AutomationSpec>(specPath);
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        report = new ProjectExporter().Scaffold(spec, context, output);
+        if (report.Success)
+        {
+            var project = new Pixel.Automation.RunTime.Serialization.JsonSerializer()
+                .Deserialize<Pixel.Automation.Core.Models.AutomationProject>(report.ProjectFile!);
+            Console.WriteLine($"Project scaffold {project.ProjectId} version {project.AvailableVersions.Single().Version}; state={report.ProjectState}; file={report.ProjectFile}");
+        }
+        SpecJson.Write(reportPath, report);
+        Console.WriteLine(JsonSerializer.Serialize(report, SpecJson.Options));
+        return report.Success ? 0 : 2;
+    }
     if (command == "verify")
     {
-        ProjectExporter.VerifyNative(Required("project"));
-        report = new();
+        var projectDirectory = Path.GetFullPath(Required("project"));
+        var contextWasExplicit = options.TryGetValue("--context", out var selectedContext);
+        var contextFile = contextWasExplicit
+            ? new[] { Path.Combine(selectedContext!, "context.json"), Path.Combine(selectedContext!, "authoring-context.json") }.FirstOrDefault(File.Exists)
+            : FindSavedContext(projectDirectory);
+        var contextDirectory = contextWasExplicit ? selectedContext : contextFile == null ? null : Path.GetDirectoryName(contextFile);
+        AuthoringContext? runtimeContext = null;
+        if (contextWasExplicit && (contextFile == null || !Directory.Exists(contextDirectory)))
+            throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Explicit verification context '{contextDirectory}' must be an existing directory containing context.json or authoring-context.json.");
+        if (contextFile != null)
+        {
+            try
+            {
+                runtimeContext = SpecJson.Read<AuthoringContext>(contextFile);
+                if (string.IsNullOrWhiteSpace(runtimeContext.PixelHome) || !Directory.Exists(runtimeContext.PixelHome))
+                    throw new InvalidDataException($"PixelHome '{runtimeContext.PixelHome}' does not exist.");
+                if (runtimeContext.References == null || runtimeContext.References.CommonEditorReferences == null ||
+                    runtimeContext.References.CodeEditorReferences == null || runtimeContext.References.ScriptEditorReferences == null ||
+                    runtimeContext.References.ScriptEngineReferences == null)
+                    throw new InvalidDataException("The context is missing one or more runtime editor reference lists.");
+                runtimeContext.ValidateWorkspaceBoundary();
+            }
+            catch (Exception ex) when (contextWasExplicit && ex is not AuthoringException)
+            {
+                throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Could not load a valid explicit verification context '{contextFile}': {ex.GetBaseException().Message}", property: contextFile);
+            }
+        }
+        ProjectExporter.VerifyNative(projectDirectory, runtimeContext);
+        var serializer = new Pixel.Automation.RunTime.Serialization.JsonSerializer();
+        var projectPath = Directory.GetFiles(projectDirectory, "*.atm").Single();
+        var project = serializer.Deserialize<Pixel.Automation.Core.Models.AutomationProject>(projectPath);
+        var version = project.AvailableVersions.MaxBy(v => v.Version)!;
+        var references = serializer.Deserialize<Pixel.Automation.Core.Models.ProjectReferences>(
+            Path.Combine(projectDirectory, version.ToString(), "References.ref"));
+        report = new() { ProjectFile = projectPath, ProjectState = NativeProjectVerifier.ClassifyProject(projectDirectory) };
+        Console.WriteLine(report.ProjectState switch
+        {
+            "scaffold" => "Native project is valid; no fixtures are registered (scaffold, not a runnable suite).",
+            "not-runnable" => $"Native project is valid and registers {references.Fixtures.Count} fixture(s), but has no eligible tests.",
+            _ => $"Native project is runnable and registers {references.Fixtures.Count} fixture(s)."
+        });
     }
     else
     {
@@ -135,4 +297,106 @@ Context DIR contains context.json created by catalog. resolve-controls returns a
 catch (AuthoringException ex) { Console.Error.WriteLine(JsonSerializer.Serialize(ex.Diagnostic, SpecJson.Options)); return 2; }
 catch (Exception ex) when (ex is ArgumentException or JsonException) { Console.Error.WriteLine(ex.Message); return 2; }
 catch (Exception ex) { Console.Error.WriteLine(ex.ToString()); return 1; }
+
+static void LoadProjectPins(StepRequest request, Dictionary<string, string> options)
+{
+    if (!options.TryGetValue("--project", out var projectRoot)) return;
+    var referencesPath = Path.Combine(Path.GetFullPath(projectRoot), "References.ref");
+    var references = new Pixel.Automation.RunTime.Serialization.JsonSerializer()
+        .Deserialize<Pixel.Automation.Core.Models.ProjectReferences>(referencesPath);
+    foreach (var reference in references.ControlReferences)
+        if (reference.Version is not null)
+            request.NativeControlVersionPins[$"{reference.ApplicationId}/{reference.ControlId}"] = reference.Version.ToString();
+}
+
+static string? FindSavedContext(string projectDirectory)
+{
+    for (var current = new DirectoryInfo(Path.GetFullPath(projectDirectory)); current != null; current = current.Parent)
+    {
+        var candidate = Path.Combine(current.FullName, "authoring-context.json");
+        if (File.Exists(candidate)) return candidate;
+    }
+    return null;
+}
+
+static string NormalizeOutputDirectory(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+static void ValidateScaffoldReportDestination(string reportPath, string specPath)
+{
+    var full = Path.GetFullPath(reportPath);
+    if (ReportPathGuard.SameExistingFile(specPath, reportPath) ||
+        string.Equals(full, Path.GetFullPath(specPath), StringComparison.OrdinalIgnoreCase) ||
+        !ReportPathGuard.HasSafeWindowsSpelling(reportPath) || Directory.Exists(full) ||
+        ReportPathGuard.HasFileInParentChain(full) || ReportPathGuard.HasMultipleHardLinks(full) || ReportPathGuard.HasLinkInPath(full))
+        throw new AuthoringException("REPORT_DESTINATION_INVALID", $"Scaffold report destination '{full}' overlaps its input spec or is a directory, linked path, hard link, or has a file in its parent chain.");
+}
+
+static class ReportPathGuard
+{
+    public static bool HasSafeWindowsSpelling(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal)) return false;
+        for (var i = 0; i < path.Length; i++)
+            if (path[i] == ':' && !(i == 1 && char.IsLetter(path[0]))) return false;
+        return true;
+    }
+
+    public static bool HasFileInParentChain(string path)
+    {
+        for (var parent = Path.GetDirectoryName(Path.GetFullPath(path)); parent is not null; parent = Path.GetDirectoryName(parent))
+            if (File.Exists(parent)) return true;
+        return false;
+    }
+
+    public static bool HasLinkInPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var current = Path.GetPathRoot(full)!;
+        foreach (var part in full[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if (!File.Exists(current) && !Directory.Exists(current)) continue;
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+        }
+        return false;
+    }
+
+    public static bool HasMultipleHardLinks(string path)
+    {
+        if (!File.Exists(path)) return false;
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Fail closed if Windows cannot provide file identity metadata. An existing report
+        // destination must never be allowed to alias protected data through a hard link.
+        return !GetFileInformationByHandle(handle, out var info) || info.NumberOfLinks > 1;
+    }
+
+    public static bool SameExistingFile(string firstPath, string secondPath)
+    {
+        if (!File.Exists(firstPath) || !File.Exists(secondPath)) return false;
+        using var first = File.OpenHandle(firstPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var second = File.OpenHandle(secondPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Fail closed when an existing path cannot be identified safely.
+        if (!GetFileInformationByHandle(first, out var firstInfo) || !GetFileInformationByHandle(second, out var secondInfo))
+            return true;
+        return firstInfo.VolumeSerialNumber == secondInfo.VolumeSerialNumber &&
+            firstInfo.FileIndexHigh == secondInfo.FileIndexHigh && firstInfo.FileIndexLow == secondInfo.FileIndexLow;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out ByHandleFileInformation info);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow, CreationTimeHigh;
+        public uint LastAccessTimeLow, LastAccessTimeHigh;
+        public uint LastWriteTimeLow, LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh, FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh, FileIndexLow;
+    }
+}
 
