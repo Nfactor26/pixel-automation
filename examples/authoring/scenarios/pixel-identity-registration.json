@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "key": "email-roundtrip",
+  "title": "Register with an email address",
+  "applications": [
+    "pixel-identity"
+  ],
+  "data": {
+    "source": "registration-rows",
+    "inputs": [
+      "Email"
+    ]
+  },
+  "preconditions": [
+    "The local Pixel Identity fixture is available."
+  ],
+  "steps": [
+    {
+      "key": "open-registration",
+      "instruction": "Open the registration page from the local sign-in page."
+    },
+    {
+      "key": "enter-email",
+      "instruction": "Enter the current row's email address.",
+      "checks": [
+        {
+          "key": "email-domain",
+          "observable": "The email input value",
+          "comparison": "contains",
+          "expected": "@pixel.invalid"
+        }
+      ]
+    }
+  ],
+  "cleanup": [
+    "Close the browser after each registration row."
+  ]
+}

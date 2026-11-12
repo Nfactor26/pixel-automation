@@ -1,0 +1,285 @@
+{
+  "schemaVersion": 1,
+  "name": "Generated Pixel Identity Smoke",
+  "namespace": "Pixel.Automation.Generated.IdentitySmoke",
+  "version": "1.0.0.0",
+  "applications": [
+    "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b"
+  ],
+  "dataModels": {},
+  "dataSources": [],
+  "initialization": "",
+  "setup": [],
+  "teardown": [],
+  "fixtures": [
+    {
+      "key": "registration",
+      "name": "Generated registration form",
+      "initialization": "",
+      "oneTimeSetup": [],
+      "oneTimeTeardown": [],
+      "setup": [],
+      "teardown": [],
+      "tests": [
+        {
+          "key": "email-roundtrip",
+          "name": "Email input and conditional file operation - revised",
+          "dataSource": "",
+          "initialization": "string observedEmail = \"\";\r\nstring scratchFile = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), \"pixel-authoring-\" + Guid.NewGuid().ToString(\"N\") + \".txt\");\r\nbool cleanupRequired = false;",
+          "steps": [
+            {
+              "key": "registration-email",
+              "instructionIds": [],
+              "component": "Pixel.Automation.Core.Components.Sequences.SequenceEntity",
+              "name": "Enter the email and confirm it is accepted",
+              "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+              "control": null,
+              "controlPath": [],
+              "properties": {},
+              "arguments": {},
+              "scripts": {},
+              "slots": {
+                "Children": [
+                  {
+                    "key": "reset-page",
+                    "instructionIds": [],
+                    "component": "Pixel.Automation.Web.Playwright.Components.GotoActorComponent",
+                    "name": "Open start page for this row",
+                    "application": null,
+                    "control": null,
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {
+                      "TargetUrl": {
+                        "type": null,
+                        "mode": "literal",
+                        "value": "http://127.0.0.1:45432/pauth",
+                        "binding": null,
+                        "scope": "auto",
+                        "templateBody": null,
+                        "imports": []
+                      }
+                    },
+                    "scripts": {},
+                    "slots": {}
+                  },
+                  {
+                    "key": "open-registration",
+                    "instructionIds": [
+                      "1"
+                    ],
+                    "component": "Pixel.Automation.Web.Playwright.Components.ClickActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b/036d00d9-74a2-4a9c-8a56-4ebc1c000a05@1.0",
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {
+                      "ClickOptions": {
+                        "type": null,
+                        "mode": "script",
+                        "binding": null,
+                        "scope": "auto",
+                        "templateBody": "return new LocatorClickOptions { Timeout = 5000 }; ",
+                        "imports": []
+                      }
+                    },
+                    "scripts": {},
+                    "slots": {},
+                    "scenarioStepKey": "open-registration"
+                  },
+                  {
+                    "key": "fill-email",
+                    "instructionIds": [
+                      "2"
+                    ],
+                    "component": "Pixel.Automation.Web.Playwright.Components.FillActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b/d550e9a2-8d5c-400b-bcc5-4ddd16d070d2@1.0",
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {
+                      "Input": {
+                        "type": "System.String",
+                        "mode": "binding",
+                        "binding": "Email",
+                        "scope": "model"
+                      }
+                    },
+                    "scripts": {},
+                    "slots": {},
+                    "scenarioStepKey": "enter-email"
+                  },
+                  {
+                    "key": "read-email",
+                    "instructionIds": [
+                      "3"
+                    ],
+                    "component": "Pixel.Automation.Web.Playwright.Components.GetInputValueActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b/d550e9a2-8d5c-400b-bcc5-4ddd16d070d2@1.0",
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {
+                      "Result": {
+                        "type": null,
+                        "mode": "binding",
+                        "binding": "observedEmail",
+                        "scope": "script",
+                        "templateBody": null,
+                        "imports": []
+                      }
+                    },
+                    "scripts": {},
+                    "slots": {},
+                    "scenarioStepKey": "enter-email"
+                  },
+                  {
+                    "key": "check-email",
+                    "instructionIds": [
+                      "4"
+                    ],
+                    "component": "Pixel.Automation.Web.Playwright.Components.ExpectToHaveValueActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b/d550e9a2-8d5c-400b-bcc5-4ddd16d070d2@1.0",
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {
+                      "Value": {
+                        "type": "System.Text.RegularExpressions.Regex",
+                        "mode": "script",
+                        "binding": null,
+                        "scope": "auto",
+                        "templateBody": "return new Regex(\"@pixel[.]invalid\");",
+                        "imports": []
+                      }
+                    },
+                    "scripts": {},
+                    "slots": {},
+                    "scenarioStepKey": "enter-email",
+                    "scenarioCheckKeys": [
+                      "email-domain"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "key": "conditional-file-work",
+              "instructionIds": [],
+              "component": "Pixel.Automation.Core.Components.Sequences.SequenceEntity",
+              "name": "Prepare and verify conditional file cleanup",
+              "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+              "control": null,
+              "controlPath": [],
+              "properties": {},
+              "arguments": {},
+              "scripts": {},
+              "slots": {
+                "Children": [
+                  {
+                    "key": "prepare-file",
+                    "instructionIds": [
+                      "5"
+                    ],
+                    "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": null,
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {},
+                    "scripts": {
+                      "ScriptFile": "if (observedEmail != Email) throw new Exception(\"Email round trip failed.\");\nSystem.IO.File.WriteAllText(scratchFile, \"disposable benchmark file\");\ncleanupRequired = DeleteTemporaryFile;"
+                    },
+                    "slots": {}
+                  },
+                  {
+                    "key": "conditional-delete",
+                    "instructionIds": [
+                      "6"
+                    ],
+                    "component": "Pixel.Automation.Core.Components.Decisions.IfEntity",
+                    "name": null,
+                    "application": null,
+                    "control": null,
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {},
+                    "scripts": {
+                      "ScriptFile": "return cleanupRequired;"
+                    },
+                    "slots": {
+                      "Then": [
+                        {
+                          "key": "delete-file",
+                          "instructionIds": [],
+                          "component": "Pixel.Automation.IO.Components.DeleteActorComponent",
+                          "name": null,
+                          "application": null,
+                          "control": null,
+                          "controlPath": [],
+                          "properties": {},
+                          "arguments": {
+                            "Path": {
+                              "type": null,
+                              "mode": "binding",
+                              "binding": "scratchFile",
+                              "scope": "script",
+                              "templateBody": null,
+                              "imports": []
+                            },
+                            "Recursive": {
+                              "type": null,
+                              "mode": "literal",
+                              "value": false,
+                              "binding": null,
+                              "scope": "auto",
+                              "templateBody": null,
+                              "imports": []
+                            }
+                          },
+                          "scripts": {},
+                          "slots": {}
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "key": "verify-branch",
+                    "instructionIds": [
+                      "7"
+                    ],
+                    "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent",
+                    "name": null,
+                    "application": null,
+                    "control": null,
+                    "controlPath": [],
+                    "properties": {},
+                    "arguments": {},
+                    "scripts": {
+                      "ScriptFile": "try { if (System.IO.File.Exists(scratchFile) == DeleteTemporaryFile) throw new Exception(\"Unexpected conditional delete result.\"); } finally { if (System.IO.File.Exists(scratchFile)) System.IO.File.Delete(scratchFile); }"
+                    },
+                    "slots": {}
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "scenarioEdits": [],
+  "scenarioChecks": [
+    {
+      "observable": "The email input value",
+      "key": "email-domain",
+      "comparison": "contains",
+      "expected": "@pixel.invalid"
+    }
+  ]
+}

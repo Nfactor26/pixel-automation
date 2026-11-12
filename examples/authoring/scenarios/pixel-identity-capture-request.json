@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "applicationAliases": {
+    "pixel-identity": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b"
+  },
+  "applicationHint": "pixel-identity",
+  "screenHint": "Login Screen",
+  "steps": [
+    {
+      "text": "Click Register link to open the registration form.",
+      "instructionId": "open-registration",
+      "order": 1
+    }
+  ],
+  "controlAliases": {}
+}

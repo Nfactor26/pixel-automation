@@ -6,6 +6,14 @@
   "applications": [
     "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b"
   ],
+  "scenarioChecks": [
+    {
+      "observable": "The email input value",
+      "key": "email-domain",
+      "comparison": "contains",
+      "expected": "@pixel.invalid"
+    }
+  ],
   "dataModels": {
     "ProcessDataModel.cs": "namespace Pixel.Automation.Generated.IdentitySmoke;\npublic class ProcessDataModel { }",
     "RegistrationRow.cs": "namespace Pixel.Automation.Generated.IdentitySmoke;\npublic class RegistrationRow\n{\n    public string Email { get; set; } = \"\";\n    public bool DeleteTemporaryFile { get; set; }\n}"
@@ -13,52 +21,66 @@
   "dataSources": [
     {
       "key": "registration-rows",
-      "name": "Two email examples",
+      "name": "Three valid email examples",
       "rowType": "Pixel.Automation.Generated.IdentitySmoke.RegistrationRow",
       "kind": "code",
-      "code": "IEnumerable<RegistrationRow> GetDataRows()\n{\n    yield return new RegistrationRow { Email = \"alpha@pixel.invalid\", DeleteTemporaryFile = true };\n    yield return new RegistrationRow { Email = \"beta@pixel.invalid\", DeleteTemporaryFile = false };\n}"
+      "code": "IEnumerable<RegistrationRow> GetDataRows()\n{\n    yield return new RegistrationRow { Email = \"alpha@pixel.invalid\", DeleteTemporaryFile = true };\n    yield return new RegistrationRow { Email = \"beta@pixel.invalid\", DeleteTemporaryFile = false };\n    yield return new RegistrationRow { Email = \"gamma@pixel.invalid\", DeleteTemporaryFile = false };\n}"
     }
   ],
-  "environmentSetup": [
-    {
-      "key": "setup-browser",
-      "name": "setup browser",
-      "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
-      "actions": [
-        {
-          "key": "launch",
-          "component": "Pixel.Automation.Core.Components.LaunchApplicationActorComponent"
-        }
-      ]
-    }
-  ],
-  "environmentTeardown": [
-    {
-      "key": "teardown-browser",
-      "name": "teardown browser",
-      "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
-      "actions": [
-        {
-          "key": "close",
-          "component": "Pixel.Automation.Core.Components.CloseApplicationActorComponent"
-        }
-      ]
-    }
-  ],
+  "environmentSetup": [],
+  "environmentTeardown": [],
   "fixtures": [
     {
       "key": "registration",
       "name": "Generated registration form",
       "oneTimeSetup": [],
       "oneTimeTeardown": [],
-      "setup": [],
-      "teardown": [],
+      "setup": [
+        {
+          "name": "Launch Pixel Identity for the fixture",
+          "key": "setup-browser",
+          "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+          "actions": [
+            {
+              "component": "Pixel.Automation.Core.Components.LaunchApplicationActorComponent",
+              "key": "launch"
+            }
+          ]
+        }
+      ],
+      "teardown": [
+        {
+          "name": "Close Pixel Identity after the fixture",
+          "key": "teardown-browser",
+          "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+          "actions": [
+            {
+              "component": "Pixel.Automation.Core.Components.CloseApplicationActorComponent",
+              "key": "close"
+            }
+          ]
+        },
+        {
+          "name": "Record fixture teardown",
+          "key": "record-fixture-teardown",
+          "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+          "actions": [
+            {
+              "scripts": {
+                "ScriptFile": "System.IO.File.AppendAllText(\"T13-row-teardown.txt\", System.Environment.GetEnvironmentVariable(\"T13_CURRENT_EMAIL\") + System.Environment.NewLine); System.Environment.SetEnvironmentVariable(\"T13_CURRENT_EMAIL\", null);"
+              },
+              "key": "write-teardown-marker",
+              "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent"
+            }
+          ]
+        }
+      ],
       "tests": [
         {
           "key": "email-roundtrip",
           "name": "Email input and conditional file operation",
           "dataSource": "registration-rows",
-          "initialization": "string observedEmail = \"\";\nstring scratchFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), \"pixel-authoring-\" + Guid.NewGuid().ToString(\"N\") + \".txt\");\nbool cleanupRequired = false;",
+          "initialization": "string observedEmail = \"\";\nstring scratchFile = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), \"pixel-authoring-\" + Guid.NewGuid().ToString(\"N\") + \".txt\");\nbool cleanupRequired = false;\nSystem.Environment.SetEnvironmentVariable(\"T13_CURRENT_EMAIL\", Email);",
           "sequences": [
             {
               "key": "registration-email",
@@ -71,7 +93,7 @@
                   "name": "Open start page for this row",
                   "arguments": {
                     "TargetUrl": {
-                      "value": "http://localhost:45432/pauth",
+                      "value": "http://127.0.0.1:45432/pauth",
                       "mode": "literal"
                     }
                   }
@@ -88,7 +110,8 @@
                       "mode": "script",
                       "templateBody": "return new LocatorClickOptions { Timeout = 5000 }; "
                     }
-                  }
+                  },
+                  "scenarioStepKey": "open-registration"
                 },
                 {
                   "key": "fill-email",
@@ -103,7 +126,8 @@
                       "binding": "Email",
                       "scope": "model"
                     }
-                  }
+                  },
+                  "scenarioStepKey": "enter-email"
                 },
                 {
                   "key": "read-email",
@@ -118,7 +142,8 @@
                       "binding": "observedEmail",
                       "scope": "script"
                     }
-                  }
+                  },
+                  "scenarioStepKey": "enter-email"
                 },
                 {
                   "key": "check-email",
@@ -131,9 +156,13 @@
                     "Value": {
                       "type": "System.Text.RegularExpressions.Regex",
                       "mode": "script",
-                      "templateBody": "return new Regex(\"^(alpha|beta)@pixel[.]invalid$\");"
+                      "templateBody": "return new Regex(\"@pixel[.]invalid\");"
                     }
-                  }
+                  },
+                  "scenarioStepKey": "enter-email",
+                  "scenarioCheckKeys": [
+                    "email-domain"
+                  ]
                 }
               ]
             },
@@ -194,9 +223,31 @@
               ]
             }
           ]
+        },
+        {
+          "sequences": [
+            {
+              "name": "Sibling health check",
+              "key": "sibling-health-sequence",
+              "application": "6f039b87-ec93-44c6-bfdf-78c0e7a1b20b",
+              "actions": [
+                {
+                  "scripts": {
+                    "ScriptFile": "System.Console.WriteLine(\"Sibling case proof\");"
+                  },
+                  "key": "sibling-health-log",
+                  "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent"
+                }
+              ]
+            }
+          ],
+          "key": "sibling-health",
+          "name": "Sibling health check",
+          "dataSource": "registration-rows",
+          "initialization": "",
+          "scriptVariables": []
         }
       ]
     }
   ]
 }
-

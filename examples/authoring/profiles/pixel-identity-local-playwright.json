@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "key": "pixel-identity-local-playwright",
+  "scenarioKey": "email-roundtrip",
+  "environment": "local-loopback",
+  "applications": [
+    {
+      "alias": "pixel-identity",
+      "workspaceAlias": "pixel-identity-local",
+      "plugin": "playwright",
+      "launch": {
+        "browser": "Chrome",
+        "baseUrl": "http://127.0.0.1:45432/pauth"
+      },
+      "screens": [
+        {
+          "name": "Login Screen",
+          "nativeId": "82f20275-29e8-4df4-a162-7e3453870ebe"
+        },
+        {
+          "name": "Register Screen"
+        }
+      ]
+    }
+  ],
+  "setupScope": "perDataRow",
+  "teardownScope": "perDataRow"
+}
