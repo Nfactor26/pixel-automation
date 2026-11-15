@@ -1,4 +1,5 @@
-﻿using Pixel.Automation.Core.Interfaces;
+using Pixel.Automation.Core;
+using Pixel.Automation.Core.Interfaces;
 using Serilog;
 using System;
 using System.Collections.Generic;
@@ -71,9 +72,32 @@ public abstract class EntityProcessor : Entity, IEntityProcessor
         IComponent actorBeingProcessed = null;
         try
         {
-            await targetEntity.BeforeProcessAsync();
-            foreach (IComponent component in targetEntity.GetNextComponentToProcess())
+            try
             {
+                using (RunExecutionStatus.EnterComponent(targetEntity.Id))
+                    await targetEntity.BeforeProcessAsync();
+            }
+            catch (Exception ex)
+            {
+                RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: targetEntity.Id);
+                throw;
+            }
+            using var componentEnumerator = targetEntity.GetNextComponentToProcess().GetEnumerator();
+            while (true)
+            {
+                bool moved;
+                try
+                {
+                    moved = componentEnumerator.MoveNext();
+                }
+                catch (Exception ex)
+                {
+                    var failedEntity = entitiesBeingProcessed.TryPeek(out var nestedEntity) ? nestedEntity : targetEntity;
+                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: failedEntity.Id);
+                    throw;
+                }
+                if (!moved) break;
+                IComponent component = componentEnumerator.Current;
                 if (component.IsEnabled)
                 {
                     logger.Debug("Component : [{$Id},{$Name}] will be processed next.", component.Id, component.Name);
@@ -83,11 +107,13 @@ public abstract class EntityProcessor : Entity, IEntityProcessor
                         case ActorComponent actor:
                             try
                             {
+                                using var componentScope = RunExecutionStatus.EnterComponent(actor.Id);
                                 actorBeingProcessed = actor;                                   
                                 actor.IsExecuting = true;
                                 await actor.ActAsync();
                                 await AddDelay(this.postDelayAmount);
                                 await actor.OnCompletionAsync();
+                                actorBeingProcessed = null;
                             }
                             catch (Exception ex)
                             {
@@ -102,12 +128,24 @@ public abstract class EntityProcessor : Entity, IEntityProcessor
                                 }
                             }
                             actor.IsExecuting = false;
+                            actorBeingProcessed = null;
                             break;
 
                         case IEntityProcessor processor:
-                            processor.ConfigureDelay(this.postDelayAmount); 
-                            await processor.BeginProcessAsync();
-                            processor.ResetDelay();
+                            using (RunExecutionStatus.EnterComponent(processor.Id))
+                            {
+                                processor.ConfigureDelay(this.postDelayAmount);
+                                try
+                                {
+                                    await processor.BeginProcessAsync();
+                                    processor.ResetDelay();
+                                }
+                                catch (Exception ex)
+                                {
+                                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: processor.Id);
+                                    throw;
+                                }
+                            }
                             break;
 
                         case Entity entity:
@@ -115,24 +153,52 @@ public abstract class EntityProcessor : Entity, IEntityProcessor
                             if (entitiesBeingProcessed.Count() > 0 && entitiesBeingProcessed.Peek().Equals(entity))
                             {
                                 var processedEntity = entitiesBeingProcessed.Pop();
-                                await processedEntity.OnCompletionAsync();
+                                try
+                                {
+                                    using (RunExecutionStatus.EnterComponent(processedEntity.Id))
+                                        await processedEntity.OnCompletionAsync();
+                                }
+                                catch (Exception ex)
+                                {
+                                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: processedEntity.Id);
+                                    throw;
+                                }
                             }
                             else
                             {
                                 entitiesBeingProcessed.Push(entity);
-                                await entity.BeforeProcessAsync();                                   
+                                try
+                                {
+                                    using (RunExecutionStatus.EnterComponent(entity.Id))
+                                        await entity.BeforeProcessAsync();
+                                }
+                                catch (Exception ex)
+                                {
+                                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: entity.Id);
+                                    throw;
+                                }
                             }
                             break;
                     }
                 }
             }
-            await targetEntity.OnCompletionAsync();
+            try
+            {
+                using (RunExecutionStatus.EnterComponent(targetEntity.Id))
+                    await targetEntity.OnCompletionAsync();
+            }
+            catch (Exception ex)
+            {
+                RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: targetEntity.Id);
+                throw;
+            }
 
             logger.Debug("All components have been processed for Entity : {Id},{Name}", targetEntity.Id, targetEntity.Name);
 
         }
         catch (Exception ex)
         {
+            RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: actorBeingProcessed?.Id);
             logger.Error(ex.Message, ex);
             if (actorBeingProcessed is ActorComponent)
             {
@@ -154,7 +220,8 @@ public abstract class EntityProcessor : Entity, IEntityProcessor
                 }
             }
 
-            await targetEntity.OnFaultAsync(actorBeingProcessed);
+            using (RunExecutionStatus.EnterComponent(actorBeingProcessed?.Id ?? targetEntity.Id))
+                await targetEntity.OnFaultAsync(actorBeingProcessed);
             throw;
         }
 

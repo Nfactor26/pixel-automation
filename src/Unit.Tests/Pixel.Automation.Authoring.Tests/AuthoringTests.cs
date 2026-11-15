@@ -34,6 +34,8 @@ public class Row { public bool DeleteFile { get; set; } public string FilePath {
             Key = "test", Name = "Conditional flow", DataSource = "rows", Initialization = "bool observed = false;",
             Steps = [
                 new() { Key = "assign", Component = typeof(ExecuteInlineScriptActorComponent).FullName!,
+                    ScenarioStepKey = "edit-record",
+                    ScenarioCheckKeys = ["saved-status"],
                     Scripts = new() { ["ScriptFile"] = "observed = DeleteFile;" } },
                 new() { Key = "if", Component = typeof(IfEntity).FullName!,
                     Scripts = new() { ["ScriptFile"] = "return observed;" },
@@ -44,13 +46,74 @@ public class Row { public bool DeleteFile { get; set; } public string FilePath {
     };
     [Test] public void NativeProjectSeparatesTreesAndReloads()
     {
-        var report = new ProjectExporter().Export(Example(), new(), scratch);
+        var spec = Example();
+        spec.Fixtures[0].Initialization = "int fixtureValue = 0;";
+        spec.Fixtures[0].Setup = [new() { Key = "fixture-assign", Component = typeof(ExecuteInlineScriptActorComponent).FullName!,
+            Scripts = new() { ["ScriptFile"] = "fixtureValue++;" } }];
+        spec.Fixtures[0].Tests[0].Steps.Add(new() { Key = "print-observed",
+            Component = typeof(Pixel.Automation.Core.Components.Helpers.ConsoleOutputActorComponent).FullName!,
+            Arguments = new() { ["Message"] = new() { Mode = "script", TemplateBody = "return observed.ToString();" } } });
+        var report = new ProjectExporter().Export(spec, new(), scratch);
         Assert.That(report.Diagnostics, Is.Empty, string.Join("\n", report.Diagnostics));
         ProjectExporter.VerifyNative(Path.GetDirectoryName(report.ProjectFile!)!);
         var roots = Directory.GetFiles(scratch, "*.proc", SearchOption.AllDirectories);
         Assert.That(roots, Has.Length.EqualTo(3));
         Assert.That(File.ReadAllText(roots.Single(p => Path.GetFileName(p) == "Automation.proc")), Does.Not.Contain("TestFixtureEntity"));
-        Assert.That(report.Provenance, Has.Count.EqualTo(3));
+        var version = Path.Combine(Path.GetDirectoryName(report.ProjectFile!)!, spec.Version);
+        foreach (var process in roots.Where(path => Path.GetFileName(path) != "Automation.proc"))
+        {
+            var ownerDirectory = Path.GetRelativePath(version, Path.GetDirectoryName(process)!).Replace('\\', '/');
+            var scriptReferences = Regex.Matches(File.ReadAllText(process), "\"ScriptFile\":\\s*\"([^\"]+)\"");
+            Assert.That(scriptReferences, Has.Count.EqualTo(ownerDirectory.Count(c => c == '/') == 1 ? 1 : 4));
+            foreach (Match reference in scriptReferences)
+            {
+                var scriptPath = reference.Groups[1].Value;
+                Assert.That(Path.GetDirectoryName(scriptPath)!.Replace('\\', '/'), Is.EqualTo(ownerDirectory));
+                Assert.That(File.Exists(Path.Combine(version, scriptPath)), Is.True, scriptPath);
+            }
+        }
+        Assert.That(report.Provenance, Has.Count.EqualTo(5));
+        var mapped = report.Provenance.Values.Single(origin => origin.ScenarioStepKey == "edit-record");
+        Assert.That(mapped.ScenarioCheckKeys, Is.EqualTo(new[] { "saved-status" }));
+        var nativeProvenance = SpecJson.Read<Dictionary<string, StepOrigin>>(Path.Combine(Path.GetDirectoryName(report.ProjectFile!)!, Example().Version, "Temp", "provenance.json"));
+        Assert.That(nativeProvenance.Values.Single(origin => origin.ScenarioStepKey == "edit-record").ComponentId, Is.EqualTo(mapped.ComponentId));
+    }
+    [Test] public void WorkflowPlanCarriesScenarioStepAndCheckKeysIntoNativeProvenance()
+    {
+        var plan = new WorkflowPlan
+        {
+            Name = "Scenario provenance",
+            Namespace = "Pixel.Generated.Provenance",
+            Fixtures = [new WorkflowFixturePlan
+            {
+                Key = "fixture",
+                Name = "Fixture",
+                Tests = [new WorkflowTestPlan
+                {
+                    Key = "case",
+                    Name = "Case",
+                    DataSource = "empty",
+                    Sequences = [new SequencePlan
+                    {
+                        Key = "sequence",
+                        Name = "Actions",
+                        Application = "app",
+                        Actions = [new WorkflowActionPlan
+                        {
+                            Key = "implementation-write",
+                            ScenarioStepKey = "edit-record",
+                            ScenarioCheckKeys = ["saved-status"],
+                            Component = typeof(ExecuteInlineScriptActorComponent).FullName!,
+                            Scripts = new() { ["ScriptFile"] = "return;" }
+                        }]
+                    }]
+                }]
+            }]
+        };
+        var spec = WorkflowPlanCompiler.Compile(plan);
+        var step = spec.Fixtures[0].Tests[0].Steps[0].Slots["Children"][0];
+        Assert.That(step.ScenarioStepKey, Is.EqualTo("edit-record"));
+        Assert.That(step.ScenarioCheckKeys, Is.EqualTo(new[] { "saved-status" }));
     }
     [Test] public void InvalidScriptDoesNotPublishPartialProject()
     {

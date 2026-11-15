@@ -57,11 +57,17 @@ public class ProjectScaffoldTests
             var fixtureFile = Path.Combine(fixtureDirectory, fixtureId + ".fixture");
             var fixture = native.Deserialize<TestFixture>(fixtureFile);
             var firstId = fixture.TestCases.Single();
+            var initialCaseMap = SpecJson.Read<Dictionary<string, System.Text.Json.JsonElement>>(Path.Combine(versionDirectory, "Temp", ".pixel-authoring-cases.json"));
+            Assert.That(initialCaseMap.ContainsKey("first"), Is.True, "Append should persist the logical case binding used for future structured scenario comparisons.");
+            Assert.That(initialCaseMap["first"].GetProperty("fixtureId").GetString(), Is.EqualTo(fixtureId));
+            Assert.That(initialCaseMap["first"].GetProperty("testId").GetString(), Is.EqualTo(firstId));
             Assert.That(fixture.Order, Is.EqualTo(1));
             Assert.That(native.Deserialize<Pixel.Automation.Core.Entity>(Path.Combine(fixtureDirectory, fixtureId + ".proc")).Tag,
                 Is.EqualTo(fixtureId));
             var afterFirst = Snapshot(project);
-            foreach (var (path, hash) in initial.Where(entry => !entry.Key.EndsWith("References.ref", StringComparison.Ordinal)))
+            foreach (var (path, hash) in initial.Where(entry => !entry.Key.EndsWith("References.ref", StringComparison.Ordinal) &&
+                         !entry.Key.EndsWith("provenance.json", StringComparison.OrdinalIgnoreCase) &&
+                !entry.Key.EndsWith(".pixel-authoring-cases.json", StringComparison.OrdinalIgnoreCase)))
                 Assert.That(afterFirst[path], Is.EqualTo(hash), path);
 
             // Simulate a native editor changing unrelated metadata and fixture initialization.
@@ -74,6 +80,8 @@ public class ProjectScaffoldTests
             File.WriteAllText(Path.Combine(versionDirectory, fixture.ScriptFile), "int offset = 10; int liveValue = 42;");
 
             var beforeSecond = Snapshot(project);
+            var provenancePath = Path.Combine(versionDirectory, "Temp", "provenance.json");
+            var provenanceCountBeforeSecond = SpecJson.Read<Dictionary<string, StepOrigin>>(provenancePath).Count;
             var second = Request("fixture", "second", "second-source", "",
                 "if (liveValue != 42 || Amount < 1) throw new System.Exception(\"Live fixture setup missing\");");
             var secondPlan = Append("append-test", second, fixtureId);
@@ -85,11 +93,18 @@ public class ProjectScaffoldTests
             var secondNative = native.Deserialize<TestCase>(Path.Combine(fixtureDirectory, secondId, secondId + ".test"));
             Assert.That(secondNative.Order, Is.EqualTo(10));
             Assert.That(secondNative.FixtureId, Is.EqualTo(fixtureId));
+            var caseMapAfterSecond = SpecJson.Read<Dictionary<string, System.Text.Json.JsonElement>>(Path.Combine(versionDirectory, "Temp", ".pixel-authoring-cases.json"));
+            Assert.That(caseMapAfterSecond.ContainsKey("second"), Is.True);
+            Assert.That(caseMapAfterSecond["second"].GetProperty("fixtureId").GetString(), Is.EqualTo(fixtureId));
+            Assert.That(caseMapAfterSecond["second"].GetProperty("testId").GetString(), Is.EqualTo(secondId));
             Assert.That(secondPlan.Changes.Where(change => change.Operation == "update").Select(change => change.Path),
-                Is.EquivalentTo(new[] { $"{version}/References.ref", $"{version}/TestCases/{fixtureId}/{fixtureId}.fixture" }));
+                Is.EquivalentTo(new[] { $"{version}/References.ref", $"{version}/TestCases/{fixtureId}/{fixtureId}.fixture", $"{version}/Temp/provenance.json", $"{version}/Temp/.pixel-authoring-cases.json" }));
+            Assert.That(SpecJson.Read<Dictionary<string, StepOrigin>>(provenancePath).Count, Is.GreaterThan(provenanceCountBeforeSecond));
             var afterSecond = Snapshot(project);
             foreach (var (path, hash) in beforeSecond.Where(entry =>
-                !entry.Key.EndsWith("References.ref", StringComparison.Ordinal) && !entry.Key.EndsWith(".fixture", StringComparison.Ordinal)))
+                !entry.Key.EndsWith("References.ref", StringComparison.Ordinal) && !entry.Key.EndsWith(".fixture", StringComparison.Ordinal) &&
+                !entry.Key.EndsWith("provenance.json", StringComparison.OrdinalIgnoreCase) &&
+                !entry.Key.EndsWith(".pixel-authoring-cases.json", StringComparison.OrdinalIgnoreCase)))
                 Assert.That(afterSecond[path], Is.EqualTo(hash), path);
 
             updated.Order = 15;
@@ -113,7 +128,8 @@ public class ProjectScaffoldTests
             Assert.That(finalRefs.TestDataSources.Select(group => group.GroupName),
                 Is.EqualTo(new[] { "Group-1", "Generated" }));
             var afterThird = Snapshot(project);
-            foreach (var (path, hash) in beforeThird.Where(entry => !entry.Key.EndsWith("References.ref", StringComparison.Ordinal)))
+            foreach (var (path, hash) in beforeThird.Where(entry => !entry.Key.EndsWith("References.ref", StringComparison.Ordinal) &&
+                         !entry.Key.EndsWith(".pixel-authoring-cases.json", StringComparison.OrdinalIgnoreCase)))
                 Assert.That(afterThird[path], Is.EqualTo(hash), path);
 
             var invalid = Request("bad-fixture", "bad-test", "bad-source", "", "ThisDoesNotCompile();");

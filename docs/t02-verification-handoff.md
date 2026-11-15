@@ -1981,3 +1981,142 @@ The temporary reader mutation now converts each JSON number token through `JsonS
 Fresh command `pwsh -NoProfile -File examples/authoring/quickstart.ps1` exited **0** using the existing .NET 10 builds. The output reported `DoubleConversionMutationBreaksPrecisionProbe=true`, `HighPrecisionNumberPairRejected=true`, `EquivalentJsonFormattingAccepted=true`, and `EquivalentJsonArrayFormattingAccepted=true`. Baseline and post-update runs each passed all three rows; the negative run exited **1** with all three rows failing the unchanged `enter-email` / `email-domain` check, and per-row teardown completed three times. Reviewed and actual changes matched at **10 paths: 6 adds, 4 updates, 0 deletes**. `References.ref` remained SHA-256 `33236653025DC0D46A33687BA91F57BB9AA6E60537C62B9A7451A9AC58350F2B`; the sibling subtree and both source inventories remained unchanged.
 
 Invocation scratch `E:\dev\pixel-automation-1\.builds\t13-verification\quickstart-be240c4391984f4ead5a0da6d1fd1458` was removed by the quickstart. Post-run `Test-Path` returned **False**, and **0** `quickstart-*` directories remained under `.builds\t13-verification`.
+
+## Pilot follow-up · Temporary authoring metadata
+
+The authoring CLI built successfully with `dotnet build src/Pixel.Automation.Authoring.Cli --no-restore -v:q`. A built CLI regression exercised two failing cases with shared scenario keys and a separate fixture teardown failure. Each case mapped to its own ID and teardown mapped to the fixture. After deleting the temporary case binding and provenance files, the runner returned all three native failures as unresolved. An update planned and applied with explicit fixture and case IDs, flagged scenario review, and preserved sibling files and reference hashes.
+
+New project metadata lives under the version’s `Temp` directory. Application aliases created by the CLI live under the system temporary directory in `PixelAutomation/Authoring`. Keep catalog output and reports in scratch. The Playwright quickstart stopped at its prerequisite check because the saved Pixel Identity application was missing from the Designer inventory. The CLI ownership and cleanup proof used a script-only project and the normal runner.
+
+The focused CLI regression passed. Its scratch directory under `.builds/t12-verification` was removed. The rest of the authoring suite passed separately with **82 passed, 0 failed, 0 skipped**, including the application binding checks for a cleared alias cache.
+
+## Temporary authoring metadata follow-up — multi-version migration, baseline evidence, and request compatibility
+
+This entry supersedes the earlier migration summary above.
+
+### Per-version migration and shared legacy metadata
+
+Legacy `.pixel-authoring-cases.json` and `provenance.json` files remain readable from project root and version root until a version is successfully migrated. Migration is staged and published through the existing journaled transaction. For the selected version, legacy bindings and provenance are filtered against native case/component IDs and version metadata, copied into that version's `Temp`, and the version-root legacy files are deleted transactionally. Shared project-root files are retained because another unmigrated version may still use them. The version receives `.pixel-authoring-metadata-migrated`; after that marker exists, neither `run-local` nor a later update imports root metadata again, including when `Temp` has been cleared. Other versions without the marker continue to resolve their own root-backed provenance.
+
+The built CLI regression creates a two-version project whose `1.0.0.0` and `2.0.0.0` failures are both mapped from project-root provenance before migration. Updating version 1 removes its obsolete scenario mapping and migrates its records; version 2's distinct root-backed mapping remains available. After clearing version 1 `Temp`, `run-local` still returns the original native assertion failure and has no matched scenario mapping for version 1, while version 2 still maps its own failure. A subsequent version 1 plan reports `scenarioBaselineUnavailable`. A later acknowledged apply does not reimport the old version 1 mapping or assertion baseline. The project-root metadata remains present, and the version-root legacy files are removed through the transaction. The transaction rollback regression continues to verify restoration of deleted version-root metadata after an interrupted publication.
+
+### Missing assertion baselines
+
+An empty `previousScenarioChecks: []` is not evidence. Apply without valid prior definitions or `acknowledgeMissingScenarioBaseline: true` returns `SCENARIO_BASELINE_ACK_REQUIRED` (exit **2**) and preserves the complete project hash map. Nonempty prior check definitions are validated before they count as evidence; malformed keys/comparisons produce `SCENARIO_BASELINE_INVALID` with the exact `previousScenarioChecks[i].field` path. A valid prior definition supplied with the proposed definition produced the expected `comparison` and `expected` scenario edits, marked `scenarioBaselineEvidenceSupplied: true`, and applied successfully. Tampering with that approval flag returned `PROJECT_PLAN_MISMATCH` (exit **2**) with unchanged project hashes. Explicit acknowledgment also planned and applied successfully; removing the acknowledgment from the approved plan was rejected without writes.
+
+### Request and replay compatibility
+
+Requests serialized without the newer baseline fields continue to omit `previousScenarioChecks` and the false acknowledgment flag, preserving the prior serialized request shape and request hash. The built CLI planned, applied, and replayed the same request; exact replay returned zero project changes. Existing stale-revision and altered-plan checks remain covered. Nondefault prior definitions and acknowledgments remain bound to the approved request and plan.
+
+### Verification
+
+Commands run in `E:\dev\pixel-automation-1`:
+
+```powershell
+dotnet build src/Pixel.Automation.Authoring.Cli --no-restore -v:q
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q --filter "FullyQualifiedName~T12RepairLoopTests"
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q
+```
+
+The CLI build succeeded with **0 warnings and 0 errors**. The focused T12 CLI regression passed (**1 passed, 0 failed**). The full authoring suite passed (**84 passed, 0 failed, 0 skipped**). The focused and full-suite runs used disposable invocation directories under `.builds/t12-verification`; the tests removed their owned directories in `finally`, and a post-run check found no invocation directories remaining. No manual desktop run was needed.
+
+Changed files for this follow-up: `src/Pixel.Automation.Authoring/ProjectAppendService.cs`, `src/Pixel.Automation.Authoring/LocalRunService.cs`, `src/Pixel.Automation.Authoring/ScenarioContracts.cs`, `src/Unit.Tests/Pixel.Automation.Authoring.Tests/T12RepairLoopTests.cs`, `examples/authoring/agent-playbook.md`, and this handoff.
+## T12 follow-up — evidence support, metadata precedence, and legacy replay
+
+Latest closure adds a persisted digest of each applied plan's path and operation pairs to the version receipt. Exact replay validates the submitted list against that digest and returns zero writes. The T12 regression tampers with one path while keeping the list nonempty and requires `PROJECT_PLAN_MISMATCH` with unchanged project hashes. The plan exposes `removedScenarioCheckKeys` and `addedScenarioCheckKeys`, and approval validation compares both lists. Valid previous checks with an omitted proposed list now require acknowledgment. Provenance runtime lookup, migration, and opaque assertion review share `ProvenanceMetadata.Read`, which filters by version and native component IDs before overlaying project root, version root, and Temp. A migrated version reads only Temp.
+
+The focused T12 CLI regression passed (**1 passed, 0 failed**). The mapped case update regression passed (**1 passed, 0 failed**). The full authoring suite passed (**84 passed, 0 failed, 0 skipped**). An initial full-suite run caught replay digest validation rejecting a fresh plan request. Validation was restricted to apply requests, and the mapped case regression and full suite passed on rerun.
+
+`ProjectAppendService` now requires acknowledgment when an update's nonempty prior checks cannot be compared with the proposed checks, including an empty proposed list or disjoint keys. The CLI regression covers both cases and verifies `SCENARIO_BASELINE_ACK_REQUIRED` with unchanged project hashes. The existing matching-key expected/comparison test remains passing.
+
+Binding/provenance resolution now overlays shared project-root metadata, then version-root metadata, then `Temp` metadata. The migrated-version marker suppresses every legacy fallback, including opaque assertion review. Runtime provenance uses the same precedence. The two-version migration regression verifies both root-backed mappings before migration, no stale mapping for the migrated version after `Temp` is cleared, and continued mapping for the untouched version.
+
+`NativeRevision` excludes both the current Temp receipt and the legacy version-root receipt path so a legacy receipt’s native revision can be checked using its original revision boundary. Cross-version replay is now verified with an approved plan and version-root receipt produced by the prior CLI build at commit `03bce73057f825c23306213e58fe882180d5158a`.
+
+The prior CLI cataloged the existing .NET 10 runner, exported a script-only project, planned and applied an implementation update using explicit native fixture and case IDs, and wrote the receipt to `1.0.0.0/.pixel-authoring-cases.json`. Its commands all exited **0**: catalog discovered 0 applications and 0 controls; export created project `a4598150-e196-3ee4-a48e-3f0229164836`; update planning produced 4 changes; apply published those 4 changes. Fixture ID was `15761c40-e011-f450-bf36-1fa6b8b2f4ad`; case ID was `8235e62b-21bd-64d5-3612-583c197c9324`. The version-root receipt SHA-256 was `3F60FEE82245403562A57CEAA1E5406B4DCD497F64D72B375F75869C14E46798`.
+
+The rebuilt CLI replayed that prior approved plan and exact request with exit **0**, reported **0 changes**, and left the complete project file path/hash map identical before and after (`projectHashMapIdentical=True`). The version-root receipt remained present. The proof used requests omitting all T12 scenario-review fields, matching the prior request serialization. `RequestDigest` now excludes default-empty `scenarioEdits`, null checks, and false acknowledgment fields while retaining explicitly supplied check lists (including an empty list) and nondefault review data. The replay path recognizes the matching persisted receipt before enforcing missing-baseline acknowledgment; this was necessary for legacy receipts that predate structured baseline fields. Stale revisions and altered approvals remain rejected by the focused tests.
+
+The successful invocation scratch was `E:\dev\pixel-automation-1\.builds\t12-verification\legacy-cli-replay-5a44636e807344b3ad9fc6bed9949f84`; the harness removed it in `finally`. The detached prior-build worktree `.builds\t12-legacy-cli` was removed after recording its commit, commands, receipt hash, and replay result.
+
+Commands in `E:\dev\pixel-automation-1`:
+
+```powershell
+dotnet build .builds/t12-legacy-cli/src/Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj --no-restore -v:q
+pwsh -NoProfile -File .builds/t12-legacy-cli/replay-check.ps1
+dotnet build src/Pixel.Automation.Authoring.Cli --no-restore -v:q
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q --filter "FullyQualifiedName~T12RepairLoopTests"
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q
+```
+
+Prior CLI build succeeded with 0 warnings and errors. The cross-version harness exited **0** and reported prior catalog/export/plan/apply/replay exits of **0/0/0/0/0**, 4 prior changes, 0 replay changes, and an identical project hash map. Rebuilt CLI build succeeded with 0 warnings and errors. Focused T12 test passed (**1 passed, 0 failed, 0 skipped**). Full authoring suite passed (**84 passed, 0 failed, 0 skipped**). The harness removed its invocation scratch under `.builds/t12-verification` in `finally`; the detached prior-build worktree and its harness script were removed after evidence capture. No manual desktop run was needed.
+
+## T12 final follow-up — migration, approval receipts, and no-op apply
+
+This entry is the latest verification record for T12-A through T12-E and supersedes earlier T12 follow-up command and result summaries above.
+
+### T12-A · Provenance migration
+
+`MigrateLegacyMetadata` now reads the merged provenance view while the version is still unmigrated, writes the merged records into that version's `Temp`, and only then stages the migration marker. These writes remain in the existing project transaction. The regression uses a two-case, two-version project: v1 Temp overrides a conflicting legacy value for one case; a sibling omitted from Temp resolves from the valid v1 project-root record even though the conflicting version-root record is tagged for v2. Both failures map before migration. Updating the first v1 case migrates and retains the sibling record; clearing v1 Temp leaves v1's native diagnostic and an unresolved mapping tied to its native component ID, while untouched v2 still maps its own failure.
+
+### T12-B · Reviewed check key changes
+
+Added/removed check keys are calculated only when both prior and proposed check lists are supplied. For a missing stored baseline, the built CLI regression verifies that valid prior checks paired with omitted, empty, or disjoint proposed checks all require explicit acknowledgment. The empty proposal exposes `removedScenarioCheckKeys: ["prior-key"]`; the disjoint proposal exposes `removedScenarioCheckKeys: ["prior-key"]` and `addedScenarioCheckKeys: ["disjoint-key"]`. Each rejected apply exited **2** with `SCENARIO_BASELINE_ACK_REQUIRED` and left the full project hash map unchanged. A shared-key prior/proposed list still derives `expected` and `comparison` edits and applies after review.
+
+Successful applies now persist the reviewed added/removed key lists in the version receipt. Exact replay validates against those receipt lists rather than the already-updated baseline. A built CLI probe applied a reviewed change from `removed-key` to `added-key`, replayed the original plan with **0 changes**, then altered each approved list separately. Both tampered plans exited **2** with `PROJECT_PLAN_MISMATCH` and identical project hashes.
+
+### T12-C · Fresh empty plan
+
+`CliUpdatesOneMappedCaseAndProtectsItsSibling` now applies the fresh empty plan generated after the successful update. It exited **0**, reported an empty `changes` list, and preserved every project file hash. The original nonempty approval remains bound to its applied path/operation digest; changing one operation while preserving the rest of that list exited **2** with `PROJECT_PLAN_MISMATCH` and unchanged hashes. A fresh no-op plan at the current revision is required to contain no writes. The test's stale revision rejection remains passing.
+
+### T12-D · Real prior CLI receipt replay
+
+Built the CLI from prior commit `03bce73057f825c23306213e58fe882180d5158a` in a detached worktree, then used it to catalog the existing .NET 10 runner, export a script-only project, plan and apply an implementation update. The five CLI operations (catalog, export, plan, apply, replay) all exited **0**. The prior plan contained **4** changes and wrote the real version-root receipt `1.0.0.0/.pixel-authoring-cases.json` (SHA-256 `2204AC4D448270605610F401778802AECE1525F6E342EE6447FC7E11BA78820B`). Native IDs discovered from the exported fixture were project `361e8205-92ff-4940-522a-d025d5ce470b`, fixture `4c3df3d4-5904-79b1-49e9-5d6a8326c04c`, and case `4a409824-6c79-0f30-5db0-1bbcf9082ac3`.
+
+The rebuilt CLI replayed the exact prior request and approved plan with exit **0**, returned **0** changes, and preserved the complete project path/SHA-256 map (`ProjectHashMapIdentical=true`). The prior `CaseBinding` stored only fixture/test IDs, request hash, applied base revision, and native revision; its plan stored the target, request/revision, and change list. It cannot authenticate the newer scenario edit/review fields, missing-baseline acknowledgment/evidence, added/removed check-key lists, or the receipt's applied path/operation digest. The replay was valid because these newer fields were omitted/default and the legacy request hash remained compatible.
+
+### T12-E · Verification and cleanup
+
+Commands run from `E:\dev\pixel-automation-1` (PowerShell set `TEMP` and `TMP` to `E:\dev\pixel-automation-1\.builds\tmp` so test and compiler scratch stayed on E:):
+
+```powershell
+git worktree add --detach .builds/t12-legacy-cli 03bce73057f825c23306213e58fe882180d5158a
+dotnet build .builds/t12-legacy-cli/src/Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj -v:q
+pwsh -NoProfile -File .builds/t12-legacy-cli/replay-check.ps1
+dotnet build src/Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj --no-restore -v:q
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore --filter "FullyQualifiedName~T12RepairLoopTests|FullyQualifiedName~CliUpdatesOneMappedCaseAndProtectsItsSibling" --logger "console;verbosity=normal"
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q
+git worktree remove --force .builds/t12-legacy-cli
+```
+
+The prior CLI build exited **0** with 35 pre-existing compiler warnings and no errors. The cross-version replay harness exited **0**. The current CLI build exited **0** with **0 warnings and 0 errors**. Focused T12 regressions passed (**2 passed, 0 failed**). The full authoring suite passed (**84 passed, 0 failed, 0 skipped**, 4 m 27 s). The temporary prior-build worktree, replay scratch, and E: compiler temp were removed; post-cleanup checks confirmed all three paths absent. No manual desktop check was needed. **T12 is ready for re-review; T13 work was not part of this follow-up.**
+
+Files changed for this T12 follow-up: `src/Pixel.Automation.Authoring/ProjectAppendService.cs`, `src/Unit.Tests/Pixel.Automation.Authoring.Tests/T12RepairLoopTests.cs`, `src/Unit.Tests/Pixel.Automation.Authoring.Tests/ProjectUpdateTests.cs`, `examples/authoring/agent-playbook.md`, and `docs/t02-verification-handoff.md`. Other modified files in the checkout belong to earlier work and were left untouched here.
+
+## T12 re-review follow-up — provenance precedence and additions
+
+T12-F now distinguishes all three provenance layers for the first v1 case: its Temp record is `verify-amount`, its eligible version-root record is `version-root-first-case`, and the project-root value is `legacy-first-case`. `run-local` reports `verify-amount`, proving Temp takes precedence over the distinct version-root mapping. The sibling's valid v1 record is at project root (`verify-amount-v1-root`), while its conflicting version-root record is tagged for v2 and is filtered for v1. Migration, the post-migration sibling run, clearing v1 Temp, native failure diagnostics, unresolved migrated v1 mappings tied to each structured failure's component ID, and the untouched v2 mapping remain covered.
+
+T12-G isolates the added-check trigger. The regression applies the exact existing-check/assertion request to a clean direct-export copy, then plans that request against the stored post-apply baseline with only the now-redundant prior-check evidence omitted. The no-addition plan has `scenarioReviewRequired: false`, no added or removed keys, and no scenario edits. It then changes only the proposed check list by adding `added-only`; the plan lists only that addition, has no removed keys or edits to the existing check, and sets `scenarioReviewRequired: true`. Clearing only that flag makes apply exit **2** with `PROJECT_PLAN_MISMATCH`; complete project file hashes remain identical.
+
+The mutation check temporarily removed `addedChecks ||` from the production review condition, rebuilt the CLI, and reran the focused test. The test exited **1** at the addition-only assertion (`Adding a structured check requires QA review`), confirming the regression detects removal of the production condition. The original source text was restored exactly in a `finally` block, and the restored CLI build and focused test then passed.
+
+Verification commands and actual results:
+
+```powershell
+$env:TEMP='E:\dev\pixel-automation-1\.builds\t12-verification\temp'
+$env:TMP=$env:TEMP
+dotnet build src/Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj --no-restore -v:q
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore --filter "FullyQualifiedName~T12RepairLoopTests" --logger "console;verbosity=normal"
+dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore -v:q
+```
+
+For the mutation check, the same CLI build and focused-test commands were run after temporarily replacing `opaqueAssertionChanged || droppedChecks || addedChecks || !baselineComparisonSupported` with `opaqueAssertionChanged || droppedChecks || !baselineComparisonSupported` in `ProjectAppendService.cs`; the focused test failed at the expected addition-only assertion. The replacement was restored in `finally` before the successful verification commands above.
+
+The restored CLI build exited **0** with **0 warnings and 0 errors**. The focused T12-F/T12-G regression exited **0** (**1 passed, 0 failed**, 3 m 52 s). The full authoring suite exited **0** (**84 passed, 0 failed, 0 skipped**, 4 m 49 s). All test invocation scratch was under `.builds/t12-verification`; the regression removed its GUID directory. The E: `TEMP`/`TMP` directory and mutation log created for that verification were removed after recording the results; the pre-existing `.builds/t12-verification` parent was preserved.
+
+### T12-J · Verify unresolved failure mappings after Temp cleanup
+
+After clearing migrated v1 Temp, both selected-case runs still exit **1** and retain their original native assertion diagnostics. Each report now must also contain exactly one `unresolved` scenario mapping with that run's native fixture ID, case ID, and component ID from its structured lifecycle failure, and the mapping phase must match the failure phase. The v2 mapping assertion remains in place. The fixture comments and T12-A/T12-F handoff text now accurately place the sibling's valid v1 record at project root and its conflicting v2-tagged record at version root.
+
+The focused command was `dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Authoring.Tests.csproj --no-restore --filter "FullyQualifiedName~T12RepairLoopTests" --logger "console;verbosity=normal"`, with `TEMP` and `TMP` set to `E:\dev\pixel-automation-1\.builds\t12-j-verification\temp`. It exited **0** (**1 passed, 0 failed**, 3 m 50 s). The regression removed its GUID scratch directory. The E: temporary compiler directory was removed after the test, and the pre-existing `.builds/t12-verification` parent was preserved.

@@ -168,6 +168,37 @@ public static class ScenarioContracts
         return errors;
     }
 
+    public static List<ContractDiagnostic> ValidateCheckDefinitions(IReadOnlyList<ScenarioCheck>? checks, string path)
+    {
+        var errors = new List<ContractDiagnostic>();
+        if (checks is null)
+        {
+            errors.Add(new("SCENARIO_NULL", path, "Check definitions must be a list."));
+            return errors;
+        }
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < checks.Count; index++)
+        {
+            var check = checks[index];
+            var checkPath = $"{path}[{index}]";
+            if (check is null)
+            {
+                errors.Add(new("SCENARIO_NULL", checkPath, "Check definition must be an object."));
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(check.Key)) errors.Add(new("SCENARIO_REQUIRED", checkPath + ".key", "Check key is required."));
+            else if (!keys.Add(check.Key)) errors.Add(new("SCENARIO_DUPLICATE_KEY", checkPath + ".key", $"Check key '{check.Key}' is duplicated."));
+            if (string.IsNullOrWhiteSpace(check.Observable)) errors.Add(new("SCENARIO_REQUIRED", checkPath + ".observable", "Observable is required."));
+            if (!IsKnownComparison(check.Comparison))
+                errors.Add(new("SCENARIO_COMPARISON", checkPath + ".comparison", "Comparison must be equals, contains, visible, present, or count."));
+            else if (check.Expected.ValueKind == JsonValueKind.Undefined)
+                errors.Add(new("SCENARIO_EXPECTED_REQUIRED", checkPath + ".expected", "An explicit expected outcome is required."));
+            else if (!ValidExpected(check.Comparison, check.Expected))
+                errors.Add(new("SCENARIO_EXPECTED_TYPE", checkPath + ".expected", $"Expected value is not valid for comparison '{check.Comparison}'."));
+        }
+        return errors;
+    }
+
     public static List<ContractDiagnostic> Validate(TargetProfile profile)
     {
         var errors = new List<ContractDiagnostic>();

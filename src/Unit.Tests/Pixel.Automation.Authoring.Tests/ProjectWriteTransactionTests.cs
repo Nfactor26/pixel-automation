@@ -45,6 +45,44 @@ public class ProjectWriteTransactionTests
     }
 
     [Test]
+    public void InterruptedLegacyMetadataMigrationRestoresDeletedMetadata()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-write-migration-test-" + Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "project");
+        var stage = Path.Combine(root, "stage");
+        const string legacy = "provenance.json";
+        const string scoped = Version + "/Temp/provenance.json";
+        try
+        {
+            Write(project, "project.atm", "{}");
+            Write(project, legacy, "legacy provenance");
+            Write(project, scoped, "old scoped provenance");
+            Write(stage, scoped, "migrated provenance");
+            var entries = new List<ProjectWriteTransaction.Entry>
+            {
+                new(scoped, ProjectWriteTransaction.HashIfPresent(Path.Combine(project, scoped)), ProjectWriteTransaction.HashIfPresent(Path.Combine(stage, scoped))),
+                new(legacy, ProjectWriteTransaction.HashIfPresent(Path.Combine(project, legacy)), null)
+            };
+            var transaction = new ProjectWriteTransaction(project);
+            using (transaction.Lock())
+            {
+                var failure = Assert.Throws<AuthoringException>(() => transaction.Publish(stage, Version, entries, count =>
+                {
+                    if (count == 2) throw new IOException("Injected migration publication failure");
+                }));
+                Assert.That(failure!.Diagnostic.Code, Is.EqualTo("PROJECT_WRITE_FAILED"));
+            }
+            Assert.That(File.ReadAllText(Path.Combine(project, legacy)), Is.EqualTo("legacy provenance"));
+            Assert.That(File.ReadAllText(Path.Combine(project, scoped)), Is.EqualTo("old scoped provenance"));
+            Assert.That(Directory.Exists(Path.Combine(project, ProjectWriteTransaction.DirectoryName)), Is.False);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
     public void InterruptedWriteCanBeRecoveredByANewWriter()
     {
         WithProject((project, stage, changes) =>

@@ -21,6 +21,7 @@ public sealed class WorkflowPlan
     public List<SequencePlan> EnvironmentSetup { get; set; } = [];
     public List<SequencePlan> EnvironmentTeardown { get; set; } = [];
     public List<WorkflowFixturePlan> Fixtures { get; set; } = [];
+    public List<ScenarioCheck>? ScenarioChecks { get; set; }
 }
 
 public sealed class SequencePlan
@@ -64,6 +65,8 @@ public sealed class ScriptVariablePlan
 public sealed class WorkflowActionPlan
 {
     public string Key { get; set; } = "";
+    public string? ScenarioStepKey { get; set; }
+    public List<string> ScenarioCheckKeys { get; set; } = [];
     public List<string> InstructionIds { get; set; } = [];
     public string Component { get; set; } = "";
     public string? Name { get; set; }
@@ -112,6 +115,7 @@ public static class WorkflowPlanCompiler
             Applications = [.. plan.Applications],
             DataModels = dataModels,
             DataSources = dataSources,
+            ScenarioChecks = plan.ScenarioChecks,
             Initialization = plan.Initialization,
             Setup = CompileSequences(plan.EnvironmentSetup, stepKeys),
             Teardown = CompileSequences(plan.EnvironmentTeardown, stepKeys),
@@ -224,6 +228,8 @@ public static class WorkflowPlanCompiler
         return new StepSpec
         {
             Key = UniqueKey(action.Key, keys),
+            ScenarioStepKey = action.ScenarioStepKey,
+            ScenarioCheckKeys = action.ScenarioCheckKeys.Count == 0 ? null : [.. action.ScenarioCheckKeys],
             InstructionIds = [.. action.InstructionIds],
             Component = action.Component,
             Name = action.Name,

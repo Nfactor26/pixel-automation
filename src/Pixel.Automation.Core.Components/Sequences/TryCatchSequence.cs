@@ -41,6 +41,7 @@ namespace Pixel.Automation.Core.Components.Sequences
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.ClearHandledComponentFailure(ex);
                 logger.Warning($"An error was encountered while processing Try block. {ex.Message}");
                 if(this.Exception.IsConfigured())
                 {

@@ -10,14 +10,24 @@ public sealed record AppendFileChange(string Path, string Operation);
 public sealed record ProjectAppendPlan(
     int SchemaVersion, string ProjectDirectory, string ProjectId, string Version,
     string? ExistingFixtureId, string BaseRevision, string RequestHash,
-    IReadOnlyList<AppendFileChange> Changes, string? CaseKey = null, string? TestId = null);
+    IReadOnlyList<AppendFileChange> Changes, string? CaseKey = null, string? TestId = null,
+    IReadOnlyList<ScenarioEditSpec>? ScenarioEdits = null, bool ScenarioReviewRequired = false,
+    bool ScenarioBaselineUnavailable = false, bool ScenarioBaselineAcknowledged = false,
+    bool ScenarioBaselineEvidenceSupplied = false, IReadOnlyList<string>? RemovedScenarioCheckKeys = null,
+    IReadOnlyList<string>? AddedScenarioCheckKeys = null);
+
+internal sealed record AuthoringCaseBinding(string FixtureId, string TestId, string RequestHash, string AppliedBase,
+    string NativeRevision, List<ScenarioCheck>? ScenarioChecks = null,
+    List<ScenarioEditSpec>? AppliedScenarioEdits = null, bool AppliedScenarioReviewRequired = false,
+    bool AppliedScenarioBaselineUnavailable = false, bool AppliedScenarioBaselineAcknowledged = false,
+    bool AppliedScenarioBaselineEvidenceSupplied = false, string? AppliedChangesDigest = null,
+    List<string>? AppliedRemovedScenarioCheckKeys = null, List<string>? AppliedAddedScenarioCheckKeys = null);
 
 /// <summary>Stages and verifies native project changes before publication.</summary>
 public sealed class ProjectAppendService
 {
     private const string CaseStore = ".pixel-authoring-cases.json";
-    private sealed record CaseBinding(string FixtureId, string TestId, string RequestHash, string AppliedBase, string NativeRevision);
-
+    private const string LegacyMetadataMigrated = ".pixel-authoring-metadata-migrated";
     public ProjectAppendPlan Plan(string projectDirectory, string version, string? existingFixtureId,
         AutomationSpec spec, AuthoringContext context) =>
         Stage(projectDirectory, version, existingFixtureId, spec, context, null);
@@ -57,6 +67,10 @@ public sealed class ProjectAppendService
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan? approved,
         string? caseKey = null, string? testId = null)
     {
+        if (spec.ScenarioEdits.Any(edit => edit is null || string.IsNullOrWhiteSpace(edit.ScenarioCheckKey) ||
+                edit.Field is not ("expected" or "comparison") || edit.CurrentValue.ValueKind == JsonValueKind.Undefined ||
+                edit.ProposedValue.ValueKind == JsonValueKind.Undefined || string.IsNullOrWhiteSpace(edit.Reason)))
+            throw new AuthoringException("SCENARIO_EDIT_INVALID", "Scenario edits must identify a check, use field 'expected' or 'comparison', provide current and proposed values, and explain the change.", property: "scenarioEdits");
         var project = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory));
         ApplicationAuthoringService.ValidateNoLinks(project);
         if (!Version.TryParse(version, out var nativeVersion) || nativeVersion.ToString() != version)
@@ -85,10 +99,10 @@ public sealed class ProjectAppendService
         var projectFileName = Path.GetFileName(projectFile);
         var before = Snapshot(project, version, projectFileName);
         var revision = Digest(before);
-        var requestHash = Digest(new { spec, context });
-        var caseStore = $"{version}/{CaseStore}";
-        Dictionary<string, CaseBinding>? bindings = null;
-        CaseBinding? current = null;
+        var requestHash = RequestDigest(spec, context);
+        var caseStore = $"{version}/Temp/{CaseStore}";
+        Dictionary<string, AuthoringCaseBinding>? bindings = null;
+        AuthoringCaseBinding? current = null;
         if (caseKey != null)
         {
             bindings = ReadBindings(project, caseStore);
@@ -100,16 +114,88 @@ public sealed class ProjectAppendService
             approved.Version != version || approved.ExistingFixtureId != existingFixtureId ||
             approved.CaseKey != caseKey || approved.TestId != testId || approved.RequestHash != requestHash))
             throw new AuthoringException("PROJECT_PLAN_MISMATCH", "The plan does not match this request or project target.");
-
-        // A replay can use its original plan even though the successful write advanced the revision.
+        // A successful apply advances the structured baseline. Recognize an exact
+        // replay against its persisted receipt before deriving edits from that new
+        // baseline; the receipt is the authority for the original approval.
         var alreadyApplied = current != null && current.RequestHash == requestHash &&
             current.NativeRevision == NativeRevision(before, caseStore);
+        var baselineChecks = current?.ScenarioChecks ?? spec.PreviousScenarioChecks;
+        if (spec.PreviousScenarioChecks is { Count: > 0 } priorChecks)
+        {
+            var priorErrors = ScenarioContracts.ValidateCheckDefinitions(priorChecks, "previousScenarioChecks");
+            if (priorErrors.Count > 0)
+                throw new AuthoringException("SCENARIO_BASELINE_INVALID",
+                    string.Join("; ", priorErrors.Select(error => $"{error.Path}: {error.Message}")), property: priorErrors[0].Path);
+        }
+        var hasStructuredBaseline = baselineChecks != null && spec.ScenarioChecks != null;
+        var proposedCheckKeys = spec.ScenarioChecks?.Select(check => check.Key).ToHashSet(StringComparer.Ordinal) ?? [];
+        var priorCheckKeys = baselineChecks?.Select(check => check.Key).ToHashSet(StringComparer.Ordinal) ?? [];
+        var calculatedRemovedCheckKeys = hasStructuredBaseline
+            ? priorCheckKeys.Except(proposedCheckKeys).Order().ToArray() : [];
+        var calculatedAddedCheckKeys = hasStructuredBaseline
+            ? proposedCheckKeys.Except(priorCheckKeys).Order().ToArray() : [];
+        var replayingOriginalApproval = alreadyApplied && approved != null &&
+            string.Equals(approved.BaseRevision, current!.AppliedBase, StringComparison.Ordinal);
+        var removedCheckKeys = replayingOriginalApproval
+            ? current!.AppliedRemovedScenarioCheckKeys?.ToArray() ?? calculatedRemovedCheckKeys
+            : calculatedRemovedCheckKeys;
+        var addedCheckKeys = replayingOriginalApproval
+            ? current!.AppliedAddedScenarioCheckKeys?.ToArray() ?? calculatedAddedCheckKeys
+            : calculatedAddedCheckKeys;
+        var baselineComparisonSupported = baselineChecks is { Count: > 0 } &&
+            (spec.ScenarioChecks == null || priorCheckKeys.Overlaps(proposedCheckKeys));
+        var scenarioBaselineUnavailable = caseKey != null && current?.ScenarioChecks == null;
+        var requiresBaselineReview = caseKey != null && (scenarioBaselineUnavailable ||
+            (spec.PreviousScenarioChecks is { Count: > 0 } && (spec.ScenarioChecks == null || !baselineComparisonSupported)) ||
+            (spec.ScenarioChecks != null && !baselineComparisonSupported));
+        var scenarioBaselineAcknowledged = requiresBaselineReview && spec.AcknowledgeMissingScenarioBaseline;
+        var scenarioBaselineEvidenceSupplied = caseKey != null && spec.PreviousScenarioChecks is { Count: > 0 } &&
+            spec.ScenarioChecks != null && priorCheckKeys.Overlaps(proposedCheckKeys);
+        var derivedScenarioEdits = hasStructuredBaseline
+            ? DeriveScenarioEdits(baselineChecks!, spec.ScenarioChecks!)
+            : spec.ScenarioEdits;
+        if (!alreadyApplied && hasStructuredBaseline && spec.ScenarioEdits.Count > 0 && !ScenarioEditsMatch(spec.ScenarioEdits, derivedScenarioEdits!))
+            throw new AuthoringException("SCENARIO_EDIT_MISMATCH", "Declared scenario edits do not match the actual before-and-after check definitions.", property: "scenarioEdits");
+        var droppedChecks = current?.ScenarioChecks != null && spec.ScenarioChecks != null &&
+            current.ScenarioChecks.Any(previous => spec.ScenarioChecks.All(next => next.Key != previous.Key));
+        var opaqueAssertionChanged = caseKey != null && HasOpaqueCheckChange(project, version, testId!, spec.Fixtures[0].Tests[0].Steps);
+        var addedChecks = calculatedAddedCheckKeys.Length > 0;
+        var scenarioReviewRequired = caseKey != null && (scenarioBaselineUnavailable || opaqueAssertionChanged || droppedChecks || addedChecks || !baselineComparisonSupported ||
+            (derivedScenarioEdits?.Count > 0));
+        var approvedScenarioEdits = alreadyApplied ? current!.AppliedScenarioEdits ?? derivedScenarioEdits : derivedScenarioEdits;
+        var approvedScenarioReviewRequired = alreadyApplied ? current!.AppliedScenarioReviewRequired : scenarioReviewRequired;
+        var approvedBaselineUnavailable = alreadyApplied ? current!.AppliedScenarioBaselineUnavailable : scenarioBaselineUnavailable;
+        var approvedBaselineAcknowledged = alreadyApplied ? current!.AppliedScenarioBaselineAcknowledged : scenarioBaselineAcknowledged;
+        var approvedBaselineEvidenceSupplied = alreadyApplied ? current!.AppliedScenarioBaselineEvidenceSupplied : scenarioBaselineEvidenceSupplied;
+        if (approved != null && (Digest(approved.ScenarioEdits ?? []) != Digest(approvedScenarioEdits ?? []) ||
+            Digest(approved.RemovedScenarioCheckKeys ?? []) != Digest(removedCheckKeys) ||
+            Digest(approved.AddedScenarioCheckKeys ?? []) != Digest(addedCheckKeys) ||
+            approved.ScenarioReviewRequired != approvedScenarioReviewRequired ||
+            approved.ScenarioBaselineUnavailable != approvedBaselineUnavailable ||
+            approved.ScenarioBaselineAcknowledged != approvedBaselineAcknowledged ||
+            approved.ScenarioBaselineEvidenceSupplied != approvedBaselineEvidenceSupplied))
+            throw new AuthoringException("PROJECT_PLAN_MISMATCH", "The approved scenario edits differ from this request.");
+        if (approved != null && alreadyApplied && current!.AppliedChangesDigest != null &&
+            string.Equals(approved.BaseRevision, current.AppliedBase, StringComparison.Ordinal) &&
+            ChangesDigest(approved.Changes ?? []) != current.AppliedChangesDigest)
+            throw new AuthoringException("PROJECT_PLAN_MISMATCH", "The replay file list differs from the applied plan.");
+        if (approved != null && alreadyApplied && string.Equals(approved.BaseRevision, revision, StringComparison.Ordinal) &&
+            approved.Changes is { Count: > 0 })
+            throw new AuthoringException("PROJECT_PLAN_MISMATCH", "A fresh no-op plan at the current revision cannot contain writes.");
+        if (approved != null && !alreadyApplied && caseKey != null &&
+            requiresBaselineReview &&
+            !scenarioBaselineAcknowledged && !scenarioBaselineEvidenceSupplied)
+            throw new AuthoringException("SCENARIO_BASELINE_ACK_REQUIRED",
+                "The assertion baseline is unavailable. Supply the previous check definitions or explicitly acknowledge that the baseline cannot be verified before applying.", property: "acknowledgeMissingScenarioBaseline");
+
+        // A replay can use its original plan even though the successful write advanced the revision.
         if (approved != null && approved.BaseRevision != revision &&
             !(alreadyApplied && current!.AppliedBase == approved.BaseRevision && approved.Changes?.Count > 0))
             throw new AuthoringException("STALE_REVISION", "The native project changed after planning. Create a new plan.");
         if (alreadyApplied)
             return new ProjectAppendPlan(1, project, metadata.ProjectId, version, existingFixtureId,
-                revision, requestHash, [], caseKey, testId);
+                revision, requestHash, [], caseKey, testId, approvedScenarioEdits, approvedScenarioReviewRequired,
+                approvedBaselineUnavailable, approvedBaselineAcknowledged, approvedBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
 
         // A sibling keeps staged files on the same volume for publication by rename.
         var parent = Path.GetDirectoryName(project) ??
@@ -127,21 +213,83 @@ public sealed class ProjectAppendService
             }
             if (Digest(Snapshot(stagedProject, version, projectFileName)) != revision)
                 throw new AuthoringException("STALE_REVISION", "The project changed while it was being copied. Create a new plan.");
+            MigrateLegacyMetadata(stagedProject, version);
             var exporter = new ProjectExporter();
-            if (caseKey == null) exporter.BuildAppendArtifacts(spec, context, stagedProject, version, existingFixtureId);
-            else exporter.BuildUpdateArtifacts(spec, context, stagedProject, version, existingFixtureId!, testId!);
+            if (caseKey == null)
+            {
+                bindings = ReadBindings(stagedProject, caseStore);
+                var referencesFile = Path.Combine(stagedProject, version, "References.ref");
+                var oldFixtureIds = File.Exists(referencesFile)
+                    ? new NativeSerializer().Deserialize<ProjectReferences>(referencesFile).Fixtures.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var selectedFixtureId = existingFixtureId ?? "";
+                var oldCaseIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (existingFixtureId != null)
+                {
+                    var existingFixtureFile = Path.Combine(stagedProject, version, "TestCases", existingFixtureId, existingFixtureId + ".fixture");
+                    using var existingFixtureJson = JsonDocument.Parse(File.ReadAllText(existingFixtureFile));
+                    foreach (var item in existingFixtureJson.RootElement.GetProperty("TestCases").EnumerateArray())
+                        oldCaseIds.Add(item.GetString()!);
+                }
+                exporter.BuildAppendArtifacts(spec, context, stagedProject, version, existingFixtureId);
+                var updatedReferences = new NativeSerializer().Deserialize<ProjectReferences>(referencesFile);
+                if (existingFixtureId == null)
+                    selectedFixtureId = updatedReferences.Fixtures.Single(id => !oldFixtureIds.Contains(id));
+                var nativeFixtureFile = Path.Combine(stagedProject, version, "TestCases", selectedFixtureId, selectedFixtureId + ".fixture");
+                using var fixtureJson = JsonDocument.Parse(File.ReadAllText(nativeFixtureFile));
+                var nativeCaseIds = fixtureJson.RootElement.GetProperty("TestCases").EnumerateArray().Select(item => item.GetString()!)
+                    .Where(id => !oldCaseIds.Contains(id)).ToArray();
+                if (nativeCaseIds.Length != spec.Fixtures[0].Tests.Count)
+                    throw new AuthoringException("CASE_MAP_INVALID", "The exported fixture test list does not match the authoring spec.");
+                for (var index = 0; index < nativeCaseIds.Length; index++)
+                {
+                    var test = spec.Fixtures[0].Tests[index];
+                    if (string.IsNullOrWhiteSpace(test.Key)) continue;
+                    if (bindings.Values.Any(binding => binding.TestId.Equals(nativeCaseIds[index], StringComparison.OrdinalIgnoreCase)))
+                        throw new AuthoringException("CASE_MAPPING_CONFLICT", $"Native case '{nativeCaseIds[index]}' is already bound to another scenario key.");
+                    bindings[test.Key] = new(selectedFixtureId, nativeCaseIds[index], requestHash, revision, "", spec.ScenarioChecks);
+                }
+            }
+            else
+            {
+                exporter.BuildUpdateArtifacts(spec, context, stagedProject, version, existingFixtureId!, testId!);
+            }
             NativeProjectVerifier.VerifyVersion(stagedProject, version, context);
             var after = Snapshot(stagedProject, version, projectFileName);
             if (caseKey != null)
             {
-                bindings![caseKey] = new(existingFixtureId!, testId!, requestHash, revision, NativeRevision(after, caseStore));
+                bindings![caseKey] = new(existingFixtureId!, testId!, requestHash, revision, NativeRevision(after, caseStore),
+                    spec.ScenarioChecks ?? current?.ScenarioChecks, derivedScenarioEdits?.ToList(), scenarioReviewRequired,
+                    scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied);
+            }
+            else if (bindings != null)
+            {
+                foreach (var pair in bindings.Where(pair => string.IsNullOrEmpty(pair.Value.NativeRevision)).ToArray())
+                    bindings[pair.Key] = pair.Value with { NativeRevision = NativeRevision(after, caseStore) };
+            }
+            if (caseKey != null || bindings?.Count > 0)
+            {
                 var receipt = Path.Combine(stagedProject, caseStore);
-                SpecJson.Write(receipt, bindings);
+                SpecJson.Write(receipt, bindings!);
                 after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
             }
             var changes = Compare(before, after, version, existingFixtureId, testId);
+            if (caseKey != null)
+            {
+                bindings![caseKey] = bindings[caseKey] with
+                {
+                    AppliedChangesDigest = ChangesDigest(changes),
+                    AppliedRemovedScenarioCheckKeys = removedCheckKeys.ToList(),
+                    AppliedAddedScenarioCheckKeys = addedCheckKeys.ToList()
+                };
+                var receipt = Path.Combine(stagedProject, caseStore);
+                SpecJson.Write(receipt, bindings);
+                after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
+                changes = Compare(before, after, version, existingFixtureId, testId);
+            }
             var result = new ProjectAppendPlan(1, project, metadata.ProjectId, version,
-                existingFixtureId, revision, requestHash, changes, caseKey, testId);
+                existingFixtureId, revision, requestHash, changes, caseKey, testId, derivedScenarioEdits, scenarioReviewRequired,
+                scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
             if (approved != null)
             {
                 if (approved.Changes == null || !changes.SequenceEqual(approved.Changes))
@@ -153,7 +301,7 @@ public sealed class ProjectAppendService
                         change.Operation == "add" ? 0 :
                         Path.GetFileName(change.Path) == "References.ref" ? 2 : 1)
                     .Select(change => new ProjectWriteTransaction.Entry(change.Path,
-                        before.GetValueOrDefault(change.Path), after[change.Path])).ToList();
+                        before.GetValueOrDefault(change.Path), after.GetValueOrDefault(change.Path))).ToList();
                 transaction.Publish(stagedProject, version, writes);
             }
             return result;
@@ -165,10 +313,17 @@ public sealed class ProjectAppendService
         }
     }
 
-    private static Dictionary<string, CaseBinding> ReadBindings(string project, string caseStore)
+    private static Dictionary<string, AuthoringCaseBinding> ReadBindings(string project, string caseStore)
     {
-        var path = Path.Combine(project, caseStore);
-        var bindings = File.Exists(path) ? SpecJson.Read<Dictionary<string, CaseBinding>>(path) : [];
+        var versionRoot = Path.GetDirectoryName(Path.GetDirectoryName(Path.Combine(project, caseStore)))!;
+        var migrated = File.Exists(Path.Combine(versionRoot, LegacyMetadataMigrated));
+        var candidates = new[] { Path.Combine(project, caseStore), Path.Combine(versionRoot, CaseStore), Path.Combine(project, CaseStore) }
+            .Where((path, index) => index == 0 || !migrated).ToArray();
+        var bindings = new Dictionary<string, AuthoringCaseBinding>(StringComparer.Ordinal);
+        var nativeCaseIds = ReadNativeCaseIds(versionRoot);
+        foreach (var path in candidates.Reverse().Where(File.Exists))
+            foreach (var pair in SpecJson.Read<Dictionary<string, AuthoringCaseBinding>>(path))
+                if (nativeCaseIds.Contains(pair.Value.TestId)) bindings[pair.Key] = pair.Value;
         if (bindings.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value == null ||
                 !Guid.TryParseExact(pair.Value.FixtureId, "D", out _) || !Guid.TryParseExact(pair.Value.TestId, "D", out _)) ||
             bindings.Values.Select(binding => binding.TestId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != bindings.Count)
@@ -176,8 +331,105 @@ public sealed class ProjectAppendService
         return bindings;
     }
 
-    private static (string FixtureId, string TestId) ResolveCase(Dictionary<string, CaseBinding> bindings, string key,
-        CaseBinding? current, string? fixtureId, string? testId)
+    private static void MigrateLegacyMetadata(string stagedProject, string version)
+    {
+        var versionDirectory = Path.Combine(stagedProject, version);
+        var marker = Path.Combine(versionDirectory, LegacyMetadataMigrated);
+        var wasMigrated = File.Exists(marker);
+        var tempDirectory = Path.Combine(versionDirectory, "Temp");
+        var bindingPath = Path.Combine(tempDirectory, CaseStore);
+        string[] bindingSources = [Path.Combine(stagedProject, CaseStore), Path.Combine(versionDirectory, CaseStore), bindingPath];
+        if (wasMigrated) bindingSources = [bindingPath];
+        bindingSources = bindingSources.Where(File.Exists).ToArray();
+        if (bindingSources.Length > 0)
+        {
+            var bindings = new Dictionary<string, AuthoringCaseBinding>(StringComparer.Ordinal);
+            var nativeCaseIds = ReadNativeCaseIds(versionDirectory);
+            foreach (var source in bindingSources)
+                foreach (var pair in SpecJson.Read<Dictionary<string, AuthoringCaseBinding>>(source))
+                    if (nativeCaseIds.Contains(pair.Value.TestId)) bindings[pair.Key] = pair.Value;
+            Directory.CreateDirectory(tempDirectory);
+            SpecJson.Write(bindingPath, bindings);
+        }
+
+        var provenancePath = Path.Combine(tempDirectory, "provenance.json");
+        string[] provenanceSources = [Path.Combine(stagedProject, "provenance.json"), Path.Combine(versionDirectory, "provenance.json"), provenancePath];
+        if (wasMigrated) provenanceSources = [provenancePath];
+        provenanceSources = provenanceSources.Where(File.Exists).ToArray();
+        if (provenanceSources.Length > 0)
+        {
+            var nativeComponentIds = ReadNativeComponentIds(versionDirectory);
+            // Read the merged legacy view before writing the marker. Once the marker
+            // exists, normal readers intentionally suppress legacy fallbacks.
+            var origins = ProvenanceMetadata.Read(stagedProject, version, nativeComponentIds);
+            Directory.CreateDirectory(tempDirectory);
+            SpecJson.Write(provenancePath, origins);
+        }
+
+        // The migration marker is published with the other staged writes only after
+        // all eligible legacy records have been copied into Temp.
+        if (!wasMigrated) File.WriteAllText(marker, "1");
+
+        foreach (var source in new[]
+        {
+            Path.Combine(versionDirectory, CaseStore),
+            Path.Combine(versionDirectory, "provenance.json")
+        })
+            if (File.Exists(source)) File.Delete(source);
+    }
+
+    private static HashSet<string> ReadNativeCaseIds(string versionDirectory)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var references = Path.Combine(versionDirectory, "References.ref");
+        if (File.Exists(references))
+        {
+            try
+            {
+                foreach (var fixtureId in new NativeSerializer().Deserialize<ProjectReferences>(references).Fixtures)
+                {
+                    var fixture = Path.Combine(versionDirectory, "TestCases", fixtureId, fixtureId + ".fixture");
+                    if (!File.Exists(fixture)) continue;
+                    using var document = JsonDocument.Parse(File.ReadAllText(fixture));
+                    if (!document.RootElement.TryGetProperty("TestCases", out var cases) || cases.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var item in cases.EnumerateArray())
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is { } id) result.Add(id);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or AuthoringException) { }
+        }
+        return result;
+    }
+
+    private static HashSet<string> ReadNativeComponentIds(string versionDirectory)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(versionDirectory)) return result;
+        foreach (var file in Directory.EnumerateFiles(versionDirectory, "*.proc", SearchOption.AllDirectories))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(file));
+                void Collect(JsonElement element)
+                {
+                    if (element.ValueKind == JsonValueKind.Object)
+                    {
+                        if (element.TryGetProperty("Id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { } value)
+                            result.Add(value);
+                        foreach (var property in element.EnumerateObject()) Collect(property.Value);
+                    }
+                    else if (element.ValueKind == JsonValueKind.Array)
+                        foreach (var item in element.EnumerateArray()) Collect(item);
+                }
+                Collect(document.RootElement);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException) { }
+        }
+        return result;
+    }
+
+    private static (string FixtureId, string TestId) ResolveCase(Dictionary<string, AuthoringCaseBinding> bindings, string key,
+        AuthoringCaseBinding? current, string? fixtureId, string? testId)
     {
         if ((fixtureId == null) != (testId == null) || (testId != null && !Guid.TryParseExact(testId, "D", out _)))
             throw new AuthoringException("UPDATE_TARGET_INVALID", "Supply both native GUIDs with --fixture and --test, or use an existing case key mapping.");
@@ -195,20 +447,28 @@ public sealed class ProjectAppendService
         return (fixtureId!, testId);
     }
 
-    private static string NativeRevision(SortedDictionary<string, string> snapshot, string caseStore) =>
-        Digest(snapshot.Where(entry => !string.Equals(entry.Key, caseStore, StringComparison.OrdinalIgnoreCase)));
+    private static string NativeRevision(SortedDictionary<string, string> snapshot, string caseStore)
+    {
+        var legacyCaseStore = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(caseStore))!, CaseStore).Replace('\\', '/');
+        return Digest(snapshot.Where(entry => !string.Equals(entry.Key, caseStore, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(entry.Key, legacyCaseStore, StringComparison.OrdinalIgnoreCase)));
+    }
 
     private static List<AppendFileChange> Compare(SortedDictionary<string, string> before,
         SortedDictionary<string, string> after, string version, string? existingFixtureId, string? testId)
     {
-        if (before.Keys.Except(after.Keys, StringComparer.OrdinalIgnoreCase).Any())
-            throw new AuthoringException("PROJECT_WRITE_SCOPE", "An authoring change cannot delete existing native files.");
+        var deletableLegacyMetadata = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { $"{version}/.pixel-authoring-cases.json", $"{version}/provenance.json" };
+        foreach (var removed in before.Keys.Except(after.Keys, StringComparer.OrdinalIgnoreCase))
+            if (!deletableLegacyMetadata.Contains(removed))
+                throw new AuthoringException("PROJECT_WRITE_SCOPE", "An authoring change cannot delete existing native files.");
         var references = $"{version}/References.ref";
         var fixture = $"{version}/TestCases/{existingFixtureId}/{existingFixtureId}.fixture";
         var testDirectory = $"{version}/TestCases/{existingFixtureId}/{testId}/";
         var testFiles = new[] { ".test", ".proc" }.Select(extension => testDirectory + testId + extension)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var receipt = $"{version}/{CaseStore}";
+        var receipt = $"{version}/Temp/{CaseStore}";
+        var provenance = $"{version}/Temp/provenance.json";
         var changes = new List<AppendFileChange>();
         foreach (var (path, hash) in after)
         {
@@ -216,7 +476,8 @@ public sealed class ProjectAppendService
             {
                 if (hash == previous) continue;
                 var allowed = string.Equals(path, references, StringComparison.OrdinalIgnoreCase) ||
-                    (testId == null ? existingFixtureId != null && string.Equals(path, fixture, StringComparison.OrdinalIgnoreCase) :
+                    string.Equals(path, provenance, StringComparison.OrdinalIgnoreCase) ||
+                    (testId == null ? string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) || existingFixtureId != null && string.Equals(path, fixture, StringComparison.OrdinalIgnoreCase) :
                         testFiles.Contains(path) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase));
                 if (!allowed)
                     throw new AuthoringException("PROJECT_WRITE_SCOPE", $"The operation cannot replace '{path}'.");
@@ -226,13 +487,17 @@ public sealed class ProjectAppendService
             {
                 var allowed = path.StartsWith($"{version}/TestData/", StringComparison.OrdinalIgnoreCase) ||
                     path.StartsWith($"{version}/Scripts/", StringComparison.OrdinalIgnoreCase) ||
-                    (testId == null ? path.StartsWith($"{version}/TestCases/", StringComparison.OrdinalIgnoreCase) :
+                    string.Equals(path, $"{version}/{LegacyMetadataMigrated}", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, provenance, StringComparison.OrdinalIgnoreCase) ||
+                    (testId == null ? path.StartsWith($"{version}/TestCases/", StringComparison.OrdinalIgnoreCase) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) :
                         path.StartsWith(testDirectory, StringComparison.OrdinalIgnoreCase) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase));
                 if (!allowed)
                     throw new AuthoringException("PROJECT_WRITE_SCOPE", $"The operation cannot add '{path}'.");
                 changes.Add(new(path, "add"));
             }
         }
+        foreach (var (path, hash) in before)
+            if (!after.ContainsKey(path)) changes.Add(new(path, "delete"));
         return changes;
     }
 
@@ -241,12 +506,18 @@ public sealed class ProjectAppendService
         var result = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         void Add(string file)
         {
+            ApplicationAuthoringService.ValidateNoLinks(file);
             using var contents = File.OpenRead(file);
             result.Add(Path.GetRelativePath(project, file).Replace('\\', '/'), Convert.ToHexString(SHA256.HashData(contents)));
         }
         var metadata = Path.Combine(project, projectFile);
         ApplicationAuthoringService.ValidateNoLinks(metadata);
         Add(metadata);
+        foreach (var legacy in new[] { CaseStore, "provenance.json" })
+        {
+            var legacyPath = Path.Combine(project, legacy);
+            if (File.Exists(legacyPath)) Add(legacyPath);
+        }
         var pending = new Stack<string>();
         pending.Push(Path.Combine(project, version));
         while (pending.TryPop(out var directory))
@@ -264,6 +535,167 @@ public sealed class ProjectAppendService
         return result;
     }
 
+    private static List<ScenarioEditSpec> DeriveScenarioEdits(IReadOnlyList<ScenarioCheck> before, IReadOnlyList<ScenarioCheck> after)
+    {
+        var result = new List<ScenarioEditSpec>();
+        foreach (var previous in before)
+        {
+            var current = after.SingleOrDefault(check => check.Key == previous.Key);
+            if (current == null) continue;
+            if (previous.Comparison != current.Comparison)
+                result.Add(new(previous.Key, "comparison", JsonSerializer.SerializeToElement(previous.Comparison), JsonSerializer.SerializeToElement(current.Comparison), "Scenario comparison changed."));
+            if (JsonValueChanged(previous.Expected, current.Expected))
+                result.Add(new(previous.Key, "expected", previous.Expected.Clone(), current.Expected.Clone(), "Scenario expected value changed."));
+        }
+        return result;
+    }
+
+    private static bool JsonValueChanged(JsonElement before, JsonElement after) =>
+        before.ValueKind != after.ValueKind || before.ValueKind != JsonValueKind.Undefined && before.GetRawText() != after.GetRawText();
+
+    private static bool ScenarioEditsMatch(IReadOnlyList<ScenarioEditSpec> declared, IReadOnlyList<ScenarioEditSpec> derived)
+    {
+        if (declared.Count != derived.Count) return false;
+        foreach (var actual in derived)
+        {
+            var proposed = declared.SingleOrDefault(edit => edit.ScenarioCheckKey == actual.ScenarioCheckKey && edit.Field == actual.Field);
+            if (proposed == null || JsonValueChanged(proposed.CurrentValue, actual.CurrentValue) ||
+                JsonValueChanged(proposed.ProposedValue, actual.ProposedValue)) return false;
+        }
+        return true;
+    }
+
     private static string Digest<T>(T value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, SpecJson.Options)));
+
+    private static string ChangesDigest(IEnumerable<AppendFileChange> changes) =>
+        Digest(changes.Select(change => new { change.Path, change.Operation }).OrderBy(change => change.Path, StringComparer.Ordinal).ToArray());
+
+    // Keep the request digest byte-compatible with the CLI contract that predates
+    // scenario review fields. Empty/default additions do not alter replay identity;
+    // any supplied nondefault review data remains part of the digest.
+    private sealed class RequestHashSpec
+    {
+        public int SchemaVersion { get; init; }
+        public string Name { get; init; } = "";
+        public string Namespace { get; init; } = "";
+        public string Version { get; init; } = "";
+        public List<string> Applications { get; init; } = [];
+        public Dictionary<string, string> DataModels { get; init; } = [];
+        public List<DataSourceSpec> DataSources { get; init; } = [];
+        public string Initialization { get; init; } = "";
+        public List<StepSpec> Setup { get; init; } = [];
+        public List<StepSpec> Teardown { get; init; } = [];
+        public List<FixtureSpec> Fixtures { get; init; } = [];
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public List<ScenarioEditSpec>? ScenarioEdits { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public List<ScenarioCheck>? ScenarioChecks { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public List<ScenarioCheck>? PreviousScenarioChecks { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool AcknowledgeMissingScenarioBaseline { get; init; }
+    }
+
+    private static string RequestDigest(AutomationSpec spec, AuthoringContext context)
+    {
+        var hashSpec = new RequestHashSpec
+        {
+            SchemaVersion = spec.SchemaVersion,
+            Name = spec.Name,
+            Namespace = spec.Namespace,
+            Version = spec.Version,
+            Applications = spec.Applications,
+            DataModels = spec.DataModels,
+            DataSources = spec.DataSources,
+            Initialization = spec.Initialization,
+            Setup = spec.Setup,
+            Teardown = spec.Teardown,
+            Fixtures = spec.Fixtures,
+            ScenarioEdits = spec.ScenarioEdits.Count == 0 ? null : spec.ScenarioEdits,
+            ScenarioChecks = spec.ScenarioChecks,
+            PreviousScenarioChecks = spec.PreviousScenarioChecks,
+            AcknowledgeMissingScenarioBaseline = spec.AcknowledgeMissingScenarioBaseline
+        };
+        return Digest(new { spec = hashSpec, context });
+    }
+
+    private static bool HasOpaqueCheckChange(string project, string version, string caseId, IEnumerable<StepSpec> requestedSteps)
+    {
+        var requested = FlattenSteps(requestedSteps).Where(step => step.ScenarioCheckKeys?.Count > 0 && step.Scripts.Count > 0).ToArray();
+        var versionDirectory = Path.Combine(project, version);
+        var migrated = File.Exists(Path.Combine(versionDirectory, LegacyMetadataMigrated));
+        Dictionary<string, StepOrigin> origins;
+        try
+        {
+            origins = ProvenanceMetadata.Read(project, version, ReadNativeComponentIds(versionDirectory));
+        }
+        catch { return true; }
+        var existing = origins.Where(pair => pair.Key.StartsWith(caseId + "/", StringComparison.Ordinal) && pair.Value.ScenarioCheckKeys?.Count > 0)
+            .SelectMany(pair => pair.Value.ScenarioCheckKeys!.Select(checkKey => (checkKey, pair.Value.ComponentId)))
+            .ToArray();
+        if (existing.Length == 0) return requested.Length > 0;
+        foreach (var prior in existing)
+        {
+            var matching = requested.Where(step => step.ScenarioCheckKeys!.Contains(prior.checkKey, StringComparer.Ordinal)).ToArray();
+            if (matching.Length != 1) return true;
+            var previousComponent = ReadComponentScriptSources(project, version, caseId, prior.ComponentId);
+            if (previousComponent == null || !string.Equals(previousComponent.Value.Type, matching[0].Component, StringComparison.Ordinal) ||
+                previousComponent.Value.Scripts.Count != matching[0].Scripts.Count) return true;
+            foreach (var (name, source) in matching[0].Scripts)
+                if (!previousComponent.Value.Scripts.TryGetValue(name, out var previousSource) || !string.Equals(previousSource, source, StringComparison.Ordinal))
+                    return true;
+        }
+        var existingKeys = existing.Select(item => item.checkKey).ToHashSet(StringComparer.Ordinal);
+        return requested.SelectMany(step => step.ScenarioCheckKeys!).Any(checkKey => !existingKeys.Contains(checkKey));
+    }
+
+    private static IEnumerable<StepSpec> FlattenSteps(IEnumerable<StepSpec> steps)
+    {
+        foreach (var step in steps)
+        {
+            yield return step;
+            foreach (var nested in step.Slots.Values.SelectMany(FlattenSteps)) yield return nested;
+        }
+    }
+
+    private static (string Type, Dictionary<string, string> Scripts)? ReadComponentScriptSources(string project, string version, string caseId, string componentId)
+    {
+        var procFiles = Directory.GetFiles(Path.Combine(project, version, "TestCases"), caseId + ".proc", SearchOption.AllDirectories);
+        if (procFiles.Length != 1) return null;
+        using var document = JsonDocument.Parse(File.ReadAllText(procFiles[0]));
+        JsonElement? Find(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("Id", out var id) && id.ValueKind == JsonValueKind.String &&
+                    string.Equals(id.GetString(), componentId, StringComparison.OrdinalIgnoreCase)) return element.Clone();
+                foreach (var property in element.EnumerateObject())
+                {
+                    var found = Find(property.Value);
+                    if (found.HasValue) return found;
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+                foreach (var item in element.EnumerateArray())
+                {
+                    var found = Find(item);
+                    if (found.HasValue) return found;
+                }
+            return null;
+        }
+        var component = Find(document.RootElement);
+        if (!component.HasValue) return null;
+        if (!component.Value.TryGetProperty("$type", out var typeProperty) || typeProperty.ValueKind != JsonValueKind.String) return null;
+        var componentType = typeProperty.GetString()!.Split(',')[0].Trim();
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in component.Value.EnumerateObject().Where(property => property.Name.EndsWith("ScriptFile", StringComparison.Ordinal)))
+        {
+            if (property.Value.ValueKind != JsonValueKind.String) return null;
+            var path = Path.GetFullPath(Path.Combine(project, version, property.Value.GetString()!.Replace('/', Path.DirectorySeparatorChar)));
+            if (!path.StartsWith(Path.GetFullPath(Path.Combine(project, version)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return null;
+            result[property.Name] = File.ReadAllText(path);
+        }
+        return result.Count == 0 ? null : (componentType, result);
+    }
 }

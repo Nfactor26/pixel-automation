@@ -70,6 +70,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("environmentSetup", ex);
                 logger.Error(ex.Message, ex);
             }
         }    
@@ -93,6 +94,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("environmentTeardown", ex);
                 logger.Error(ex, ex.Message);
             }
             finally
@@ -124,6 +126,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("fixtureSetup", ex);
                 logger.Error(ex, ex.Message);
             }
         }
@@ -154,6 +157,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("fixtureTeardown", ex);
                 logger.Error(ex, ex.Message);
             }
         }
@@ -209,8 +213,9 @@ namespace Pixel.Automation.RunTime
                                     await ProcessEntity(setupEntity);
                                 }                             
                             }
-                            catch
+                            catch (Exception ex)
                             {
+                                RunExecutionStatus.RecordFailure("testSetup", ex);
                                 logger.Error("There was an error while executing setup stage.");
                                 throw;
                             }
@@ -244,8 +249,9 @@ namespace Pixel.Automation.RunTime
                                 }
 
                             }
-                            catch
+                            catch (Exception ex)
                             {
+                                RunExecutionStatus.RecordFailure("testTeardown", ex);
                                 logger.Error("There was an error while executing teardown stage.");
                                 throw;
                             }
@@ -304,6 +310,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("fixtureSetup", ex, abortsRun: true);
                 logger.Error(ex, "{0}. Failed to open test fixture {1}", ex.Message, fixture);
                 return false;
             }
@@ -343,6 +350,7 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("fixtureClose", ex);
                 logger.Error(ex, "{0}. Failed to close test fixture {1}", ex.Message, fixture);
                 return false;
             }
@@ -393,6 +401,10 @@ namespace Pixel.Automation.RunTime
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("testSetup", ex, abortsRun: true);
+                if (testCase.TestCaseEntity?.Parent is { } parent)
+                    parent.RemoveComponent(testCase.TestCaseEntity);
+                testCase.TestCaseEntity?.EntityManager?.Dispose();
                 logger.Error(ex, "{0}. Failed to open test case {1}", ex.Message, testCase);
                 return false;
             }
@@ -449,9 +461,32 @@ namespace Pixel.Automation.RunTime
             IComponent actorBeingProcessed = null;
             try
             {
-                await targetEntity.BeforeProcessAsync();
-                foreach (IComponent component in targetEntity.GetNextComponentToProcess())
+                try
                 {
+                    using (RunExecutionStatus.EnterComponent(targetEntity.Id))
+                        await targetEntity.BeforeProcessAsync();
+                }
+                catch (Exception ex)
+                {
+                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: targetEntity.Id);
+                    throw;
+                }
+                using var componentEnumerator = targetEntity.GetNextComponentToProcess().GetEnumerator();
+                while (true)
+                {
+                    bool moved;
+                    try
+                    {
+                        moved = componentEnumerator.MoveNext();
+                    }
+                    catch (Exception ex)
+                    {
+                        var failedEntity = entitiesBeingProcessed.TryPeek(out var nestedEntity) ? nestedEntity : targetEntity;
+                        RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: failedEntity.Id);
+                        throw;
+                    }
+                    if (!moved) break;
+                    IComponent component = componentEnumerator.Current;
                     if (component.IsEnabled)
                     {
                         logger.Information("Component : [{$Id},{$Name}] will be processed next.", component.Id, component.Name);
@@ -463,11 +498,13 @@ namespace Pixel.Automation.RunTime
                                 {
                                     try
                                     {
+                                        using var componentScope = RunExecutionStatus.EnterComponent(actor.Id);
                                         actorBeingProcessed = actor;
                                         actor.IsExecuting = true;
                                         await actor.ActAsync();
                                         await AddDelay(this.postDelayAmount);
                                         await actor.OnCompletionAsync();
+                                        actorBeingProcessed = null;
                                     }
                                     catch (Exception ex)
                                     {
@@ -482,13 +519,25 @@ namespace Pixel.Automation.RunTime
                                         }
                                     }
 
-                                    actor.IsExecuting = false;                                   
+                                    actor.IsExecuting = false;
+                                    actorBeingProcessed = null;
                                 }
                                 break;
                             case IEntityProcessor processor:
-                                processor.ConfigureDelay(this.postDelayAmount);
-                                await processor.BeginProcessAsync();
-                                processor.ResetDelay();
+                                using (RunExecutionStatus.EnterComponent(processor.Id))
+                                {
+                                    processor.ConfigureDelay(this.postDelayAmount);
+                                    try
+                                    {
+                                        await processor.BeginProcessAsync();
+                                        processor.ResetDelay();
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: processor.Id);
+                                        throw;
+                                    }
+                                }
                                 break;
 
                             case Entity entity:
@@ -496,25 +545,53 @@ namespace Pixel.Automation.RunTime
                                 if (entitiesBeingProcessed.Count() > 0 && entitiesBeingProcessed.Peek().Equals(entity))
                                 {
                                     var processedEntity = entitiesBeingProcessed.Pop();
-                                    await processedEntity.OnCompletionAsync();
+                                    try
+                                    {
+                                        using (RunExecutionStatus.EnterComponent(processedEntity.Id))
+                                            await processedEntity.OnCompletionAsync();
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: processedEntity.Id);
+                                        throw;
+                                    }
                                 }
                                 else
                                 {
                                     entitiesBeingProcessed.Push(entity);
-                                    await entity.BeforeProcessAsync();
+                                    try
+                                    {
+                                        using (RunExecutionStatus.EnterComponent(entity.Id))
+                                            await entity.BeforeProcessAsync();
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: entity.Id);
+                                        throw;
+                                    }
                                 }
                                 break;
                         }
                     }
                 }
 
-                await targetEntity.OnCompletionAsync();
+                try
+                {
+                    using (RunExecutionStatus.EnterComponent(targetEntity.Id))
+                        await targetEntity.OnCompletionAsync();
+                }
+                catch (Exception ex)
+                {
+                    RunExecutionStatus.RecordFailure("componentExecution", ex, componentId: targetEntity.Id);
+                    throw;
+                }
 
                 logger.Information("All components have been processed for Entity : {Id}, {Name}", targetEntity.Id, targetEntity.Name);
 
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("testExecution", ex, componentId: actorBeingProcessed?.Id);
                 logger.Error(ex, ex.Message);
                 if (actorBeingProcessed is ActorComponent)
                 {
@@ -536,10 +613,10 @@ namespace Pixel.Automation.RunTime
                     }
                 }
 
-                await targetEntity.OnFaultAsync(actorBeingProcessed);
+                using (RunExecutionStatus.EnterComponent(actorBeingProcessed?.Id ?? targetEntity.Id))
+                    await targetEntity.OnFaultAsync(actorBeingProcessed);
                 throw;
             }
-
             return true;
         }
 

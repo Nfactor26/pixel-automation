@@ -41,6 +41,9 @@ public sealed class ProjectExporter
     private HashSet<string>? appendProtectedFiles;
     private HashSet<string>? updateWritableFiles;
     private string? identityScope;
+    private string? originScope;
+    private string? originFixture;
+    private string? originCase;
 
     public AuthoringReport Export(AutomationSpec specification, AuthoringContext resources, string destination)
     {
@@ -124,6 +127,7 @@ public sealed class ProjectExporter
         if (existing == null) BuildFixture(spec.Fixtures[0], NextFixtureOrder(), sources);
         else AppendTests(existing.Value.Metadata, existing.Value.Entity, spec.Fixtures[0], sources);
         manifest.SaveAppends();
+        PersistScenarioProvenance(versionDirectory);
     }
 
     /// <summary>Rebuilds one existing native test in place on a staged project copy.</summary>
@@ -250,12 +254,13 @@ public sealed class ProjectExporter
             Write(testMetadata.ScriptFile, testSpec.Initialization);
         }
         usedControls.Clear();
-        BuildSteps(entity, testSpec.Steps, script);
+        BuildOwnedSteps(entity, testSpec.Steps, script, "testExecution", fixtureId, testId);
         testMetadata.ControlsUsed.Clear();
         testMetadata.ControlsUsed.AddRange(Usage());
         Save($"TestCases/{fixtureId}/{testId}/{testId}.test", testMetadata);
         Save<Entity>($"TestCases/{fixtureId}/{testId}/{testId}.proc", entity);
         manifest.SaveAppends();
+        PersistScenarioProvenance(versionDirectory, testId);
         appendProtectedFiles = null; updateWritableFiles = null;
         identityScope = null;
     }
@@ -390,19 +395,33 @@ public sealed class ProjectExporter
             BuildApplications(root);
             var setup = Add(root, new OneTimeSetUpEntity());
             var teardown = Add(root, new OneTimeTearDownEntity());
-            BuildSteps(setup, spec.Setup, processScript);
-            BuildSteps(teardown, spec.Teardown, processScript);
+            BuildOwnedSteps(setup, spec.Setup, processScript, "environmentSetup");
+            BuildOwnedSteps(teardown, spec.Teardown, processScript, "environmentTeardown");
             var sources = scaffold
                 ? new Dictionary<string, (DataSourceSpec Spec, string Id, Type Type)>(StringComparer.Ordinal)
                 : BuildDataSources();
             var index = 0;
             foreach (var fixture in spec.Fixtures) BuildFixture(fixture, ++index, sources);
+            if (!scaffold)
+            {
+                var caseBindings = new Dictionary<string, AuthoringCaseBinding>(StringComparer.Ordinal);
+                foreach (var fixture in spec.Fixtures)
+                {
+                    var fixtureId = Id("fixture/" + fixture.Key);
+                    foreach (var test in fixture.Tests)
+                    {
+                        if (string.IsNullOrWhiteSpace(test.Key)) continue;
+                        caseBindings[test.Key] = new(fixtureId, Id("test/" + test.Key), "", "", "", spec.ScenarioChecks);
+                    }
+                }
+                if (caseBindings.Count > 0)
+                    SpecJson.Write(Path.Combine(working, "Temp", ".pixel-authoring-cases.json"), caseBindings);
+            }
             serializer.Serialize(filesystem.ProjectFile, project);
             serializer.Serialize<Entity>(filesystem.ProcessFile, root);
             serializer.Serialize(filesystem.ReferencesFile, references);
-            SpecJson.Write(Path.Combine(stage, "automation-spec.json"), spec);
-            SpecJson.Write(Path.Combine(stage, "authoring-context.json"), context);
-            SpecJson.Write(Path.Combine(stage, "provenance.json"), report.Provenance);
+            if (scaffold) SpecJson.Write(Path.Combine(working, "Temp", "automation-spec.json"), spec);
+            PersistScenarioProvenance(working);
             VerifyNative(Path.GetDirectoryName(filesystem.ProjectFile)!, context);
             report.ProjectState = NativeProjectVerifier.ClassifyProject(Path.GetDirectoryName(filesystem.ProjectFile)!) ;
             if (publish)
@@ -448,7 +467,8 @@ public sealed class ProjectExporter
         if (!string.Equals(version, spec.Version, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Path.GetFileName(versionDirectory), version, StringComparison.OrdinalIgnoreCase))
             throw new AuthoringException("SCAFFOLD_VERSION_MISMATCH", $"Existing scaffold version '{version}' does not match requested version '{spec.Version}'.");
-        var savedSpecPath = Path.Combine(target, "automation-spec.json");
+        var savedSpecPath = Path.Combine(versionDirectory, "Temp", "automation-spec.json");
+        if (!File.Exists(savedSpecPath)) savedSpecPath = Path.Combine(target, "automation-spec.json");
         if (!File.Exists(savedSpecPath))
             throw new AuthoringException("OUTPUT_EXISTS", "The existing project was not created as an authoring scaffold.");
         var savedSpec = SpecJson.Read<AutomationSpec>(savedSpecPath);
@@ -687,11 +707,11 @@ public sealed class ProjectExporter
         Write(metadata.ScriptFile, fixture.Initialization);
         var fixtureScript = compiler.Start(typeof(EmptyModel), fixture.Initialization);
         usedControls.Clear();
-        BuildSteps(Slot(entity, "One Time SetUp"), fixture.OneTimeSetup, fixtureScript);
-        BuildSteps(Slot(entity, "One Time TearDown"), fixture.OneTimeTeardown, fixtureScript);
+        BuildOwnedSteps(Slot(entity, "One Time SetUp"), fixture.OneTimeSetup, fixtureScript, "fixtureSetup", id);
+        BuildOwnedSteps(Slot(entity, "One Time TearDown"), fixture.OneTimeTeardown, fixtureScript, "fixtureTeardown", id);
         // Setup/teardown execute on the fixture entity manager in the current runtime.
-        BuildSteps(Slot(entity, "SetUp"), fixture.Setup, fixtureScript);
-        BuildSteps(Slot(entity, "Tear Down"), fixture.Teardown, fixtureScript);
+        BuildOwnedSteps(Slot(entity, "SetUp"), fixture.Setup, fixtureScript, "testSetup", id);
+        BuildOwnedSteps(Slot(entity, "Tear Down"), fixture.Teardown, fixtureScript, "testTeardown", id);
         metadata.ControlsUsed.AddRange(Usage());
         references.Fixtures.Add(id);
         BuildTests(fixture.Tests, metadata, entity, fixture.Initialization, 0, sources);
@@ -721,9 +741,9 @@ public sealed class ProjectExporter
             Write(testMetadata.ScriptFile, test.Initialization);
             usedControls.Clear();
             var priorIdentityScope = identityScope;
-            if (appendProtectedFiles != null) identityScope = testId;
-            BuildSteps(testEntity, test.Steps, script);
-            identityScope = priorIdentityScope;
+            identityScope = testId;
+            try { BuildOwnedSteps(testEntity, test.Steps, script, "testExecution", metadata.FixtureId, testId); }
+            finally { identityScope = priorIdentityScope; }
             testMetadata.ControlsUsed.AddRange(Usage());
             metadata.TestCases.Add(testId);
             Save(testDir + "/" + testId + ".test", testMetadata);
@@ -740,12 +760,22 @@ public sealed class ProjectExporter
     private IEnumerable<ControlUsage> Usage() => usedControls.GroupBy(c => c.Id)
         .Select(g => new ControlUsage { ControlId = g.Key, Count = g.Count() });
 
+    private void BuildOwnedSteps(Entity parent, IEnumerable<StepSpec> steps, Script script,
+        string scope, string? fixtureId = null, string? caseId = null)
+    {
+        (originScope, originFixture, originCase) = (scope, fixtureId, caseId);
+        try { BuildSteps(parent, steps, script); }
+        finally { (originScope, originFixture, originCase) = (null, null, null); }
+    }
+
     private Script BuildSteps(Entity parent, IEnumerable<StepSpec> steps, Script script, string? applicationScope = null)
     {
         foreach (var step in steps)
         {
             try
             {
+                if (identityScope != null && keys.Contains(step.Key))
+                    throw new AuthoringException("DUPLICATE_KEY", $"Keys must be nonempty and globally unique: '{step.Key}'.", step.Key);
                 Unique(ScopedKey(step.Key));
                 Entity target = parent;
                 var type = catalog.Resolve(step.Component);
@@ -859,7 +889,8 @@ public sealed class ProjectExporter
                 if (builderEntity == null && component is not SequenceEntity)
                     Add(target, component);
 
-                report.Provenance.Add(ScopedKey(step.Key), new(configuredComponent.Id, step.InstructionIds));
+                report.Provenance.Add(ScopedKey(step.Key), new(configuredComponent.Id, step.InstructionIds,
+                    step.ScenarioStepKey, step.ScenarioCheckKeys, Path.GetFileName(working), originScope, originFixture, originCase));
                 foreach (var pair in step.Properties)
                 {
                     var property = ConfigProperty(configuredComponent.GetType(), pair.Key);
@@ -875,7 +906,7 @@ public sealed class ProjectExporter
                     if (property.PropertyType != typeof(string) ||
                         !(configuredComponent.GetType().GetCustomAttribute<ScriptableAttribute>()?.ScriptFiles.Contains(pair.Key) ?? false))
                         throw new AuthoringException("SCRIPT_PROPERTY", $"Not a script property: {pair.Key}");
-                    var file = "Scripts/" + Id(ContentKey(ScopedKey(step.Key + "/" + pair.Key), pair.Value)) + ".csx";
+                    var file = OwnedScriptPath(step.Key + "/" + pair.Key, pair.Value);
                     property.SetValue(configuredComponent, file);
                     Write(file, pair.Value);
                     if (configuredComponent is IfEntity || configuredComponent is WhileLoopEntity || configuredComponent is DoWhileLoopEntity)
@@ -973,7 +1004,7 @@ public sealed class ProjectExporter
                 throw new AuthoringException("SCRIPT_BODY_REQUIRED", "Supply templateBody for scripted arguments.");
             var code = ArgumentScripts.Generate(argument, input.TemplateBody, input.Imports);
             compiler.CheckReturn(script, code, ArgumentScripts.ReturnType(argument));
-            argument.ScriptFile = "Scripts/" + Id(ContentKey(ScopedKey(key + "/argument/" + name), code)) + ".csx";
+            argument.ScriptFile = OwnedScriptPath(key + "/argument/" + name, code);
             Write(argument.ScriptFile, code);
         }
     }
@@ -1036,6 +1067,30 @@ public sealed class ProjectExporter
 
     private void SetId(Component component, string key) => typeof(Component).GetProperty(nameof(Component.Id))!.SetValue(component, Id(key));
     private string ScopedKey(string key) => identityScope == null ? key : identityScope + "/" + key;
+
+    private void PersistScenarioProvenance(string versionDirectory, string? replaceCaseId = null)
+    {
+        if (report.Provenance.Count == 0 && replaceCaseId == null) return;
+        var path = Path.Combine(versionDirectory, "Temp", "provenance.json");
+        var existingPath = File.Exists(path) ? path : Path.Combine(versionDirectory, "provenance.json");
+        var origins = File.Exists(existingPath)
+            ? SpecJson.Read<Dictionary<string, StepOrigin>>(existingPath)
+            : new Dictionary<string, StepOrigin>(StringComparer.Ordinal);
+        if (replaceCaseId != null)
+            foreach (var key in origins.Keys.Where(key => key.StartsWith(replaceCaseId + "/", StringComparison.Ordinal)).ToArray())
+                origins.Remove(key);
+        foreach (var origin in report.Provenance)
+            origins[origin.Key] = origin.Value;
+        SpecJson.Write(path, origins);
+    }
+    private string OwnedScriptPath(string key, string code)
+    {
+        var directory = originFixture == null ? "Scripts" : $"TestCases/{originFixture}";
+        if (originCase != null)
+            directory += $"/{originCase}";
+        return $"{directory}/{Id(ContentKey(ScopedKey(key), code))}.csx";
+    }
+
     private string ContentKey(string key, string code) => updateWritableFiles == null
         ? key : key + "/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
     private string Id(string key) => new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(spec.Namespace + "/" + spec.Name + "/" + key))[..16]).ToString();

@@ -1,7 +1,6 @@
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.RunTime.Serialization;
 using Pixel.Automation.Web.Playwright.Components;
-using System.Text.Json;
 using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
 
 namespace Pixel.Automation.Authoring;
@@ -10,8 +9,9 @@ public sealed record ApplicationEnsureRequest(string Alias, string Plugin, strin
 public sealed record ApplicationEnsureResult(string Alias, string ApplicationId, string ApplicationFile, IReadOnlyDictionary<string, string> Screens, bool Created);
 
 /// <summary>Creates or resolves native local application definitions without registering a project application pool.</summary>
-public sealed class ApplicationAuthoringService(string applicationsDirectory)
+public sealed class ApplicationAuthoringService(string applicationsDirectory, string? aliasRegistryPath = null)
 {
+    private string AliasRegistryPath => aliasRegistryPath ?? Path.Combine(applicationsDirectory, ".authoring-aliases.json");
     public ApplicationEnsureResult Ensure(ApplicationEnsureRequest request, string? workspaceAlias = null, string? nativeApplicationId = null)
     {
         ValidateNoLinks(Path.GetFullPath(applicationsDirectory));
@@ -26,11 +26,12 @@ public sealed class ApplicationAuthoringService(string applicationsDirectory)
             throw new AuthoringException("APPLICATION_SCREENS", "Supply unique, non-empty screen names.");
 
         var serializer = new NativeSerializer();
-        var aliasesFile = Path.Combine(applicationsDirectory, ".authoring-aliases.json");
-        var aliases = ReadAliases(applicationsDirectory, aliasesFile);
+        var aliasesFile = AliasRegistryPath;
+        ValidateNoLinks(aliasesFile);
+        var aliases = ReadAliases(applicationsDirectory, File.Exists(aliasesFile) ? aliasesFile : Path.Combine(applicationsDirectory, ".authoring-aliases.json"));
         var workspaceId = workspaceAlias is null ? null
             : aliases.TryGetValue(workspaceAlias, out var id) ? id
-            : throw new AuthoringException("APPLICATION_BINDING", $"Workspace alias '{workspaceAlias}' was not found in the application inventory.");
+            : FindByName(workspaceAlias)?.ApplicationId ?? throw new AuthoringException("APPLICATION_BINDING", $"Workspace alias '{workspaceAlias}' was not found in the application inventory.");
         var workspaceApp = workspaceId is null ? null
             : ReadBoundApplication(applicationsDirectory, workspaceId, $"Workspace alias '{workspaceAlias}'");
         var nativeApp = nativeApplicationId is null ? null
@@ -40,7 +41,7 @@ public sealed class ApplicationAuthoringService(string applicationsDirectory)
             throw new AuthoringException("APPLICATION_BINDING_CONFLICT", "workspaceAlias and nativeApplicationId resolve to different applications.");
 
         var hasAlias = aliases.TryGetValue(request.Alias, out var boundId);
-        var selected = workspaceApp ?? nativeApp;
+        var selected = workspaceApp ?? nativeApp ?? (hasAlias ? null : FindByName(request.ApplicationName));
         if (hasAlias)
         {
             var boundApp = ReadBoundApplication(applicationsDirectory, boundId!, $"Logical alias '{request.Alias}'");
@@ -50,7 +51,7 @@ public sealed class ApplicationAuthoringService(string applicationsDirectory)
         }
         if (selected is not null)
         {
-            var selectedId = hasAlias ? boundId! : workspaceId ?? nativeApplicationId!;
+            var selectedId = hasAlias ? boundId! : selected.ApplicationId;
             var boundFile = ApplicationPath(applicationsDirectory, selectedId);
             if (selected.ApplicationDetails is not WebApplication web || !SameLaunchUrl(web.TargetUri, uri) || web.PreferredBrowser != browser)
                 throw new AuthoringException("APPLICATION_CONFLICT", $"Alias '{request.Alias}' exists with a different plugin or launch settings.");
@@ -63,22 +64,30 @@ public sealed class ApplicationAuthoringService(string applicationsDirectory)
             var result = Result(request.Alias, selected, boundFile, false);
             if (selected.Screens.Count != previousScreenCount)
                 serializer.Serialize(boundFile, selected);
-            if (!hasAlias)
+            if (!hasAlias || !File.Exists(aliasesFile))
             {
-                aliases.Add(request.Alias, selectedId);
+                aliases[request.Alias] = selectedId;
                 WriteAliases(aliasesFile, aliases);
             }
             return result;
         }
-        foreach (var directory in Directory.Exists(applicationsDirectory) ? Directory.GetDirectories(applicationsDirectory) : [])
+        ApplicationDescription? FindByName(string name)
         {
-            ValidateNoLinks(directory);
-            var file = Directory.GetFiles(directory, "*.app", SearchOption.TopDirectoryOnly).SingleOrDefault();
-            if (file is null) continue;
-            ValidateNoLinks(file);
-            var existing = serializer.Deserialize<ApplicationDescription>(file);
-            if (string.Equals(existing.ApplicationName, request.ApplicationName, StringComparison.OrdinalIgnoreCase))
-                throw new AuthoringException("APPLICATION_CONFLICT", $"Application name '{request.ApplicationName}' already exists outside the authoring alias registry.");
+            ApplicationDescription? match = null;
+            foreach (var directory in Directory.Exists(applicationsDirectory) ? Directory.GetDirectories(applicationsDirectory) : [])
+            {
+                ValidateNoLinks(directory);
+                var file = Directory.GetFiles(directory, "*.app", SearchOption.TopDirectoryOnly).SingleOrDefault();
+                if (file is null) continue;
+                ValidateNoLinks(file);
+                var existing = serializer.Deserialize<ApplicationDescription>(file);
+                if (string.Equals(existing.ApplicationName, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (match != null) throw new AuthoringException("APPLICATION_BINDING_CONFLICT", $"Multiple applications match '{name}'. Supply the native application ID.");
+                    match = ReadBoundApplication(applicationsDirectory, existing.ApplicationId, name);
+                }
+            }
+            return match;
         }
 
         var details = new WebApplication { ApplicationName = request.ApplicationName, TargetUri = uri, PreferredBrowser = browser };
@@ -127,7 +136,7 @@ public sealed class ApplicationAuthoringService(string applicationsDirectory)
     }
 
     private static void WriteAliases(string registryPath, Dictionary<string, string> aliases) =>
-        File.WriteAllText(registryPath, System.Text.Json.JsonSerializer.Serialize(aliases, new JsonSerializerOptions { WriteIndented = true }));
+        SpecJson.Write(registryPath, aliases);
 
     private static string ApplicationPath(string inventory, string id) => Path.Combine(inventory, id, id + ".app");
 

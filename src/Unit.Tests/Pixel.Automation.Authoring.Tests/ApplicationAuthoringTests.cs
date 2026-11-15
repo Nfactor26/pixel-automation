@@ -114,6 +114,8 @@ public sealed class ApplicationAuthoringTests
         {
             const string stagingUrl = "https://billing.test";
             var registry = Path.Combine(applications, ".authoring-aliases.json");
+            var workspaceKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(workspace)))[..16];
+            var cache = Path.Combine(Path.GetTempPath(), "PixelAutomation", "Authoring", workspaceKey, ".authoring-aliases.json");
 
             string[] Args(string alias, string[] selectors, string url = stagingUrl,
                 string name = "CLI Portal", string plugin = "playwright", string screens = "Home", string? output = null) =>
@@ -152,6 +154,8 @@ public sealed class ApplicationAuthoringTests
 
             AssertSuccess(Args("billing-staging", []));
             var staging = ReadResult("billing-staging");
+            Assert.That(File.Exists(registry), Is.False);
+            Assert.That(File.Exists(cache), Is.True);
             AssertSuccess(Args("billing-portal", ["--workspace-alias", "billing-staging", "--native-application-id", staging.ApplicationId]));
             AssertSameIds("billing-portal", staging);
 
@@ -167,6 +171,7 @@ public sealed class ApplicationAuthoringTests
             AssertRejected("APPLICATION_PLUGIN", Args("billing-bad-plugin", nativeSelector, plugin: "uia"));
             AssertRejected("APPLICATION_SCREENS", Args("billing-bad-screens", nativeSelector, screens: "Home,Home"));
 
+            File.Delete(cache);
             var staleId = Guid.NewGuid().ToString();
             File.WriteAllText(registry, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["stale"] = staleId }));
             var staleMessage = AssertRejected("APPLICATION_BINDING", Args("stale-lookup", ["--workspace-alias", "stale"]));
@@ -174,6 +179,9 @@ public sealed class ApplicationAuthoringTests
 
             File.Delete(registry);
             Assert.That(File.Exists(registry), Is.False);
+            AssertSuccess(Args("billing-by-name", []));
+            AssertSameIds("billing-by-name", staging);
+            File.Delete(cache);
             AssertSuccess(Args("billing-native", nativeSelector));
             AssertSameIds("billing-native", staging);
 
@@ -235,6 +243,7 @@ public sealed class ApplicationAuthoringTests
             var reportInNewDirectory = Path.Combine(workspace, "new-reports", "normal.json");
             AssertSuccess(Args("out-normal-report", nativeSelector, output: reportInNewDirectory));
             Assert.That(File.Exists(reportInNewDirectory), Is.True);
+            File.Delete(cache);
         }
         finally { if (Directory.Exists(workspace)) Directory.Delete(workspace, true); }
     }

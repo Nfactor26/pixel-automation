@@ -4,6 +4,9 @@ using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Models;
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace Pixel.Automation.Test.Runner;
@@ -46,6 +49,52 @@ public class TestSessionManager
             await this.testSessionClient.UpdateSessionAsync(sessionId, testSession);
         }
         this.testSession = testSession;
+
+        // The authoring CLI uses the normal runner in offline mode and opts in to this
+        // file so it can report actual per-row outcomes (including failures that the
+        // runner intentionally does not propagate through its process exit code).
+        var localResultPath = Environment.GetEnvironmentVariable("PIXEL_LOCAL_RUN_RESULTS");
+        if (!string.IsNullOrWhiteSpace(localResultPath))
+        {
+            var fullPath = Path.GetFullPath(localResultPath);
+            var relativePath = Path.GetRelativePath(Path.GetFullPath(Environment.CurrentDirectory), fullPath);
+            if (Path.IsPathRooted(relativePath) || relativePath == ".." || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidOperationException("Local runner result file must be inside the runner working directory.");
+            var workingDirectory = new DirectoryInfo(Path.GetFullPath(Environment.CurrentDirectory));
+            var current = new DirectoryInfo(Path.GetDirectoryName(fullPath)!);
+            while (current != null)
+            {
+                if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException($"Local runner result path contains a link: {current.FullName}");
+                if (string.Equals(current.FullName, workingDirectory.FullName, StringComparison.OrdinalIgnoreCase)) break;
+                current = current.Parent;
+            }
+            if (File.Exists(fullPath) || Directory.Exists(fullPath))
+                throw new IOException($"Local runner result file already exists: {fullPath}");
+            var failures = RunExecutionStatus.GetFailures();
+            var json = JsonSerializer.Serialize(new
+            {
+                schemaVersion = 2,
+                session = testSession,
+                results = testResults,
+                lifecycleFailures = failures.Select(failure => new
+                {
+                    phase = failure.Phase,
+                    exception = failure.Exception,
+                    message = failure.Message,
+                    stackTrace = failure.StackTrace,
+                    abortsRun = failure.AbortsRun,
+                    fixtureId = failure.FixtureId,
+                    caseId = failure.CaseId,
+                    componentId = failure.ComponentId
+                }),
+                skippedCaseIds = RunExecutionStatus.GetSkippedCases(),
+                executionAborted = failures.Any(failure => failure.AbortsRun)
+            });
+            using var stream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(stream);
+            writer.Write(json);
+        }
     }
 
     public async Task<TestResult> AddResultAsync(TestResult testResult)

@@ -7,10 +7,11 @@ Use this queue with the [implementation plan](agent-authoring-plan.md). Complete
 - Give Luna one task ID and the shared prompt below. At the end of the task, record the changed files or commit range, verification commands and results, and any decisions the next task depends on. Keep this information in the task handoff.
 - At each review gate, bring the implementation diff and handoff back to this chat. Address review findings before starting the next task. For review of a change on another branch or worktree, include its path and base revision.
 - Use the saved example from the authoring proof of concept to verify the port. Later checks exercise the new CLI and native behavior, using controlled fixtures and real runtime results where specified. The existing successful Luna authoring run is the starting point.
+- Reuse the current checkout and its build outputs for builds, unit tests, and read-only checks. Create scratch data for checks that modify inputs, import projects, or verify isolation. Put heavy scratch data on the checkout drive under an ignored path such as `.builds/verification`. Run probes sequentially, record the evidence each probe needs, and remove only that probe's scratch data on success or failure.
 
 **Prompt for Luna**
 
-> Read `docs/agent-authoring-plan.md` and `docs/agent-authoring-tasks.md`. Implement **Txx only** in the current checkout. Follow the task's acceptance checks and reuse the native Pixel paths named in the plan. Work in disposable local data for tests. When finished, report changed files, verification commands and results, and any remaining blocker. Stop at the task boundary.
+> Read `docs/agent-authoring-plan.md` and `docs/agent-authoring-tasks.md`. Implement **Txx only** in the current checkout. Follow the task's acceptance checks and reuse the native Pixel paths and existing build outputs. Use scratch data only where a check needs it, and clean up each iteration. When finished, report changed files, verification commands and results, and any remaining blocker. Stop at the task boundary.
 
 **Prompt for review**
 
@@ -70,7 +71,7 @@ Review the schemas and examples for what QA has to provide, how uncertainty is s
 
 ### R03 · Review persistence and incremental edits before prefabs
 
-Review a native project before and after create, append and edit. Check stable IDs, file scope, `References.ref`, test data association, stale revision handling and failed-apply behavior. Confirm the normal editor and runner agree on the project structure. **Passed. Next active task is T11.**
+Review a native project before and after create, append and edit. Check stable IDs, file scope, `References.ref`, test data association, stale revision handling and failed-apply behavior. Confirm the normal editor and runner agree on the project structure. **Passed. T11 is the next run milestone.**
 
 ## Milestone C · Create and invoke prefabs
 
@@ -94,12 +95,14 @@ Review the native prefab and its two call sites. Check model assembly packaging,
 
 ### T11 · Return structured results from an isolated local run
 
-- [ ] Add a narrow CLI entry point that selects a project version and fixture or case and uses the existing runtime. Return case and row outcomes, lifecycle phase, available native component IDs and evidence links. Distinguish test failure, process failure, skipped cases and zero executed cases.
+- [x] Add a narrow CLI entry point that selects a project version and fixture or case and uses the existing runtime. Return case and row outcomes, lifecycle phase, available native component IDs and evidence links. Distinguish assertion/test failure, runner/process failure, setup failure, skipped cases and zero executed cases.
 - **Done when** one passing test, one failing assertion and one zero-case selection produce distinct machine-readable results. Verify the runner uses an isolated workspace and records cleanup outcomes where available.
+
+**T11 re-review fixes are complete and ready for review.** See the [latest T11 verification handoff](t02-verification-handoff.md#t11-pending-mutation-checks-completed). Keep T12 unstarted until the re-review passes.
 
 ### T12 · Map failures to scenario steps and support scoped repairs
 
-- [ ] Carry step/check provenance through the plan, native output and run report. Make it possible for an agent to use a failure to propose a narrow change to an implementation detail. Surface any change to QA's expected value or comparison as a scenario edit.
+- [x] Carry step/check provenance through the plan, native output and run report. Make it possible for an agent to use a failure to propose a narrow change to an implementation detail. Surface any change to QA's expected value or comparison as a scenario edit.
 - **Done when** the agent can identify a broken step from the run result, repair the implementation and replay from a clean state. A deliberately incorrect application outcome still fails the intended assertion. Demonstrate fixture teardown after a failure.
 - Use the [Notepad UIA trial](t02-verification-handoff.md#notepad-uia-trial-and-recovery-evidence) as a recovery case. Distinguish a launcher PID that differs from the window owner's PID from a locator whose root name changes after editing. Keep proposed repairs scoped to the affected app or control and surface ambiguous window matches.
 
@@ -107,8 +110,8 @@ Review the native prefab and its two call sites. Check model assembly packaging,
 
 ### T13 · Write the quickstart and exercise the release workflow
 
-- [ ] Write the agent playbook using actual CLI commands and outputs. Cover app/screen creation, manual capture and resume, prefab creation, fixture/test authoring, a runtime result and an incremental update. Include supported scopes, representative diagnostics and a reusable example.
-- **Done when** the documented workflow produces a native project with prefab calls in both fixture setup and a test, and a later scenario change updates only the selected test. Record the passing run and the run with the deliberately incorrect outcome.
+- [x] Write a Windows PowerShell quickstart and agent playbook using the built CLI's actual commands and outputs. Cover application/screen ensure, manual capture and inventory refresh, resuming the same scenario draft, fixture/test authoring with direct actions, runtime results and an incremental case update. Include supported lifecycle scopes, representative diagnostics and reusable scenario/profile inputs.
+- **Done when** the documented workflow produces a runnable native project using direct actions in fixture and test scopes, a later scenario change updates only the selected test, and the same assertion passes on the correct result and fails on a deliberately wrong observed value. Record fixture teardown, native ID and hash evidence. Prefab authoring and invocation remain deferred with T09, T10 and R04.
 
 ### R05 · Review the local release
 

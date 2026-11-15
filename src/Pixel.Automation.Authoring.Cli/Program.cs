@@ -5,7 +5,7 @@ try
     if (args.Length == 0 || args[0] is "--help" or "-h")
     {
         Console.WriteLine("""
-Pixel offline authoring (does not execute automation)
+Pixel local authoring
  catalog --pixel-home DIR --applications DIR --out DIR
  application-ensure --pixel-home DIR --applications DIR --alias ALIAS --plugin playwright --name NAME --url URL --browser BROWSER --screens comma,separated,names --out FILE [--workspace-alias ALIAS] [--native-application-id ID]
  resolve-controls --request FILE --context DIR --out DIR [--top-k N]
@@ -22,8 +22,10 @@ Pixel offline authoring (does not execute automation)
  project-update-apply --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --plan FILE --out NEW_FILE
  project-recover --project DIR
  verify --project DIR [--context DIR] --out DIR
+run-local --project DIR --version VERSION [--fixture ID_OR_NAME] [--case ID_OR_NAME] --runner DIR [--applications INVENTORY] --workspace NEW_DIR --out RESULT.json
 Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
 resolve-controls returns a bounded candidate set per ordered user step; read resolution.json status and ask for clarification when required.
+run-local copies the selected project version and runner into an isolated workspace. Optional --applications selects a separate capture inventory; only referenced apps are copied into the workspace. The workspace is retained with runner logs and evidence.
 """);
         return 0;
     }
@@ -51,6 +53,7 @@ resolve-controls returns a bounded candidate set per ordered user step; read res
         "project-update-apply" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--plan", "--out" },
         "project-recover" => new[] { "--project" },
         "verify" => new[] { "--project", "--context", "--out" },
+        "run-local" => new[] { "--project", "--version", "--fixture", "--case", "--runner", "--applications", "--workspace", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
     };
     if (options.Keys.Except(allowed).Any()) throw new ArgumentException("Unrecognized option.");
@@ -85,7 +88,10 @@ resolve-controls returns a bounded candidate set per ordered user step; read res
         options.TryGetValue("--native-application-id", out var nativeId);
         var request = new ApplicationEnsureRequest(Required("alias"), Required("plugin"), Required("name"),
             Required("url"), Required("browser"), Required("screens").Split(',', StringSplitOptions.TrimEntries));
-        var service = new ApplicationAuthoringService(applications);
+        var aliasStore = Path.Combine(Path.GetTempPath(), "PixelAutomation", "Authoring", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(pixelHome)))[..16], ".authoring-aliases.json");
+        if (string.Equals(outputFullPath, aliasStore, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Choose a report destination outside the application alias cache.");
+        var service = new ApplicationAuthoringService(applications, aliasStore);
         var result = service.Ensure(request, workspaceAlias, nativeId);
         SpecJson.Write(output, result);
         Console.WriteLine($"Application {result.Alias}: {result.ApplicationId}; created={result.Created}; {result.Screens.Count} screen(s).");
@@ -281,6 +287,74 @@ resolve-controls returns a bounded candidate set per ordered user step; read res
             _ => $"Native project is runnable and registers {references.Fixtures.Count} fixture(s)."
         });
     }
+    else if (command == "run-local")
+    {
+        if (!ReportPathGuard.HasSafeWindowsSpelling(Required("project")) ||
+            !ReportPathGuard.HasSafeWindowsSpelling(Required("runner")) ||
+            options.TryGetValue("--applications", out var applicationsInventory) && !ReportPathGuard.HasSafeWindowsSpelling(applicationsInventory) ||
+            !ReportPathGuard.HasSafeWindowsSpelling(Required("workspace")) ||
+            !ReportPathGuard.HasSafeWindowsSpelling(outDirectory!))
+            throw new AuthoringException("RUN_WORKSPACE_INVALID", "Project, runner, workspace, and report paths must use standard drive or relative paths without device prefixes or alternate data streams.");
+        var workspace = Path.GetFullPath(Required("workspace"));
+        var projectPath = Path.GetFullPath(Required("project"));
+        var runnerPath = Path.GetFullPath(Required("runner"));
+        var applicationInventoryPath = options.TryGetValue("--applications", out applicationsInventory)
+            ? Path.GetFullPath(applicationsInventory) : null;
+        if (applicationInventoryPath != null)
+        {
+            ApplicationAuthoringService.ValidateNoLinks(applicationInventoryPath);
+            if (!Directory.Exists(applicationInventoryPath))
+                throw new AuthoringException("RUN_APPLICATION_MISSING", $"Selected application inventory '{applicationInventoryPath}' does not exist.");
+        }
+        if (PathsOverlap(workspace, projectPath) || PathsOverlap(workspace, runnerPath) ||
+            applicationInventoryPath != null && PathsOverlap(workspace, applicationInventoryPath))
+            throw new AuthoringException("RUN_WORKSPACE_INVALID", "The disposable run workspace must be separate from the source project, selected runner runtime, and application inventory.");
+        var resultPath = Path.GetFullPath(outDirectory!);
+        var relativeResult = Path.GetRelativePath(workspace, resultPath);
+        var protectedRunnerPaths = new[] { "runtime", "package", "evidence", "selected-project.zip" }
+            .Select(name => Path.Combine(workspace, name)).ToArray();
+        var reportOverlapsRunnerArtifacts = protectedRunnerPaths.Any(path => PathsOverlap(resultPath, path));
+        var existingWorkspaceEntries = Directory.Exists(workspace) ? Directory.EnumerateFileSystemEntries(workspace).ToArray() : [];
+        if (!ReportPathGuard.HasSafeWindowsSpelling(Required("workspace")) || !ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) ||
+            relativeResult == "." || Path.IsPathRooted(relativeResult) || existingWorkspaceEntries.Length > 0 || reportOverlapsRunnerArtifacts ||
+            Directory.Exists(resultPath) || File.Exists(resultPath) ||
+            ReportPathGuard.HasFileInParentChain(resultPath) || ReportPathGuard.HasLinkInPath(resultPath) ||
+            ReportPathGuard.HasMultipleHardLinks(resultPath) ||
+            relativeResult == ".." || relativeResult.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "run-local --out must be a new, unlinked file inside a new or empty --workspace and must not overlap runner-owned artifacts.");
+
+        Directory.CreateDirectory(workspace);
+        Directory.CreateDirectory(Path.GetDirectoryName(resultPath)!);
+        using var reservedReport = new FileStream(resultPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+        LocalRunReport result;
+        try
+        {
+            result = new LocalRunService().Run(new LocalRunRequest(
+                projectPath, Required("version"), options.GetValueOrDefault("--fixture"), options.GetValueOrDefault("--case"),
+                runnerPath, workspace, resultPath, applicationInventoryPath));
+            var reportJson = JsonSerializer.Serialize(result, SpecJson.Options);
+            reservedReport.SetLength(0);
+            using (var writer = new StreamWriter(reservedReport, leaveOpen: true))
+            {
+                writer.Write(reportJson);
+                writer.Flush();
+            }
+            reservedReport.Flush(true);
+        }
+        catch
+        {
+            reservedReport.Dispose();
+            if (File.Exists(resultPath)) File.Delete(resultPath);
+            throw;
+        }
+        Console.WriteLine(JsonSerializer.Serialize(result, SpecJson.Options));
+        return result.Outcome switch
+        {
+            "passed" => 0,
+            "zeroExecuted" => 2,
+            _ => 1
+        };
+    }
     else
     {
         var spec = SpecJson.Read<AutomationSpec>(Required("spec"));
@@ -320,6 +394,20 @@ static string? FindSavedContext(string projectDirectory)
 }
 
 static string NormalizeOutputDirectory(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+static bool PathsOverlap(string firstPath, string secondPath)
+{
+    var first = Path.TrimEndingDirectorySeparator(Path.GetFullPath(firstPath));
+    var second = Path.TrimEndingDirectorySeparator(Path.GetFullPath(secondPath));
+    return string.Equals(first, second, StringComparison.OrdinalIgnoreCase) ||
+        IsPathBelow(first, second) || IsPathBelow(second, first);
+}
+
+static bool IsPathBelow(string path, string root)
+{
+    var prefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+    return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+}
 
 static void ValidateScaffoldReportDestination(string reportPath, string specPath)
 {

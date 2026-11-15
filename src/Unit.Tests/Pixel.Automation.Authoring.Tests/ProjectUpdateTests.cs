@@ -87,6 +87,7 @@ public sealed class ProjectUpdateTests
                 "Two appended cases may reuse a local step key while retaining test-scoped component IDs.");
 
             var firstUpdate = UpdateRequest("shared-case", "int offset = 20; if (Amount + offset != 21) throw new System.Exception(\"updated first case\");");
+            firstUpdate.AcknowledgeMissingScenarioBaseline = true;
             var updateSpecFile = Path.Combine(root, "update.json");
             var updatePlanFile = Path.Combine(root, "update-plan.json");
             SpecJson.Write(updateSpecFile, firstUpdate);
@@ -127,7 +128,30 @@ public sealed class ProjectUpdateTests
             Assert.That(SpecJson.Read<ProjectAppendPlan>(Path.Combine(root, "update-replayed.json")).Changes, Is.Empty);
             var freshPlan = RunCli("project-update-plan", [.. applyArgs, "--out", Path.Combine(root, "update-fresh-plan.json")]);
             Assert.That(freshPlan.ExitCode, Is.Zero, freshPlan.Output);
-            Assert.That(SpecJson.Read<ProjectAppendPlan>(Path.Combine(root, "update-fresh-plan.json")).Changes, Is.Empty);
+            var freshPlanPath = Path.Combine(root, "update-fresh-plan.json");
+            var freshApproved = SpecJson.Read<ProjectAppendPlan>(freshPlanPath);
+            Assert.That(freshApproved.Changes, Is.Empty);
+            var freshHashes = Snapshot(project);
+            var freshApply = RunCli("project-update-apply", [.. applyArgs, "--plan", freshPlanPath,
+                "--out", Path.Combine(root, "update-fresh-applied.json")]);
+            Assert.That(freshApply.ExitCode, Is.Zero, freshApply.Output);
+            Assert.That(SpecJson.Read<ProjectAppendPlan>(Path.Combine(root, "update-fresh-applied.json")).Changes, Is.Empty);
+            Assert.That(Snapshot(project), Is.EqualTo(freshHashes), "Applying a fresh empty plan at the current revision must perform zero writes.");
+
+            var tamperedChanges = updatePlan.Changes.ToArray();
+            Assert.That(tamperedChanges, Is.Not.Empty, "The original approved update should have a nonempty reviewed file list.");
+            tamperedChanges[0] = tamperedChanges[0] with
+            {
+                Operation = tamperedChanges[0].Operation == "add" ? "update" : "delete"
+            };
+            var tamperedOriginalPlanPath = Path.Combine(root, "update-original-plan-tampered-operation.json");
+            SpecJson.Write(tamperedOriginalPlanPath, updatePlan with { Changes = tamperedChanges });
+            var hashesBeforeTamperedReplay = Snapshot(project);
+            var tamperedOriginalReplay = RunCli("project-update-apply", [.. applyArgs, "--plan", tamperedOriginalPlanPath,
+                "--out", Path.Combine(root, "update-original-tampered-report.json")]);
+            Assert.That(tamperedOriginalReplay.ExitCode, Is.EqualTo(2), tamperedOriginalReplay.Output);
+            Assert.That(tamperedOriginalReplay.Output, Does.Contain("PROJECT_PLAN_MISMATCH"));
+            Assert.That(Snapshot(project), Is.EqualTo(hashesBeforeTamperedReplay), "Changing a reviewed operation must not write project files.");
 
             // A deliberately changed source is added as a new case-scoped source; the original remains untouched.
             var oldDataId = selectedAfter.TestDataId;
@@ -136,6 +160,7 @@ public sealed class ProjectUpdateTests
             var oldDataHashes = new[] { Hash(oldDataFile), Hash(oldDataScript) };
             var changedSourceRequest = UpdateRequest("shared-case",
                 "if (Amount != 5) throw new System.Exception(\"replacement data\");", "replacement-rows");
+            changedSourceRequest.AcknowledgeMissingScenarioBaseline = true;
             SpecJson.Write(updateSpecFile, changedSourceRequest);
             var changedSourcePlanPath = Path.Combine(root, "changed-source-plan.json");
             var changedSourcePlanResult = RunCli("project-update-plan", [.. applyArgs, "--out", changedSourcePlanPath]);
@@ -156,6 +181,7 @@ public sealed class ProjectUpdateTests
 
             // A Designer-style edit after planning must invalidate the base revision.
             var changedUpdate = UpdateRequest("shared-case", "if (Amount != 5) throw new System.Exception(\"second update\");", "replacement-rows");
+            changedUpdate.AcknowledgeMissingScenarioBaseline = true;
             SpecJson.Write(updateSpecFile, changedUpdate);
             var stalePlanPath = Path.Combine(root, "stale-plan.json");
             var plannedBeforeDesignerEdit = RunCli("project-update-plan", [.. applyArgs, "--out", stalePlanPath]);

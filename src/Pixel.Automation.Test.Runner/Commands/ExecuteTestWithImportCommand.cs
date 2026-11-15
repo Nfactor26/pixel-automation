@@ -52,6 +52,7 @@ internal class ExecuteTestWithImportCommand : RunTestCommand<ExecuteTestWithImpo
 
     public async override Task<int> ExecuteAsync(CommandContext context, ExecuteTestWithImportSettings settings, CancellationToken cancellationToken)
     {
+        RunExecutionStatus.Reset();
         using (Telemetry.DefaultSource?.StartActivity(nameof(ExecuteAsync), ActivityKind.Internal))
         {
             if(!File.Exists(settings.ImportFile))
@@ -88,6 +89,7 @@ internal class ExecuteTestWithImportCommand : RunTestCommand<ExecuteTestWithImpo
                 Name = Guid.NewGuid().ToString(),
                 ProjectName = automationProject.Name,
                 ProjectId = automationProject.ProjectId,
+                TargetVersion = projectVersionToUse.ToString(),
                 Selector = settings.Selector,
                 InitFunction = settings.InitFunction
             };

@@ -228,6 +228,7 @@ namespace Pixel.Automation.Test.Runner
             }
             catch (Exception ex)
             {
+                RunExecutionStatus.RecordFailure("environmentInitialization", ex);
                 logger.Error(ex, $"Failed to execute Initialization script {fileName}");
             }
         }
@@ -265,29 +266,30 @@ namespace Pixel.Automation.Test.Runner
                 logger.Information($"Listing tests that matches selection condition now.");
                 try
                 {
-                    var tree = new Tree($"[blue]{this.automationProject.Name} - {this.targetVersion}[/]");
+                    var tree = new Tree($"[blue]{Markup.Escape(this.automationProject.Name)} - {Markup.Escape(this.targetVersion.ToString())}[/]");
                     foreach (var testFixture in this.availableFixtures)
                     {
                         if (testFixture.IsMuted)
                         {
-                            tree.AddNode($"[red]{testFixture.DisplayName}[/]");
+                            tree.AddNode($"[red]{Markup.Escape(testFixture.DisplayName)}[/]");
                             continue;
                         }
-                        var fixtureNode = tree.AddNode($"[green]{testFixture.DisplayName}[/]");
+                        var fixtureNode = tree.AddNode($"[green]{Markup.Escape(testFixture.DisplayName)}[/]");
                         foreach (var testCase in testFixture.Tests)
                         {
                             if (!testSelector.CanRunTest(testFixture, testCase))
                             {
-                                fixtureNode.AddNode($"[red]{testCase.DisplayName}[/]");
+                                fixtureNode.AddNode($"[red]{Markup.Escape(testCase.DisplayName)}[/]");
                                 continue;
                             }
-                            fixtureNode.AddNode($"[green]{testCase.DisplayName}[/]");
+                            fixtureNode.AddNode($"[green]{Markup.Escape(testCase.DisplayName)}[/]");
                         }
                     }
                     console.Write(tree);
                 }
                 catch (Exception ex)
                 {
+                    RunExecutionStatus.RecordFailure("runner", ex, abortsRun: true);
                     logger.Error(ex.Message, ex);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                 }
@@ -305,6 +307,7 @@ namespace Pixel.Automation.Test.Runner
                 List<TestResult> testResults = new();
                 testSession.Id = await sessionManager.AddSessionAsync(testSession);
 
+                var environmentSetupStarted = false;
                 try
                 {
                     int counter = 0;
@@ -312,79 +315,176 @@ namespace Pixel.Automation.Test.Runner
                     using (Telemetry.DefaultSource?.StartActivity("SetUpEnvironment", ActivityKind.Internal))
                     {                        
                         await this.testSelector.Initialize(selector);
+                        environmentSetupStarted = true;
                         await this.testRunner.SetUpEnvironment();
                     }
 
                     using (Telemetry.DefaultSource?.StartActivity("RunTestCases", ActivityKind.Internal))
                     {
-                        console.MarkupLine($"[blue]{this.automationProject.Name} - {this.targetVersion}[/]");
+                        console.MarkupLine($"[blue]{Markup.Escape(this.automationProject.Name)} - {Markup.Escape(this.targetVersion.ToString())}[/]");
                         foreach (var testFixture in this.availableFixtures)
                         {
-                            console.MarkupLine($" - [cyan3]{testFixture.DisplayName}[/]");
+                            if (RunExecutionStatus.HasAnyAbortedFailure())
+                                break;
+                            console.MarkupLine($" - [cyan3]{Markup.Escape(testFixture.DisplayName)}[/]");
 
                             if (testFixture.IsMuted)
                             {
+                                foreach (var testCase in testFixture.Tests)
+                                    RunExecutionStatus.MarkSkippedCase(testCase.TestCaseId);
                                 continue;
                             }
 
-                            using (var setupFixtureActivity = Telemetry.DefaultSource?.StartActivity("OpenAndSetupFixture", ActivityKind.Internal))
+                            // Do not open a fixture merely because it exists in the project.
+                            // Its setup and teardown may have side effects, so selection must
+                            // be applied before the fixture lifecycle starts.
+                            if (!testFixture.Tests.Any(testCase => testSelector.CanRunTest(testFixture, testCase)))
                             {
-                                setupFixtureActivity?.AddTag("FixtureName", testFixture.DisplayName);
-                                var fixtureFiles = this.projectFileSystem.GetTestFixtureFiles(testFixture);
-                                testFixture.TestFixtureEntity = this.Load<Entity>(fixtureFiles.ProcessFile);
-                                testFixture.TestFixtureEntity.Name = testFixture.DisplayName;
-                                testFixture.TestFixtureEntity.Tag = testFixture.FixtureId;
-                                await this.testRunner.TryOpenTestFixture(testFixture);
-                                await this.testRunner.OneTimeSetUp(testFixture);
-                            }                            
-                        
-                            foreach (var testCase in testFixture.Tests)
-                            {
-                                if (!testSelector.CanRunTest(testFixture, testCase))
+                                foreach (var testCase in testFixture.Tests)
                                 {
-                                    console.MarkupLine($"  - [yellow]{testCase.DisplayName}[/]");
-                                    continue;
+                                    RunExecutionStatus.MarkSkippedCase(testCase.TestCaseId);
+                                    console.MarkupLine($"  - [yellow]{Markup.Escape(testCase.DisplayName)}[/]");
                                 }
-
-                                await foreach (var testResult in this.RunTestCaseAsync(testFixture, testCase))
-                                {
-                                    testResult.SessionId = testSession.Id;
-                                    testResult.ExecutionOrder = ++counter;
-                                    var result = await sessionManager.AddResultAsync(testResult);
-                                    testResult.Id = result.Id;
-                                    await UploadTraceImageFiles(result);
-                                    testResults.Add(testResult);
-                                    if (testResult.Result == TestStatus.Success)
-                                    {
-                                        console.MarkupLine($"  - [green]{testCase.DisplayName}[/]");
-                                    }
-                                    else
-                                    {
-                                        console.MarkupLine($"  - [red]{testCase.DisplayName}[/]");
-                                        console.MarkupLine($"    [red]{testResult.FailureDetails.Exception} - {testResult.FailureDetails.Message}[/]");
-                                    }
-                                }
-
+                                continue;
                             }
 
-                            using (var tearDownFixtureActivity = Telemetry.DefaultSource?.StartActivity("TearDownAndCloseFixture", ActivityKind.Internal))
+                            using var fixtureFailureScope = RunExecutionStatus.EnterFixture(testFixture.FixtureId);
+                            var fixtureOpenAttempted = false;
+                            var fixtureOpened = false;
+                            try
                             {
-                                tearDownFixtureActivity?.AddTag("FixtureName", testFixture.DisplayName);
-                                await this.testRunner.OneTimeTearDown(testFixture);
-                                await this.testRunner.TryCloseTestFixture(testFixture);
-                            }                           
+                                using (var setupFixtureActivity = Telemetry.DefaultSource?.StartActivity("OpenAndSetupFixture", ActivityKind.Internal))
+                                {
+                                    setupFixtureActivity?.AddTag("FixtureName", testFixture.DisplayName);
+                                    var fixtureFiles = this.projectFileSystem.GetTestFixtureFiles(testFixture);
+                                    try
+                                    {
+                                        testFixture.TestFixtureEntity = this.Load<Entity>(fixtureFiles.ProcessFile);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        // Keep fixture scope attached while recording a malformed
+                                        // native fixture process; the outer runner catch runs after
+                                        // this scope is disposed.
+                                        RunExecutionStatus.RecordFailure("runner", ex, abortsRun: true, caseId: null);
+                                        throw;
+                                    }
+                                    testFixture.TestFixtureEntity.Name = testFixture.DisplayName;
+                                    testFixture.TestFixtureEntity.Tag = testFixture.FixtureId;
+                                    fixtureOpenAttempted = true;
+                                    fixtureOpened = await this.testRunner.TryOpenTestFixture(testFixture);
+                                    if (fixtureOpened)
+                                        await this.testRunner.OneTimeSetUp(testFixture);
+                                }
+
+                                if (fixtureOpened)
+                                {
+                                    foreach (var testCase in testFixture.Tests)
+                                    {
+                                        if (!testSelector.CanRunTest(testFixture, testCase))
+                                        {
+                                            RunExecutionStatus.MarkSkippedCase(testCase.TestCaseId);
+                                            console.MarkupLine($"  - [yellow]{Markup.Escape(testCase.DisplayName)}[/]");
+                                            continue;
+                                        }
+
+                                        RunExecutionStatus.SetActiveCase(testCase.TestCaseId);
+                                        var caseAborted = false;
+                                        try
+                                        {
+                                        await foreach (var testResult in this.RunTestCaseAsync(testFixture, testCase))
+                                        {
+                                            testResult.SessionId = testSession.Id;
+                                            testResult.ExecutionOrder = ++counter;
+                                            var result = await sessionManager.AddResultAsync(testResult);
+                                            testResult.Id = result.Id;
+                                            await UploadTraceImageFiles(result);
+                                            testResults.Add(testResult);
+                                            if (testResult.Result == TestStatus.Success)
+                                            {
+                                                console.MarkupLine($"  - [green]{Markup.Escape(testCase.DisplayName)}[/]");
+                                            }
+                                            else
+                                            {
+                                                console.MarkupLine($"  - [red]{Markup.Escape(testCase.DisplayName)}[/]");
+                                                console.MarkupLine($"    [red]{Markup.Escape($"{testResult.FailureDetails.Exception} - {testResult.FailureDetails.Message}")}[/]");
+                                            }
+                                        }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                        RunExecutionStatus.RecordFailure("runner", ex, abortsRun: true);
+                                        caseAborted = true;
+                                        }
+                                        finally
+                                        {
+                                        RunExecutionStatus.SetActiveCase(null);
+                                        }
+
+                                        if (caseAborted || RunExecutionStatus.HasAbortedFailureForCase(testCase.TestCaseId))
+                                            break;
+
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                if (fixtureOpenAttempted)
+                                {
+                                    using (var tearDownFixtureActivity = Telemetry.DefaultSource?.StartActivity("TearDownAndCloseFixture", ActivityKind.Internal))
+                                    {
+                                        tearDownFixtureActivity?.AddTag("FixtureName", testFixture.DisplayName);
+                                        try
+                                        {
+                                            await this.testRunner.OneTimeTearDown(testFixture);
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            RunExecutionStatus.RecordFailure("fixtureTeardown", ex);
+                                        }
+
+                                        try
+                                        {
+                                            var closeFailuresBefore = RunExecutionStatus.GetFailures().Count(failure => failure.Phase == "fixtureClose");
+                                            if (!await this.testRunner.TryCloseTestFixture(testFixture) &&
+                                                RunExecutionStatus.GetFailures().Count(failure => failure.Phase == "fixtureClose") == closeFailuresBefore)
+                                            {
+                                                RunExecutionStatus.RecordFailure("fixtureClose", new InvalidOperationException($"Failed to close fixture '{testFixture.FixtureId}'."));
+                                            }
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            RunExecutionStatus.RecordFailure("fixtureClose", ex);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }                    
-
-                    using (Telemetry.DefaultSource?.StartActivity("TearDownEnvironment", ActivityKind.Internal))
-                    {
-                        await this.testRunner.TearDownEnvironment();
-                    }
                 }
                 catch (Exception ex)
                 {
+                    RunExecutionStatus.RecordFailure("runner", ex, abortsRun: true);
                     logger.Error(ex.Message, ex);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                }
+                finally
+                {
+                    if (environmentSetupStarted)
+                    {
+                        using (Telemetry.DefaultSource?.StartActivity("TearDownEnvironment", ActivityKind.Internal))
+                        {
+                            try
+                            {
+                                await this.testRunner.TearDownEnvironment();
+                            }
+                            catch (Exception ex)
+                            {
+                                RunExecutionStatus.RecordFailure("environmentTeardown", ex);
+                                logger.Error(ex.Message, ex);
+                            }
+                        }
+                    }
                 }
 
                 using (Telemetry.DefaultSource?.StartActivity("UpdateSession", ActivityKind.Internal))
@@ -397,6 +497,7 @@ namespace Pixel.Automation.Test.Runner
                     }
                     catch (Exception ex)
                     {
+                    RunExecutionStatus.RecordFailure("runner", ex, abortsRun: true);
                         logger.Error(ex.Message, ex);
                         activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     }
@@ -463,7 +564,12 @@ namespace Pixel.Automation.Test.Runner
                     await this.testRunner.TryCloseTestCase(fixture, testCase);
                     yield break;
                 }
-                throw new Exception($"Failed to open test case : {testCase}");
+                else
+                {
+                    if (!RunExecutionStatus.HasAbortedFailureForCase(testCase.TestCaseId))
+                        throw new InvalidOperationException($"Failed to open test case {testCase.TestCaseId}.");
+                    yield break;
+                }
             }             
         }
 

@@ -14,12 +14,12 @@ function Get-TreeHash([string]$Directory) {
     $stream = [IO.MemoryStream]::new($bytes)
     try { return (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
 }
-function Get-GeneratedScriptPath([string]$Namespace, [string]$Name, [string]$ScopedKey, [string]$Code) {
+function Get-GeneratedScriptPath([string]$Namespace, [string]$Name, [string]$FixtureId, [string]$CaseId, [string]$ScopedKey, [string]$Code) {
     $contentHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Code)))
     $contentKey = "$ScopedKey/$contentHash"
     $identityHash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("$Namespace/$Name/$contentKey"))
     $stableId = [guid]::new([byte[]]$identityHash[0..15]).ToString()
-    return "1.0.0.0/Scripts/$stableId.csx"
+    return "1.0.0.0/TestCases/$FixtureId/$CaseId/$stableId.csx"
 }
 function Get-StableId([string]$Namespace, [string]$Name, [string]$Key) {
     $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("$Namespace/$Name/$Key"))
@@ -127,7 +127,7 @@ function Get-UpdateScriptAllowlist($UpdateSpec, $BaselineSpec, [string]$ProjectR
             $testId = Get-StableId $UpdateSpec.namespace $UpdateSpec.name "test/$($test.key)"
             foreach ($step in @(Get-UpdateSteps @($test.steps))) {
                 foreach ($script in $step.scripts.PSObject.Properties) {
-                    [void]$allowed.Add((Get-GeneratedScriptPath $UpdateSpec.namespace $UpdateSpec.name "$testId/$($step.key)/$($script.Name)" ([string]$script.Value)))
+                    [void]$allowed.Add((Get-GeneratedScriptPath $UpdateSpec.namespace $UpdateSpec.name $SelectedFixtureId $SelectedCaseId "$testId/$($step.key)/$($script.Name)" ([string]$script.Value)))
                 }
                 $stepId = Get-StableId $UpdateSpec.namespace $UpdateSpec.name "step/$testId/$($step.key)"
                 $nativeNode = Find-NativeNode $nativeCase $stepId
@@ -147,7 +147,7 @@ function Get-UpdateScriptAllowlist($UpdateSpec, $BaselineSpec, [string]$ProjectR
                         $baselineArgument.ScriptFile -ne $scriptFile -or [string]::IsNullOrWhiteSpace([string]$argument.Value.templateBody)) {
                         throw "Cannot verify the complete scripted argument definition for '$($step.key).$($argument.Name)' against the selected native case."
                     }
-                    [void]$allowed.Add((Get-GeneratedScriptPath $UpdateSpec.namespace $UpdateSpec.name "$testId/$($step.key)/argument/$($argument.Name)" $code))
+                    [void]$allowed.Add((Get-GeneratedScriptPath $UpdateSpec.namespace $UpdateSpec.name $SelectedFixtureId $SelectedCaseId "$testId/$($step.key)/argument/$($argument.Name)" $code))
                 }
             }
         }
@@ -592,7 +592,7 @@ try {
     $unicodeRejected = Test-ArgumentMismatchBeforeNativeRead $unicodeProbe $unicodeBaseline 'templateBody' $pass.fixtureId $pass.caseId
     if (@($typedComparisonsRejected | Where-Object { -not $_ }).Count -gt 0 -or -not $unicodeRejected -or -not $precisionRejected -or -not $arrayPrecisionRejected -or -not $nestedObjectRejected -or -not $caseSensitiveKeysRejected -or -not $doubleConversionBreaksPrecisionProbe -or -not $equivalentJsonFormattingAccepted -or -not $equivalentJsonArrayFormattingAccepted) { throw 'JSON value or script mutation probes failed or reached the wrong guard boundary.' }
     if (-not $wrongFixtureIdRejected -or -not $wrongCaseIdRejected -or @($typedComparisonsRejected | Where-Object { -not $_ }).Count -gt 0 -or -not $unicodeRejected -or -not $precisionRejected -or -not $arrayPrecisionRejected -or -not $nestedObjectRejected -or -not $caseSensitiveKeysRejected -or -not $doubleConversionBreaksPrecisionProbe -or -not $equivalentJsonFormattingAccepted -or -not $equivalentJsonArrayFormattingAccepted) { throw "Mutation probes failed. fixture=$wrongFixtureIdRejected case=$wrongCaseIdRejected typed=$($typedComparisonsRejected -join ',') precision=$precisionRejected arrayPrecision=$arrayPrecisionRejected nested=$nestedObjectRejected caseKeys=$caseSensitiveKeysRejected doubleMutation=$doubleConversionBreaksPrecisionProbe equalFormatting=$equivalentJsonFormattingAccepted equalArrayFormatting=$equivalentJsonArrayFormattingAccepted unicode=$unicodeRejected" }
-    $allowedMetadata = @('1.0.0.0/.pixel-authoring-cases.json', '1.0.0.0/provenance.json')
+    $allowedMetadata = @('1.0.0.0/Temp/.pixel-authoring-cases.json', '1.0.0.0/Temp/provenance.json')
     Assert-UpdateScope $reviewedPlan.changes $selectedCaseRoot $caseFiles $generatedScripts $allowedMetadata
     if (@($approvedPaths | Select-Object -Unique).Count -ne $approvedPaths.Count) { throw 'Update plan contains duplicate paths.' }
     $scopeMutationResults = @()
@@ -627,10 +627,10 @@ try {
             $hiddenDeltaExact -and -not $hiddenComparison.matches
     } finally { if (Test-Path -LiteralPath $hiddenProbe) { Remove-Item -LiteralPath $hiddenProbe -Force } }
     if (-not $hiddenSnapshotDetected) { throw 'Hidden-file snapshot mutation was not detected.' }
-    $caseStore = Get-Content (Join-Path $updateProject '1.0.0.0/.pixel-authoring-cases.json') -Raw | ConvertFrom-Json -DateKind String
+    $caseStore = Get-Content (Join-Path $updateProject '1.0.0.0/Temp/.pixel-authoring-cases.json') -Raw | ConvertFrom-Json -DateKind String
     $updatedCaseRecord = $caseStore.'email-roundtrip'
     if ($updatedCaseRecord.testId -ne $pass.caseId -or $updatedCaseRecord.scenarioChecks[0].key -ne 'email-domain') { throw 'Updated native case receipt did not preserve its scenario case/check keys and native case ID.' }
-    $provenance = Get-Content (Join-Path $updateProject '1.0.0.0/provenance.json') -Raw | ConvertFrom-Json -DateKind String
+    $provenance = Get-Content (Join-Path $updateProject '1.0.0.0/Temp/provenance.json') -Raw | ConvertFrom-Json -DateKind String
     $checkOrigin = $provenance.PSObject.Properties | Where-Object Name -eq "$($pass.caseId)/check-email" | Select-Object -First 1
     if (-not $checkOrigin -or $checkOrigin.Value.scenarioStepKey -ne 'enter-email' -or $checkOrigin.Value.scenarioCheckKeys -notcontains 'email-domain') { throw 'Updated native provenance lost scenario step/check keys.' }
     $refsHashAfter = (Get-FileHash $refs -Algorithm SHA256).Hash

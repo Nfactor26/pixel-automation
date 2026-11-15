@@ -17,7 +17,21 @@ public sealed class AutomationSpec
     public List<StepSpec> Setup { get; set; } = [];
     public List<StepSpec> Teardown { get; set; } = [];
     public List<FixtureSpec> Fixtures { get; set; } = [];
+    /// <summary>Explicit QA-owned contract edits proposed alongside implementation changes.</summary>
+    public List<ScenarioEditSpec> ScenarioEdits { get; set; } = [];
+    /// <summary>Structured QA checks for detecting actual assertion contract changes across case revisions.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ScenarioCheck>? ScenarioChecks { get; set; }
+    /// <summary>Optional prior QA check definitions supplied when native temporary metadata no longer contains the baseline.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ScenarioCheck>? PreviousScenarioChecks { get; set; }
+    /// <summary>Explicitly accepts that an update cannot compare assertions with a missing prior scenario baseline.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AcknowledgeMissingScenarioBaseline { get; set; }
 }
+
+public sealed record ScenarioEditSpec(string ScenarioCheckKey, string Field,
+    JsonElement CurrentValue, JsonElement ProposedValue, string Reason);
 
 public sealed class DataSourceSpec
 {
@@ -67,6 +81,10 @@ public sealed class TestSpec
 public sealed class StepSpec
 {
     public string Key { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScenarioStepKey { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ScenarioCheckKeys { get; set; }
     public List<string> InstructionIds { get; set; } = [];
     // Full CLR name without assembly suffix, as supplied by the catalogue.
     public string Component { get; set; } = "";
@@ -119,7 +137,9 @@ public sealed class AuthoringReport
     public Dictionary<string, StepOrigin> Provenance { get; set; } = [];
 }
 
-public sealed record StepOrigin(string ComponentId, List<string> InstructionIds);
+public sealed record StepOrigin(string ComponentId, List<string> InstructionIds,
+    string? ScenarioStepKey = null, List<string>? ScenarioCheckKeys = null, string? Version = null, string? Scope = null,
+    string? FixtureId = null, string? CaseId = null);
 public sealed class AuthoringException : Exception
 {
     public AuthoringDiagnostic Diagnostic { get; }

@@ -48,6 +48,8 @@ public static class AutomationSpecDefaults
         Applications = source.Applications,
         DataModels = source.DataModels,
         DataSources = EnsureDefaultEmptyDataSource(source.DataSources),
+        ScenarioEdits = source.ScenarioEdits,
+        ScenarioChecks = source.ScenarioChecks,
         Initialization = source.Initialization,
         Setup = source.Setup,
         Teardown = source.Teardown,

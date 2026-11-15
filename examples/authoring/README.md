@@ -32,6 +32,8 @@ The script stops its fixture server and removes only its unique invocation direc
 
 The reusable inputs are [the scenario](scenarios/pixel-identity-registration.json), [the Playwright profile](profiles/pixel-identity-local-playwright.json), [the capture request](scenarios/pixel-identity-capture-request.json), [the workflow plan](pixel-identity-smoke-plan.json), and [the incremental update](updates/pixel-identity-case-update.json).
 
+For a step that needs the raw Playwright .NET API, see [Call Playwright directly from a script step](agent-playbook.md#call-playwright-directly-from-a-script-step).
+
 | Scenario key | Generated artifact mapping |
 | --- | --- |
 | Scenario/case `email-roundtrip` | `WorkflowPlan.fixtures[registration].tests[email-roundtrip]`; the native case keeps the same authoring key and native case ID on update. |

@@ -11,7 +11,7 @@ internal sealed class ProjectWriteTransaction(string project)
     private string TransactionRoot => Path.Combine(project, DirectoryName);
     private string JournalPath => Path.Combine(TransactionRoot, "journal.json");
 
-    internal sealed record Entry(string Path, string? Before, string After);
+    internal sealed record Entry(string Path, string? Before, string? After);
     internal sealed record Journal(string Version, List<Entry> Files, List<string> NewDirectories);
 
     internal FileStream Lock()
@@ -78,12 +78,19 @@ internal sealed class ProjectWriteTransaction(string project)
                 var destination = Resolve(entry.Path, version);
                 if (HashIfPresent(destination) != entry.Before)
                     throw new AuthoringException("STALE_REVISION", $"'{entry.Path}' changed during publication.");
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                var source = Path.Combine(stage, entry.Path);
-                // Flush the staged bytes before the rename so a recoverable journal never points at a partial write.
-                using (var stagedFile = new FileStream(source, FileMode.Open, FileAccess.Write))
-                    stagedFile.Flush(flushToDisk: true);
-                File.Move(source, destination, overwrite: entry.Before != null);
+                if (entry.After == null)
+                {
+                    File.Delete(destination);
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    var source = Path.Combine(stage, entry.Path);
+                    // Flush the staged bytes before the rename so a recoverable journal never points at a partial write.
+                    using (var stagedFile = new FileStream(source, FileMode.Open, FileAccess.Write))
+                        stagedFile.Flush(flushToDisk: true);
+                    File.Move(source, destination, overwrite: entry.Before != null);
+                }
                 afterPublish?.Invoke(index + 1);
             }
             // Removing the journal is the commit point. Recovery can clean leftover backups after this.
@@ -133,7 +140,7 @@ internal sealed class ProjectWriteTransaction(string project)
         }
         if (!Version.TryParse(journal.Version, out var version) || version.ToString() != journal.Version ||
             journal.Files == null || journal.NewDirectories == null ||
-            journal.Files.Any(entry => entry == null || !IsHash(entry.After) ||
+            journal.Files.Any(entry => entry == null || (entry.After != null && !IsHash(entry.After)) ||
                 (entry.Before != null && !IsHash(entry.Before))) ||
             journal.Files.Select(entry => entry.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != journal.Files.Count)
             throw new AuthoringException("RECOVERY_INVALID", "The project journal is invalid.");
@@ -184,8 +191,9 @@ internal sealed class ProjectWriteTransaction(string project)
 
     private string Resolve(string relative, string version)
     {
+        var projectMetadata = relative is ".pixel-authoring-cases.json" or "provenance.json";
         if (string.IsNullOrWhiteSpace(relative) ||
-            !relative.StartsWith(version + "/", StringComparison.Ordinal) ||
+            (!projectMetadata && !relative.StartsWith(version + "/", StringComparison.Ordinal)) ||
             relative.Contains(':') || relative.Contains('\\') ||
             relative.Split('/').Any(part => part is "" or "." or ".." || part.TrimEnd(' ', '.') != part))
             throw new AuthoringException("RECOVERY_INVALID", $"Invalid project journal path '{relative}'.");

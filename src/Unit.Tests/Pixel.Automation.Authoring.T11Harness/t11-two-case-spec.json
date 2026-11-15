@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "name": "T11 disposable two-case CLI project",
+  "namespace": "Pixel.Generated.T11Harness",
+  "version": "1.0.0.0",
+  "dataModels": {
+    "ProcessDataModel.cs": "namespace Pixel.Generated.T11Harness; public class ProcessDataModel { }",
+    "Row.cs": "namespace Pixel.Generated.T11Harness; public class Row { public bool DeleteFile { get; set; } }"
+  },
+  "dataSources": [
+    {
+      "key": "rows",
+      "name": "Two rows",
+      "rowType": "Pixel.Generated.T11Harness.Row",
+      "kind": "code",
+      "code": "System.Collections.Generic.IEnumerable<Row> GetDataRows() { yield return new Row { DeleteFile = true }; yield return new Row { DeleteFile = false }; }"
+    }
+  ],
+  "fixtures": [
+    {
+      "key": "fixture",
+      "name": "Two cases",
+      "tests": [
+        {
+          "key": "case-one",
+          "name": "Case one",
+          "dataSource": "rows",
+          "initialization": "bool observed = false;",
+          "steps": [
+            { "key": "one-assign", "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent", "scripts": { "ScriptFile": "observed = DeleteFile;" } },
+            { "key": "one-branch", "component": "Pixel.Automation.Core.Components.Decisions.IfEntity", "scripts": { "ScriptFile": "return observed;" }, "slots": { "Then": [ { "key": "one-then", "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent", "scripts": { "ScriptFile": "observed = false;" } } ] } }
+          ]
+        },
+        {
+          "key": "case-two",
+          "name": "Case two",
+          "dataSource": "rows",
+          "initialization": "bool observed = false;",
+          "steps": [
+            { "key": "two-assign", "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent", "scripts": { "ScriptFile": "observed = DeleteFile;" } },
+            { "key": "two-branch", "component": "Pixel.Automation.Core.Components.Decisions.IfEntity", "scripts": { "ScriptFile": "return observed;" }, "slots": { "Then": [ { "key": "two-then", "component": "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent", "scripts": { "ScriptFile": "observed = false;" } } ] } }
+          ]
+        }
+      ]
+    }
+  ]
+}
