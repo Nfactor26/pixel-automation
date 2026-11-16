@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 using Pixel.Automation.Authoring;
+using Pixel.Automation.Core;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Web.Playwright.Components;
@@ -17,7 +18,8 @@ public class ProjectScaffoldTests
     public void CliPlansAndAppliesNativeFixtureAndTestAppends()
     {
         const string version = "1.0.0.0";
-        var root = Path.Combine(Path.GetTempPath(), "pixel-append-test-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..")),
+            ".builds", "m2-a1-append-test-" + Guid.NewGuid().ToString("N"));
         try
         {
             var applications = Path.Combine(root, "Applications");
@@ -107,6 +109,22 @@ public class ProjectScaffoldTests
                 !entry.Key.EndsWith(".pixel-authoring-cases.json", StringComparison.OrdinalIgnoreCase)))
                 Assert.That(afterSecond[path], Is.EqualTo(hash), path);
 
+            var revisionSpec = Path.Combine(root, "revision-probe.json");
+            var revisionPlanPath = Path.Combine(root, "revision-probe-plan.json");
+            SpecJson.Write(revisionSpec, Request("revision-probe-fixture", "revision-probe-case", "revision-probe-source", "",
+                "if (Amount < 1) throw new System.Exception(\"Revision probe\");"));
+            var revisionPlan = RunCli("project-plan", ["--project", project, "--version", version, "--spec", revisionSpec,
+                "--context", context, "--out", revisionPlanPath]);
+            Assert.That(revisionPlan.ExitCode, Is.Zero, revisionPlan.Output);
+            var externalReport = Path.Combine(root, "inspection.json");
+            var writtenReport = RunCli("project-inspect", ["--project", project, "--version", version, "--out", externalReport]);
+            Assert.That(writtenReport.ExitCode, Is.Zero, writtenReport.Output);
+            var inspectedByCli = SpecJson.Read<ProjectInspection>(externalReport);
+            var plannedByCli = SpecJson.Read<ProjectAppendPlan>(revisionPlanPath);
+            Assert.That(inspectedByCli.Version, Is.EqualTo(version));
+            Assert.That(inspectedByCli.Revision, Is.EqualTo(plannedByCli.BaseRevision),
+                "Inspection and planning must report the same revision for the same project version and file state.");
+
             updated.Order = 15;
             native.Serialize(fixtureFile, updated);
             var beforeThird = Snapshot(project);
@@ -161,6 +179,79 @@ public class ProjectScaffoldTests
             Assert.That(Snapshot(project), Is.EqualTo(afterThird));
             Assert.That(Directory.EnumerateDirectories(Path.GetDirectoryName(project)!, ".pixel-append-*"), Is.Empty);
 
+            const string sharedApplicationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+            const string sharedControlId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+            foreach (var caseId in new[] { firstId, secondId })
+            {
+                var processFile = Path.Combine(fixtureDirectory, caseId, caseId + ".proc");
+                var process = native.Deserialize<Pixel.Automation.Core.Entity>(processFile);
+                process.Components.Add(new WebControlEntity
+                {
+                    Name = "Shared control", ApplicationId = sharedApplicationId, ControlId = sharedControlId
+                });
+                native.Serialize<Pixel.Automation.Core.Entity>(processFile, process);
+            }
+            var sharedPin = new Version(3, 2);
+            var fixtureProcessFile = Path.Combine(fixtureDirectory, fixtureId + ".proc");
+            var fixtureProcess = native.Deserialize<Pixel.Automation.Core.Entity>(fixtureProcessFile);
+            foreach (var scope in new Pixel.Automation.Core.Entity[]
+            {
+                fixtureProcess.GetFirstComponentOfType<Pixel.Automation.Core.Components.TestCase.OneTimeSetUpEntity>(Pixel.Automation.Core.Enums.SearchScope.Descendants),
+                fixtureProcess.GetFirstComponentOfType<Pixel.Automation.Core.Components.TestCase.SetUpEntity>(Pixel.Automation.Core.Enums.SearchScope.Descendants),
+                fixtureProcess.GetFirstComponentOfType<Pixel.Automation.Core.Components.TestCase.TearDownEntity>(Pixel.Automation.Core.Enums.SearchScope.Descendants),
+                fixtureProcess.GetFirstComponentOfType<Pixel.Automation.Core.Components.TestCase.OneTimeTearDownEntity>(Pixel.Automation.Core.Enums.SearchScope.Descendants)
+            })
+                scope.Components.Add(new WebControlEntity { Name = "Lifecycle control", ApplicationId = sharedApplicationId, ControlId = sharedControlId });
+            native.Serialize<Pixel.Automation.Core.Entity>(fixtureProcessFile, fixtureProcess);
+            var projectReferences = native.Deserialize<ProjectReferences>(refsPath);
+            projectReferences.ControlReferences.Add(new ControlReference(sharedApplicationId, sharedControlId, sharedPin));
+            native.Serialize(refsPath, projectReferences);
+            var beforeInspection = Snapshot(project);
+            var protectedReport = RunCli("project-inspect", ["--project", project, "--version", version, "--out", refsPath]);
+            Assert.That(protectedReport.ExitCode, Is.EqualTo(2), protectedReport.Output);
+            Assert.That(protectedReport.Output, Does.Contain("REPORT_DESTINATION_INVALID"));
+            Assert.That(Snapshot(project), Is.EqualTo(beforeInspection));
+            var inProjectReport = Path.Combine(project, "inspection-output.json");
+            var rejectedInProjectReport = RunCli("project-inspect", ["--project", project, "--version", version, "--out", inProjectReport]);
+            Assert.That(rejectedInProjectReport.ExitCode, Is.EqualTo(2), rejectedInProjectReport.Output);
+            Assert.That(rejectedInProjectReport.Output, Does.Contain("REPORT_DESTINATION_INVALID"));
+            Assert.That(File.Exists(inProjectReport), Is.False);
+            Assert.That(Snapshot(project), Is.EqualTo(beforeInspection));
+            Assert.That(File.Exists(externalReport), Is.True);
+            var inspection = new ProjectInspectionService().Inspect(project, version);
+            Assert.That(inspection.Revision, Is.EqualTo(new ProjectInspectionService().Inspect(project, version).Revision));
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupOnce.Exists, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupOnce.HasSteps, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupPerRow.Exists, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupPerRow.HasSteps, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownPerRow.Exists, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownPerRow.HasSteps, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownOnce.Exists, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownOnce.HasSteps, Is.True);
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupOnce.Controls.Single().Version, Is.EqualTo(sharedPin.ToString()));
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).SetupPerRow.Controls.Single().Version, Is.EqualTo(sharedPin.ToString()));
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownPerRow.Controls.Single().Version, Is.EqualTo(sharedPin.ToString()));
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).TeardownOnce.Controls.Single().Version, Is.EqualTo(sharedPin.ToString()));
+            Assert.That(inspection.Fixtures.Single(item => item.Id == fixtureId).Cases
+                .SelectMany(item => item.Controls).Select(control => (control.ApplicationId, control.ControlId, control.Version)),
+                Is.EqualTo(new[] { (sharedApplicationId, sharedControlId, sharedPin.ToString()), (sharedApplicationId, sharedControlId, sharedPin.ToString()) }));
+            Assert.That(Snapshot(project), Is.EqualTo(beforeInspection), "Inspection must not change native project files.");
+            var caseFile = Path.Combine(fixtureDirectory, firstId, firstId + ".test");
+            var renamed = native.Deserialize<TestCase>(caseFile);
+            renamed.DisplayName = "Renamed first case";
+            native.Serialize(caseFile, renamed);
+            var afterRename = new ProjectInspectionService().Inspect(project, version);
+            Assert.That(afterRename.Fixtures.Single(item => item.Id == fixtureId).Cases
+                .Single(item => item.Name == "Renamed first case").Id, Is.EqualTo(firstId));
+            Assert.That(afterRename.Revision, Is.Not.EqualTo(inspection.Revision));
+            projectReferences.ControlReferences[0].Version = new Version(4, 0);
+            native.Serialize(refsPath, projectReferences);
+            var afterPinChange = new ProjectInspectionService().Inspect(project, version);
+            Assert.That(afterPinChange.Fixtures.Single(item => item.Id == fixtureId).Cases
+                .Single(item => item.Id == firstId).Controls.Single().Version, Is.EqualTo("4.0"));
+            Assert.That(afterPinChange.Fixtures.Single(item => item.Id == fixtureId).Cases
+                .Single(item => item.Id == secondId).Controls.Single().Version, Is.EqualTo("4.0"));
+
             ProjectAppendPlan Append(string name, AutomationSpec request, string? existingFixture = null)
             {
                 var before = Snapshot(project);
@@ -208,7 +299,8 @@ public class ProjectScaffoldTests
     [Test]
     public void CliCreatesAndReusesValidNonRunnableScaffold()
     {
-        var root = Path.Combine(Path.GetTempPath(), "pixel-scaffold-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..")),
+            ".builds", "m2-a2-scaffold-" + Guid.NewGuid().ToString("N"));
         try
         {
             var applications = Path.Combine(root, "Applications");
@@ -268,6 +360,8 @@ public class ProjectScaffoldTests
             Assert.That(File.Exists(Path.Combine(versionDirectory, "DataModel", "ProcessDataModel.cs")), Is.True);
             var references = native.Deserialize<ProjectReferences>(Path.Combine(versionDirectory, "References.ref"));
             Assert.That(references.Fixtures, Is.Empty);
+            var scaffoldInspection = new ProjectInspectionService().Inspect(projectDirectory, versions.Single());
+            Assert.That(scaffoldInspection.Fixtures, Is.Empty, "A native scaffold with no fixtures should inspect as an empty fixture collection.");
             Assert.That(references.TestDataSources, Has.Count.EqualTo(1));
             Assert.That(references.TestDataSources[0].GroupName, Is.EqualTo("Group-1"));
             Assert.That(references.TestDataSources.SelectMany(group => group.Collection), Is.Empty);
@@ -607,6 +701,70 @@ public class ProjectScaffoldTests
             Assert.That(identityRejected.ExitCode, Is.EqualTo(2), identityRejected.Output);
             Assert.That(identityRejected.Output, Does.Contain("SCAFFOLD_IDENTITY_MISMATCH"));
             Assert.That(Hash(projectFile), Is.EqualTo(tamperedHash));
+            var emptyFixtureId = Guid.NewGuid().ToString();
+            var emptyFixtureDirectory = Path.Combine(versionDirectory, "TestCases", emptyFixtureId);
+            Directory.CreateDirectory(emptyFixtureDirectory);
+            var emptyFixture = new TestFixture { FixtureId = emptyFixtureId, DisplayName = "Manual empty fixture", Order = 1,
+                IsMuted = false, ScriptFile = "TestCases/" + emptyFixtureId + "/" + emptyFixtureId + ".csx" };
+            var emptyFixtureRoot = new Pixel.Automation.Core.Entity("Manual empty fixture", emptyFixtureId);
+            var emptySetup = new Pixel.Automation.Core.Components.TestCase.OneTimeSetUpEntity();
+            var scriptOnlySetup = new Pixel.Automation.Core.Components.TestCase.SetUpEntity();
+            scriptOnlySetup.Components.Add(new Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent
+            {
+                ScriptFile = "TestCases/" + emptyFixtureId + "/fixture-step.csx"
+            });
+            File.WriteAllText(Path.Combine(emptyFixtureDirectory, "fixture-step.csx"), "int fixtureValue = 1;");
+            emptyFixtureRoot.Components.Add(emptySetup);
+            emptyFixtureRoot.Components.Add(scriptOnlySetup);
+            native.Serialize(Path.Combine(emptyFixtureDirectory, emptyFixtureId + ".fixture"), emptyFixture);
+            native.Serialize<Pixel.Automation.Core.Entity>(Path.Combine(emptyFixtureDirectory, emptyFixtureId + ".proc"), emptyFixtureRoot);
+            references.Fixtures.Add(emptyFixtureId);
+            native.Serialize(Path.Combine(versionDirectory, "References.ref"), references);
+            var registeredFixtureInspection = new ProjectInspectionService().Inspect(projectDirectory, versions.Single());
+            var registeredEmptyFixture = registeredFixtureInspection.Fixtures.Single(item => item.Id == emptyFixtureId);
+            Assert.That(registeredEmptyFixture.Cases, Is.Empty);
+            Assert.That(registeredEmptyFixture.SetupOnce.Exists, Is.True);
+            Assert.That(registeredEmptyFixture.SetupOnce.HasSteps, Is.False);
+            Assert.That(registeredEmptyFixture.SetupOnce.Controls, Is.Empty);
+            Assert.That(registeredEmptyFixture.SetupPerRow.Exists, Is.True);
+            Assert.That(registeredEmptyFixture.SetupPerRow.HasSteps, Is.True);
+            Assert.That(registeredEmptyFixture.SetupPerRow.Controls, Is.Empty);
+            Assert.That(registeredEmptyFixture.TeardownPerRow.Exists, Is.False);
+            Assert.That(registeredEmptyFixture.TeardownPerRow.HasSteps, Is.False);
+            Assert.That(registeredEmptyFixture.TeardownPerRow.Controls, Is.Empty);
+            Assert.That(registeredEmptyFixture.TeardownOnce.Exists, Is.False);
+            Assert.That(registeredEmptyFixture.TeardownOnce.HasSteps, Is.False);
+            Assert.That(registeredEmptyFixture.TeardownOnce.Controls, Is.Empty);
+            var manualCaseId = Guid.NewGuid().ToString();
+            var manualCaseDirectory = Path.Combine(emptyFixtureDirectory, manualCaseId);
+            Directory.CreateDirectory(manualCaseDirectory);
+            var manualCase = new TestCase { FixtureId = emptyFixtureId, TestCaseId = manualCaseId,
+                DisplayName = "Manual empty case", Order = 1, IsMuted = false, TestDataId = null,
+                ScriptFile = "TestCases/" + emptyFixtureId + "/" + manualCaseId + "/" + manualCaseId + ".csx" };
+            emptyFixture.TestCases.Add(manualCaseId);
+            native.Serialize(Path.Combine(emptyFixtureDirectory, emptyFixtureId + ".fixture"), emptyFixture);
+            native.Serialize(Path.Combine(manualCaseDirectory, manualCaseId + ".test"), manualCase);
+            native.Serialize<Pixel.Automation.Core.Entity>(Path.Combine(manualCaseDirectory, manualCaseId + ".proc"),
+                new Pixel.Automation.Core.Entity("Manual empty case", manualCaseId));
+            var manualInspection = new ProjectInspectionService().Inspect(projectDirectory, versions.Single());
+            var inspectedEmptyFixture = manualInspection.Fixtures.Single(item => item.Id == emptyFixtureId);
+            Assert.That(inspectedEmptyFixture.SetupOnce.Exists, Is.True);
+            Assert.That(inspectedEmptyFixture.SetupOnce.HasSteps, Is.False);
+            Assert.That(inspectedEmptyFixture.SetupOnce.Controls, Is.Empty);
+            Assert.That(inspectedEmptyFixture.SetupPerRow.Exists, Is.True);
+            Assert.That(inspectedEmptyFixture.SetupPerRow.HasSteps, Is.True);
+            Assert.That(inspectedEmptyFixture.SetupPerRow.Controls, Is.Empty);
+            Assert.That(inspectedEmptyFixture.TeardownPerRow.Exists, Is.False);
+            Assert.That(inspectedEmptyFixture.TeardownPerRow.HasSteps, Is.False);
+            Assert.That(inspectedEmptyFixture.TeardownPerRow.Controls, Is.Empty);
+            Assert.That(inspectedEmptyFixture.TeardownOnce.Exists, Is.False);
+            Assert.That(inspectedEmptyFixture.TeardownOnce.HasSteps, Is.False);
+            Assert.That(inspectedEmptyFixture.TeardownOnce.Controls, Is.Empty);
+            Assert.That(inspectedEmptyFixture.Cases, Has.Count.EqualTo(1));
+            Assert.That(inspectedEmptyFixture.Cases[0].Id, Is.EqualTo(manualCaseId));
+            Assert.That(inspectedEmptyFixture.Cases[0].Name, Is.EqualTo("Manual empty case"));
+            Assert.That(inspectedEmptyFixture.Cases[0].DataSourceId, Is.Null);
+            Assert.That(inspectedEmptyFixture.Cases[0].Controls, Is.Empty);
         }
         finally
         {

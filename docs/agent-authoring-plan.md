@@ -130,6 +130,8 @@ Use one writer per local workspace during apply. Stage affected files, verify th
 - Add a local MCP adapter if QA's client needs tool discovery without shell access. Reuse the CLI library and the same validation and apply rules. Expose a small set of operations with typed inputs/results, including a clear distinction between inspecting, staging, running and applying a change. [MCP tool contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 - Add the next plugin behind the existing profile and capability boundary. Regenerate from the QA scenario using that plugin's manually captured controls and validate the expected behavior. Keep plugin-specific actions, data bindings and prefab dependencies in the generated plan. A migration can require new captures and a corresponding prefab for the new application binding.
 
+The next phase covers durable Markdown specifications and safe editing of existing cases and fixtures. See the [implementation plan](specification-authoring-plan.md).
+
 ## First release acceptance
 
 On a local Windows workspace, a QA user supplies a Playwright scenario and target profile. The agent ensures the application and named screens, provides a clear capture request, and resumes the same draft after the user saves controls and refreshes the inventory. It creates a runnable native project using direct actions in fixture and test scopes and produces visible structured results. A later QA-described change updates one case while unrelated project files and reference pins survive. The positive case passes and a known incorrect application outcome fails the unchanged assertion; fixture teardown completes after that failure. Prefab authoring and invocation remain deferred with T09, T10 and R04.

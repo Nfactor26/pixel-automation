@@ -21,6 +21,12 @@ Pixel local authoring
  project-update-plan --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --out NEW_FILE
  project-update-apply --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --plan FILE --out NEW_FILE
  project-recover --project DIR
+ project-inspect --project DIR --version VERSION --out FILE
+ spec-read --project DIR --version VERSION --fixture-id ID [--case-id ID] --out FILE
+ fixture-spec-plan --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --out FILE
+ fixture-spec-apply --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
+ case-spec-plan --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --out FILE
+ case-spec-apply --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  verify --project DIR [--context DIR] --out DIR
 run-local --project DIR --version VERSION [--fixture ID_OR_NAME] [--case ID_OR_NAME] --runner DIR [--applications INVENTORY] --workspace NEW_DIR --out RESULT.json
 Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
@@ -52,6 +58,12 @@ run-local copies the selected project version and runner into an isolated worksp
         "project-update-plan" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--out" },
         "project-update-apply" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--plan", "--out" },
         "project-recover" => new[] { "--project" },
+        "project-inspect" => new[] { "--project", "--version", "--out" },
+        "spec-read" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--out" },
+        "fixture-spec-plan" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--out" },
+        "fixture-spec-apply" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--plan", "--out" },
+        "case-spec-plan" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--out" },
+        "case-spec-apply" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--plan", "--out" },
         "verify" => new[] { "--project", "--context", "--out" },
         "run-local" => new[] { "--project", "--version", "--fixture", "--case", "--runner", "--applications", "--workspace", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
@@ -220,6 +232,143 @@ run-local copies the selected project version and runner into an isolated worksp
             throw;
         }
         return 0;
+    }
+    if (command == "project-inspect")
+    {
+        if (!ReportPathGuard.HasSafeWindowsSpelling(Required("project")))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(output) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "project-inspect output must be a new, unlinked file outside the selected project.");
+        var projectRoot = Path.GetFullPath(Required("project"));
+        var reportPath = Path.GetFullPath(output);
+        if (PathsOverlap(projectRoot, reportPath))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "project-inspect output must be outside the selected native project.");
+        var inspection = new ProjectInspectionService().Inspect(projectRoot, Required("version"));
+        SpecJson.Write(output, inspection);
+        Console.WriteLine(JsonSerializer.Serialize(inspection, SpecJson.Options));
+        return 0;
+    }
+    if (command == "spec-read")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "spec-read output must be a new, unlinked file outside the selected project.");
+        var projectRoot = Path.GetFullPath(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "spec-read output must be outside the selected native project.");
+        var store = new SpecificationStore();
+        SpecificationReadback result;
+        try
+        {
+            result = options.TryGetValue("--case-id", out var caseId)
+                ? store.ReadCase(projectRoot, Required("version"), Required("fixture-id"), caseId)
+                : store.ReadFixture(projectRoot, Required("version"), Required("fixture-id"));
+        }
+        catch (MarkdownDraftException ex)
+        {
+            var diagnostic = new AuthoringDiagnostic("SPECIFICATION_INVALID", "spec-read", ex.Message,
+                File: ex.File, Line: ex.Line);
+            Console.Error.WriteLine(JsonSerializer.Serialize(diagnostic, SpecJson.Options));
+            return 2;
+        }
+        SpecJson.Write(output, result);
+        Console.WriteLine(JsonSerializer.Serialize(result, SpecJson.Options));
+        return 0;
+    }
+    if (command is "fixture-spec-plan" or "fixture-spec-apply")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Fixture specification output must be a new, unlinked file outside the selected project.");
+        var projectRoot = NormalizeOutputDirectory(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Fixture specification output must be outside the selected project.");
+        ApplicationAuthoringService.ValidateNoLinks(projectRoot);
+        var markdown = File.ReadAllText(Required("markdown"));
+        var nativeInput = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var planner = new FixtureSpecificationPlanner();
+        var approvedPlan = command == "fixture-spec-apply"
+            ? SpecJson.Read<FixtureSpecificationPlan>(Required("plan")) : null;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        using var fixtureReport = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            var result = command == "fixture-spec-plan"
+                ? planner.Plan(projectRoot, Required("version"), markdown, nativeInput, context, Required("markdown"))
+                : planner.Apply(projectRoot, Required("version"), markdown, nativeInput, context, approvedPlan!, Required("markdown"));
+            JsonSerializer.Serialize(fixtureReport, result, SpecJson.Options);
+            Console.WriteLine($"{(command == "fixture-spec-plan" ? "Planned" : "Applied")} fixture {result.FixtureId} in project {result.ProjectId} version {result.Version}.");
+            return 0;
+        }
+        catch (MarkdownDraftException ex)
+        {
+            fixtureReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            var diagnostic = new AuthoringDiagnostic("SPECIFICATION_INVALID", command, ex.Message,
+                File: ex.File, Line: ex.Line);
+            Console.Error.WriteLine(JsonSerializer.Serialize(diagnostic, SpecJson.Options));
+            return 2;
+        }
+        catch
+        {
+            fixtureReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            throw;
+        }
+    }
+    if (command is "case-spec-plan" or "case-spec-apply")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case specification output must be a new, unlinked file outside the selected project.");
+        var projectRoot = NormalizeOutputDirectory(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case specification output must be outside the selected project.");
+        ApplicationAuthoringService.ValidateNoLinks(projectRoot);
+        var fixtureId = Required("fixture-id");
+        var markdown = File.ReadAllText(Required("markdown"));
+        var nativeInput = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var planner = new FixtureSpecificationPlanner();
+        var approvedPlan = command == "case-spec-apply"
+            ? SpecJson.Read<CaseSpecificationPlan>(Required("plan")) : null;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        using var caseReport = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            var result = command == "case-spec-plan"
+                ? planner.PlanCase(projectRoot, Required("version"), fixtureId, markdown, nativeInput, context, Required("markdown"))
+                : planner.ApplyCase(projectRoot, Required("version"), fixtureId, markdown, nativeInput, context, approvedPlan!, Required("markdown"));
+            JsonSerializer.Serialize(caseReport, result, SpecJson.Options);
+            Console.WriteLine($"{(command == "case-spec-plan" ? "Planned" : "Applied")} case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
+            return 0;
+        }
+        catch (MarkdownDraftException ex)
+        {
+            caseReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            var diagnostic = new AuthoringDiagnostic("SPECIFICATION_INVALID", command, ex.Message,
+                File: ex.File, Line: ex.Line);
+            Console.Error.WriteLine(JsonSerializer.Serialize(diagnostic, SpecJson.Options));
+            return 2;
+        }
+        catch
+        {
+            caseReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            throw;
+        }
     }
     AuthoringReport report;
     if (command == "scaffold")

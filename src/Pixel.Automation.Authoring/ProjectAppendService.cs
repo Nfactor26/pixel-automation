@@ -32,6 +32,31 @@ public sealed class ProjectAppendService
         AutomationSpec spec, AuthoringContext context) =>
         Stage(projectDirectory, version, existingFixtureId, spec, context, null);
 
+    internal ProjectAppendPlan PlanCase(string projectDirectory, string version, string fixtureId,
+        AutomationSpec spec, AuthoringContext context, IReadOnlyDictionary<string, string> existingDataSourceIds,
+        Action<string>? stagedProjectObserver = null) =>
+        Stage(projectDirectory, version, fixtureId, spec, context, null, existingDataSourceIds: existingDataSourceIds,
+            stagedProjectObserver: stagedProjectObserver);
+
+    internal ProjectAppendPlan PlanEmptyFixture(string projectDirectory, string version,
+        AutomationSpec spec, AuthoringContext context) =>
+        Stage(projectDirectory, version, null, spec, context, null, allowEmptyFixture: true);
+
+    internal ProjectAppendPlan ApplyEmptyFixture(string projectDirectory, string version,
+        AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
+        IReadOnlyDictionary<string, string> markdownFiles, Action<int>? afterPublish = null) =>
+        Stage(projectDirectory, version, null, spec, context, approved, allowEmptyFixture: true,
+            additionalWrites: markdownFiles, afterPublish: afterPublish);
+
+    internal ProjectAppendPlan ApplyCase(string projectDirectory, string version, string fixtureId,
+        AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
+        IReadOnlyDictionary<string, string> existingDataSourceIds,
+        IReadOnlyDictionary<string, string> markdownFiles, Action<int>? afterPublish = null,
+        Action<ProjectAppendPlan>? validateApproval = null) =>
+        Stage(projectDirectory, version, fixtureId, spec, context, approved, allowEmptyFixture: false,
+            additionalWrites: markdownFiles, afterPublish: afterPublish,
+            existingDataSourceIds: existingDataSourceIds, validateApproval: validateApproval);
+
     public ProjectAppendPlan Apply(string projectDirectory, string version, string? existingFixtureId,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved) =>
         Stage(projectDirectory, version, existingFixtureId, spec, context, approved);
@@ -55,6 +80,24 @@ public sealed class ProjectAppendService
         return transaction.Recover();
     }
 
+    // Keep inspection and planning on the same content revision contract. This is
+    // the digest of the exact native snapshot used by Stage when producing
+    // ProjectAppendPlan.BaseRevision; approval and receipt digests remain separate.
+    internal static string CalculateRevision(string projectDirectory, string version)
+    {
+        var project = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory));
+        ApplicationAuthoringService.ValidateNoLinks(project);
+        if (!Directory.Exists(project))
+            throw new AuthoringException("PROJECT_NOT_FOUND", $"Project directory '{project}' does not exist.");
+        if (!Version.TryParse(version, out var nativeVersion) || nativeVersion.ToString() != version ||
+            !Directory.Exists(Path.Combine(project, version)))
+            throw new AuthoringException("VERSION_NOT_FOUND", $"Project version '{version}' was not found.");
+        var projectFiles = Directory.GetFiles(project, "*.atm", SearchOption.TopDirectoryOnly);
+        if (projectFiles.Length != 1)
+            throw new AuthoringException("PROJECT_INVALID", $"Expected one native .atm file in '{project}'.");
+        return Digest(Snapshot(project, version, Path.GetFileName(projectFiles[0])));
+    }
+
     private static string UpdateCaseKey(AutomationSpec spec)
     {
         if (spec.Fixtures is not { Count: 1 } || spec.Fixtures[0]?.Tests is not { Count: 1 } ||
@@ -65,7 +108,11 @@ public sealed class ProjectAppendService
 
     private static ProjectAppendPlan Stage(string projectDirectory, string version, string? existingFixtureId,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan? approved,
-        string? caseKey = null, string? testId = null)
+        string? caseKey = null, string? testId = null, bool allowEmptyFixture = false,
+        IReadOnlyDictionary<string, string>? additionalWrites = null, Action<int>? afterPublish = null,
+        IReadOnlyDictionary<string, string>? existingDataSourceIds = null,
+        Action<string>? stagedProjectObserver = null,
+        Action<ProjectAppendPlan>? validateApproval = null)
     {
         if (spec.ScenarioEdits.Any(edit => edit is null || string.IsNullOrWhiteSpace(edit.ScenarioCheckKey) ||
                 edit.Field is not ("expected" or "comparison") || edit.CurrentValue.ValueKind == JsonValueKind.Undefined ||
@@ -231,7 +278,7 @@ public sealed class ProjectAppendService
                     foreach (var item in existingFixtureJson.RootElement.GetProperty("TestCases").EnumerateArray())
                         oldCaseIds.Add(item.GetString()!);
                 }
-                exporter.BuildAppendArtifacts(spec, context, stagedProject, version, existingFixtureId);
+                exporter.BuildAppendArtifacts(spec, context, stagedProject, version, existingFixtureId, allowEmptyFixture, existingDataSourceIds);
                 var updatedReferences = new NativeSerializer().Deserialize<ProjectReferences>(referencesFile);
                 if (existingFixtureId == null)
                     selectedFixtureId = updatedReferences.Fixtures.Single(id => !oldFixtureIds.Contains(id));
@@ -255,6 +302,7 @@ public sealed class ProjectAppendService
                 exporter.BuildUpdateArtifacts(spec, context, stagedProject, version, existingFixtureId!, testId!);
             }
             NativeProjectVerifier.VerifyVersion(stagedProject, version, context);
+            stagedProjectObserver?.Invoke(stagedProject);
             var after = Snapshot(stagedProject, version, projectFileName);
             if (caseKey != null)
             {
@@ -274,6 +322,22 @@ public sealed class ProjectAppendService
                 after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
             }
             var changes = Compare(before, after, version, existingFixtureId, testId);
+            if (additionalWrites != null)
+            {
+                foreach (var (path, content) in additionalWrites)
+                {
+                    var liveDestination = Path.Combine(project, path);
+                    var stagedDestination = Path.Combine(stagedProject, path);
+                    if (before.ContainsKey(path) || File.Exists(liveDestination) || Directory.Exists(liveDestination) ||
+                        File.Exists(stagedDestination) || Directory.Exists(stagedDestination))
+                        throw new AuthoringException("SPEC_DESTINATION_EXISTS", $"Specification destination '{path}' already exists.");
+                    var stagedPath = Path.Combine(stagedProject, path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
+                    File.WriteAllText(stagedPath, content);
+                    after[path] = ProjectWriteTransaction.HashIfPresent(stagedPath)!;
+                    changes.Add(new(path, "add"));
+                }
+            }
             if (caseKey != null)
             {
                 bindings![caseKey] = bindings[caseKey] with
@@ -290,9 +354,11 @@ public sealed class ProjectAppendService
             var result = new ProjectAppendPlan(1, project, metadata.ProjectId, version,
                 existingFixtureId, revision, requestHash, changes, caseKey, testId, derivedScenarioEdits, scenarioReviewRequired,
                 scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
+            validateApproval?.Invoke(result);
             if (approved != null)
             {
-                if (approved.Changes == null || !changes.SequenceEqual(approved.Changes))
+                var expectedChanges = additionalWrites == null ? changes : changes.Where(change => !additionalWrites.ContainsKey(change.Path)).ToList();
+                if (approved.Changes == null || !expectedChanges.SequenceEqual(approved.Changes))
                     throw new AuthoringException("PROJECT_PLAN_MISMATCH", "The proposed files changed. Create a new plan.");
                 if (Digest(Snapshot(project, version, projectFileName)) != revision)
                     throw new AuthoringException("STALE_REVISION", "The native project changed while staging the edit. Create a new plan.");
@@ -302,7 +368,7 @@ public sealed class ProjectAppendService
                         Path.GetFileName(change.Path) == "References.ref" ? 2 : 1)
                     .Select(change => new ProjectWriteTransaction.Entry(change.Path,
                         before.GetValueOrDefault(change.Path), after.GetValueOrDefault(change.Path))).ToList();
-                transaction.Publish(stagedProject, version, writes);
+                transaction.Publish(stagedProject, version, writes, afterPublish);
             }
             return result;
         }

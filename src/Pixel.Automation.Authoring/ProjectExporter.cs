@@ -64,7 +64,8 @@ public sealed class ProjectExporter
 
     /// <summary>Appends the single requested fixture's data and tests to a disposable native project copy.</summary>
     internal void BuildAppendArtifacts(AutomationSpec appendSpec, AuthoringContext resources,
-        string stagedProjectDirectory, string version, string? existingFixtureId)
+        string stagedProjectDirectory, string version, string? existingFixtureId, bool allowEmptyFixture = false,
+        IReadOnlyDictionary<string, string>? existingDataSourceIds = null)
     {
         report = new AuthoringReport(); context = resources;
         keys.Clear(); usedControls.Clear();
@@ -80,7 +81,8 @@ public sealed class ProjectExporter
         var versionDirectory = Path.Combine(projectDirectory, version);
         if (!Directory.Exists(versionDirectory)) throw new AuthoringException("APPEND_VERSION", $"Native version directory is missing: {versionDirectory}");
         // Stable project identity comes from the native project. The request supplies only the new fixture content.
-        if (appendSpec.Fixtures.Count != 1 || appendSpec.Fixtures[0].Tests.Count == 0)
+        if (appendSpec.Fixtures.Count != 1 || appendSpec.Fixtures[0].Tests == null ||
+            (!allowEmptyFixture && appendSpec.Fixtures[0].Tests.Count == 0))
             throw new AuthoringException("APPEND_SHAPE", "Append requires exactly one fixture with at least one test.");
         if (appendSpec.DataModels.Count != 0 || !string.IsNullOrWhiteSpace(appendSpec.Initialization) ||
             appendSpec.Setup.Count != 0 || appendSpec.Teardown.Count != 0)
@@ -122,6 +124,25 @@ public sealed class ProjectExporter
         spec.DataSources = spec.DataSources.Where(source => !AutomationSpecDefaults.IsCanonicalEmptyDataSource(source) ||
             (defaultRequested && nativeDefaultId == null)).ToList();
         var sources = BuildDataSources();
+        if (existingDataSourceIds != null)
+        {
+            var registeredIds = references.TestDataSources.SelectMany(item => item.Collection).ToHashSet(StringComparer.Ordinal);
+            foreach (var (key, id) in existingDataSourceIds)
+            {
+                if (!registeredIds.Contains(id))
+                    throw new AuthoringException("DATA_SOURCE_NOT_FOUND", $"Data source '{id}' is not registered in this project version.");
+                var dataPath = ResolveInVersion("TestData/" + id + ".dat");
+                if (!File.Exists(dataPath))
+                    throw new AuthoringException("DATA_SOURCE_NOT_FOUND", $"Registered data source '{id}' has no native metadata at '{dataPath}'.");
+                var data = serializer.Deserialize<TestDataSource>(dataPath);
+                var targetType = data.MetaData?.TargetTypeName;
+                if (string.IsNullOrWhiteSpace(targetType))
+                    throw new AuthoringException("DATA_SOURCE_INVALID", $"Registered data source '{id}' has no target row type.");
+                if (sources.ContainsKey(key))
+                    throw new AuthoringException("APPEND_COLLISION", $"Append source key '{key}' is both newly defined and bound to an existing source.");
+                sources.Add(key, (null!, id, compiler.ResolveType(targetType)));
+            }
+        }
         if (nativeDefaultId != null)
             sources.Add(defaultSource.Key, (defaultSource, nativeDefaultId, compiler.ResolveType(defaultSource.RowType)));
         if (existing == null) BuildFixture(spec.Fixtures[0], NextFixtureOrder(), sources);
@@ -1094,6 +1115,9 @@ public sealed class ProjectExporter
     private string ContentKey(string key, string code) => updateWritableFiles == null
         ? key : key + "/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
     private string Id(string key) => new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(spec.Namespace + "/" + spec.Name + "/" + key))[..16]).ToString();
+
+    internal static string StableId(string projectNamespace, string projectName, string key) =>
+        new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(projectNamespace + "/" + projectName + "/" + key))[..16]).ToString();
     private void Unique(string key)
     {
         if (string.IsNullOrWhiteSpace(key) || !keys.Add(key))
