@@ -91,7 +91,12 @@ public static class NativeProjectVerifier
                     var testPath = "TestCases/" + fixtureId + "/" + testId + "/" + testId;
                     var test = Load<TestCase>(testPath + ".test");
                     var tree = Load<Entity>(testPath + ".proc");
-                    if (test.FixtureId != fixtureId || test.TestCaseId != testId || tree.Tag != testId)
+                    // Designer creates a new, empty TestCaseEntity with its component
+                    // type tag. Opening it for editing later replaces the tag with the
+                    // native case ID. Both are valid representations of the same case;
+                    // the directory and metadata IDs remain the authoritative identity.
+                    if (test.FixtureId != fixtureId || test.TestCaseId != testId ||
+                        (tree.Tag != testId && tree.Tag != "TestCase"))
                         throw new AuthoringException("TEST_ID", "Test metadata/root IDs do not match its path.");
                     if (!sources.TryGetValue(test.TestDataId, out var source))
                         throw new AuthoringException("SOURCE_NOT_IN_MANIFEST", "Test references an unlisted data source.");

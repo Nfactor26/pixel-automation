@@ -27,6 +27,8 @@ Pixel local authoring
  fixture-spec-apply --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  case-spec-plan --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --out FILE
  case-spec-apply --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
+ case-attach-plan --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --out FILE
+ case-attach-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  verify --project DIR [--context DIR] --out DIR
 run-local --project DIR --version VERSION [--fixture ID_OR_NAME] [--case ID_OR_NAME] --runner DIR [--applications INVENTORY] --workspace NEW_DIR --out RESULT.json
 Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
@@ -64,6 +66,8 @@ run-local copies the selected project version and runner into an isolated worksp
         "fixture-spec-apply" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--plan", "--out" },
         "case-spec-plan" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--out" },
         "case-spec-apply" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--plan", "--out" },
+        "case-attach-plan" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--out" },
+        "case-attach-apply" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--plan", "--out" },
         "verify" => new[] { "--project", "--context", "--out" },
         "run-local" => new[] { "--project", "--version", "--fixture", "--case", "--runner", "--applications", "--workspace", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
@@ -344,15 +348,35 @@ run-local copies the selected project version and runner into an isolated worksp
         var approvedPlan = command == "case-spec-apply"
             ? SpecJson.Read<CaseSpecificationPlan>(Required("plan")) : null;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
-        using var caseReport = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var caseReport = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        CaseSpecificationPlan? committedCase = null;
+        CaseSpecificationPlan result;
         try
         {
-            var result = command == "case-spec-plan"
+            result = command == "case-spec-plan"
                 ? planner.PlanCase(projectRoot, Required("version"), fixtureId, markdown, nativeInput, context, Required("markdown"))
                 : planner.ApplyCase(projectRoot, Required("version"), fixtureId, markdown, nativeInput, context, approvedPlan!, Required("markdown"));
+            if (command == "case-spec-apply") committedCase = result;
+            if (command == "case-spec-apply" && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_CASE_REPORT_WRITE") == "1")
+                throw new IOException("Injected case report write failure.");
             JsonSerializer.Serialize(caseReport, result, SpecJson.Options);
-            Console.WriteLine($"{(command == "case-spec-plan" ? "Planned" : "Applied")} case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
-            return 0;
+            caseReport.Flush(flushToDisk: true);
+            caseReport.Dispose();
+        }
+        catch (Exception ex) when (committedCase is not null)
+        {
+            try { caseReport.Dispose(); } catch { }
+            try { if (File.Exists(output)) File.Delete(output); } catch { }
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "CASE_APPLIED_REPORT_FAILED",
+                outcome = "committed",
+                message = $"Case {committedCase.CaseId} was committed in fixture {committedCase.FixtureId}, but report '{output}' could not be published: {ex.Message}",
+                fixtureId = committedCase.FixtureId,
+                caseId = committedCase.CaseId,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committedCase.Version}\" --fixture-id \"{committedCase.FixtureId}\" --case-id \"{committedCase.CaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
         }
         catch (MarkdownDraftException ex)
         {
@@ -369,6 +393,114 @@ run-local copies the selected project version and runner into an isolated worksp
             if (File.Exists(output)) File.Delete(output);
             throw;
         }
+        try
+        {
+            if (committedCase is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_CASE_STDOUT") == "1")
+                throw new IOException("Injected case summary output failure.");
+            Console.WriteLine($"{(command == "case-spec-plan" ? "Planned" : "Applied")} case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
+        }
+        catch (Exception ex) when (committedCase is not null)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "CASE_APPLIED_SUMMARY_FAILED",
+                outcome = "committed",
+                message = $"Case {committedCase.CaseId} was committed in fixture {committedCase.FixtureId}; its report was published at '{output}', but the console summary failed: {ex.Message}",
+                fixtureId = committedCase.FixtureId,
+                caseId = committedCase.CaseId,
+                reportPath = output,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committedCase.Version}\" --fixture-id \"{committedCase.FixtureId}\" --case-id \"{committedCase.CaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        return 0;
+    }
+    if (command is "case-attach-plan" or "case-attach-apply")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case attachment output must be a new, unlinked file outside the selected project.");
+        var projectRoot = NormalizeOutputDirectory(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case attachment output must be outside the selected project.");
+        ApplicationAuthoringService.ValidateNoLinks(projectRoot);
+        var fixtureId = Required("fixture-id");
+        var caseId = Required("case-id");
+        var markdown = File.ReadAllText(Required("markdown"));
+        var nativeInput = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var planner = new FixtureSpecificationPlanner();
+        var approvedPlan = command == "case-attach-apply"
+            ? SpecJson.Read<CaseSpecificationAttachmentPlan>(Required("plan")) : null;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        var attachmentReportStream = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        CaseSpecificationAttachmentPlan? committed = null;
+        CaseSpecificationAttachmentPlan result;
+        try
+        {
+            result = command == "case-attach-plan"
+                ? planner.PlanAttachCase(projectRoot, Required("version"), fixtureId, caseId, markdown, nativeInput, context, Required("markdown"))
+                : planner.ApplyAttachCase(projectRoot, Required("version"), fixtureId, caseId, markdown, nativeInput, context, approvedPlan!, Required("markdown"));
+            if (command == "case-attach-apply") committed = result;
+            if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_ATTACHMENT_REPORT_WRITE") == "1")
+                throw new IOException("Injected attachment report write failure.");
+            JsonSerializer.Serialize(attachmentReportStream, result, SpecJson.Options);
+            attachmentReportStream.Flush(flushToDisk: true);
+            attachmentReportStream.Dispose();
+        }
+        catch (Exception ex) when (committed is not null)
+        {
+            try { attachmentReportStream.Dispose(); } catch { }
+            try { if (File.Exists(output)) File.Delete(output); } catch { }
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "CASE_ATTACHMENT_APPLIED_REPORT_FAILED",
+                outcome = "committed",
+                message = $"Case {committed.CaseId} was committed in fixture {committed.FixtureId}, but report '{output}' could not be published: {ex.Message}",
+                fixtureId = committed.FixtureId,
+                caseId = committed.CaseId,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committed.Version}\" --fixture-id \"{committed.FixtureId}\" --case-id \"{committed.CaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        catch (MarkdownDraftException ex)
+        {
+            attachmentReportStream.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            var diagnostic = new AuthoringDiagnostic("SPECIFICATION_INVALID", command, ex.Message, File: ex.File, Line: ex.Line);
+            Console.Error.WriteLine(JsonSerializer.Serialize(diagnostic, SpecJson.Options));
+            return 2;
+        }
+        catch
+        {
+            attachmentReportStream.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            throw;
+        }
+        try
+        {
+            if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_ATTACHMENT_STDOUT") == "1")
+                throw new IOException("Injected attachment summary output failure.");
+            Console.WriteLine($"{(command == "case-attach-plan" ? "Planned" : "Applied")} attachment to case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
+        }
+        catch (Exception ex) when (committed is not null)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "CASE_ATTACHMENT_APPLIED_SUMMARY_FAILED",
+                outcome = "committed",
+                message = $"Case {committed.CaseId} was committed in fixture {committed.FixtureId}; its report was published at '{output}', but the console summary failed: {ex.Message}",
+                fixtureId = committed.FixtureId,
+                caseId = committed.CaseId,
+                reportPath = output,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committed.Version}\" --fixture-id \"{committed.FixtureId}\" --case-id \"{committed.CaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        return 0;
     }
     AuthoringReport report;
     if (command == "scaffold")

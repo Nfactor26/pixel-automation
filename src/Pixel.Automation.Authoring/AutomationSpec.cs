@@ -154,6 +154,7 @@ public static class SpecJson
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
+    public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
     public static T Read<T>(string file) where T : class =>
         JsonSerializer.Deserialize<T>(File.ReadAllText(file), Options)
         ?? throw new AuthoringException("EMPTY_JSON", $"Empty document: {file}");

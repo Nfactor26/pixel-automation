@@ -14,7 +14,10 @@ public sealed record InspectedFixture(string Id, string Name, InspectedLifecycle
     InspectedLifecycleScope SetupPerRow, InspectedLifecycleScope TeardownPerRow,
     InspectedLifecycleScope TeardownOnce, IReadOnlyList<InspectedCase> Cases);
 public sealed record ProjectInspection(string ProjectId, string ProjectName, string Version, string Revision, IReadOnlyList<InspectedFixture> Fixtures,
-    IReadOnlyList<InspectedDataSource> DataSources);
+    IReadOnlyList<InspectedDataSource> DataSources)
+{
+    public IReadOnlyList<InspectedControl> ControlPins { get; init; } = [];
+}
 public sealed record InspectedDataSource(string Id, string Name);
 
 /// <summary>Reads one native project version without modifying its files.</summary>
@@ -64,7 +67,12 @@ public sealed class ProjectInspectionService
                 var data = serializer.Deserialize<TestDataSource>(file);
                 return new InspectedDataSource(id, data.Name);
             }).ToArray();
-        return new ProjectInspection(project.ProjectId, project.Name, selected.ToString(), revision, fixtures, sources);
+        return new ProjectInspection(project.ProjectId, project.Name, selected.ToString(), revision, fixtures, sources)
+        {
+            ControlPins = pins.Select(pin => new InspectedControl(pin.Key.ApplicationId, pin.Key.ControlId, pin.Value))
+                .OrderBy(pin => pin.ApplicationId, StringComparer.Ordinal)
+                .ThenBy(pin => pin.ControlId, StringComparer.Ordinal).ToArray()
+        };
 
         InspectedLifecycleScope Scope(Entity? entity) => new(entity != null, entity != null && (entity.Entities.Any() || entity.Components.Count > 0),
             entity == null ? [] : Controls(entity));

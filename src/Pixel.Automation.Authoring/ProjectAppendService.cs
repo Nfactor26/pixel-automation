@@ -38,6 +38,12 @@ public sealed class ProjectAppendService
         Stage(projectDirectory, version, fixtureId, spec, context, null, existingDataSourceIds: existingDataSourceIds,
             stagedProjectObserver: stagedProjectObserver);
 
+    internal ProjectAppendPlan PlanAttachCase(string projectDirectory, string version, string fixtureId, string testId,
+        string caseKey, AutomationSpec spec, AuthoringContext context,
+        IReadOnlyDictionary<string, string> existingDataSourceIds, Action<string>? stagedProjectObserver = null) =>
+        Stage(projectDirectory, version, fixtureId, spec, context, null, caseKey: caseKey, testId: testId,
+            existingDataSourceIds: existingDataSourceIds, stagedProjectObserver: stagedProjectObserver);
+
     internal ProjectAppendPlan PlanEmptyFixture(string projectDirectory, string version,
         AutomationSpec spec, AuthoringContext context) =>
         Stage(projectDirectory, version, null, spec, context, null, allowEmptyFixture: true);
@@ -56,6 +62,14 @@ public sealed class ProjectAppendService
         Stage(projectDirectory, version, fixtureId, spec, context, approved, allowEmptyFixture: false,
             additionalWrites: markdownFiles, afterPublish: afterPublish,
             existingDataSourceIds: existingDataSourceIds, validateApproval: validateApproval);
+
+    internal ProjectAppendPlan ApplyAttachCase(string projectDirectory, string version, string fixtureId, string testId,
+        string caseKey, AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
+        IReadOnlyDictionary<string, string> existingDataSourceIds, IReadOnlyDictionary<string, string> markdownFiles,
+        Action<int>? afterPublish, Action<string> validateExistingCase, Action<ProjectAppendPlan> validateApproval) =>
+        Stage(projectDirectory, version, fixtureId, spec, context, approved, caseKey: caseKey, testId: testId, additionalWrites: markdownFiles,
+            afterPublish: afterPublish, existingDataSourceIds: existingDataSourceIds,
+            validateExistingCase: validateExistingCase, validateApproval: validateApproval, allowAdditionalUpdates: true);
 
     public ProjectAppendPlan Apply(string projectDirectory, string version, string? existingFixtureId,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved) =>
@@ -112,7 +126,9 @@ public sealed class ProjectAppendService
         IReadOnlyDictionary<string, string>? additionalWrites = null, Action<int>? afterPublish = null,
         IReadOnlyDictionary<string, string>? existingDataSourceIds = null,
         Action<string>? stagedProjectObserver = null,
-        Action<ProjectAppendPlan>? validateApproval = null)
+        Action<ProjectAppendPlan>? validateApproval = null,
+        Action<string>? validateExistingCase = null,
+        bool allowAdditionalUpdates = false)
     {
         if (spec.ScenarioEdits.Any(edit => edit is null || string.IsNullOrWhiteSpace(edit.ScenarioCheckKey) ||
                 edit.Field is not ("expected" or "comparison") || edit.CurrentValue.ValueKind == JsonValueKind.Undefined ||
@@ -299,7 +315,8 @@ public sealed class ProjectAppendService
             }
             else
             {
-                exporter.BuildUpdateArtifacts(spec, context, stagedProject, version, existingFixtureId!, testId!);
+                validateExistingCase?.Invoke(stagedProject);
+                exporter.BuildUpdateArtifacts(spec, context, stagedProject, version, existingFixtureId!, testId!, existingDataSourceIds);
             }
             NativeProjectVerifier.VerifyVersion(stagedProject, version, context);
             stagedProjectObserver?.Invoke(stagedProject);
@@ -321,15 +338,17 @@ public sealed class ProjectAppendService
                 SpecJson.Write(receipt, bindings!);
                 after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
             }
-            var changes = Compare(before, after, version, existingFixtureId, testId);
+            var changes = Compare(before, after, version, existingFixtureId, testId, additionalWrites?.Keys);
             if (additionalWrites != null)
             {
                 foreach (var (path, content) in additionalWrites)
                 {
                     var liveDestination = Path.Combine(project, path);
                     var stagedDestination = Path.Combine(stagedProject, path);
-                    if (before.ContainsKey(path) || File.Exists(liveDestination) || Directory.Exists(liveDestination) ||
-                        File.Exists(stagedDestination) || Directory.Exists(stagedDestination))
+                    var updateDestination = allowAdditionalUpdates && before.ContainsKey(path) && File.Exists(liveDestination) && File.Exists(stagedDestination);
+                    if ((!updateDestination && before.ContainsKey(path)) ||
+                        (!updateDestination && File.Exists(liveDestination)) || Directory.Exists(liveDestination) ||
+                        (!updateDestination && File.Exists(stagedDestination)) || Directory.Exists(stagedDestination))
                         throw new AuthoringException("SPEC_DESTINATION_EXISTS", $"Specification destination '{path}' already exists.");
                     var stagedPath = Path.Combine(stagedProject, path);
                     Directory.CreateDirectory(Path.GetDirectoryName(stagedPath)!);
@@ -349,7 +368,7 @@ public sealed class ProjectAppendService
                 var receipt = Path.Combine(stagedProject, caseStore);
                 SpecJson.Write(receipt, bindings);
                 after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
-                changes = Compare(before, after, version, existingFixtureId, testId);
+                changes = Compare(before, after, version, existingFixtureId, testId, additionalWrites?.Keys);
             }
             var result = new ProjectAppendPlan(1, project, metadata.ProjectId, version,
                 existingFixtureId, revision, requestHash, changes, caseKey, testId, derivedScenarioEdits, scenarioReviewRequired,
@@ -521,8 +540,10 @@ public sealed class ProjectAppendService
     }
 
     private static List<AppendFileChange> Compare(SortedDictionary<string, string> before,
-        SortedDictionary<string, string> after, string version, string? existingFixtureId, string? testId)
+        SortedDictionary<string, string> after, string version, string? existingFixtureId, string? testId,
+        IEnumerable<string>? additionalPaths = null)
     {
+        var allowedAdditionalPaths = additionalPaths?.ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
         var deletableLegacyMetadata = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         { $"{version}/.pixel-authoring-cases.json", $"{version}/provenance.json" };
         foreach (var removed in before.Keys.Except(after.Keys, StringComparer.OrdinalIgnoreCase))
@@ -544,7 +565,7 @@ public sealed class ProjectAppendService
                 var allowed = string.Equals(path, references, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(path, provenance, StringComparison.OrdinalIgnoreCase) ||
                     (testId == null ? string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) || existingFixtureId != null && string.Equals(path, fixture, StringComparison.OrdinalIgnoreCase) :
-                        testFiles.Contains(path) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase));
+                        testFiles.Contains(path) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) || allowedAdditionalPaths.Contains(path));
                 if (!allowed)
                     throw new AuthoringException("PROJECT_WRITE_SCOPE", $"The operation cannot replace '{path}'.");
                 changes.Add(new(path, "update"));
@@ -556,7 +577,7 @@ public sealed class ProjectAppendService
                     string.Equals(path, $"{version}/{LegacyMetadataMigrated}", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(path, provenance, StringComparison.OrdinalIgnoreCase) ||
                     (testId == null ? path.StartsWith($"{version}/TestCases/", StringComparison.OrdinalIgnoreCase) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) :
-                        path.StartsWith(testDirectory, StringComparison.OrdinalIgnoreCase) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase));
+                        path.StartsWith(testDirectory, StringComparison.OrdinalIgnoreCase) || string.Equals(path, receipt, StringComparison.OrdinalIgnoreCase) || allowedAdditionalPaths.Contains(path));
                 if (!allowed)
                     throw new AuthoringException("PROJECT_WRITE_SCOPE", $"The operation cannot add '{path}'.");
                 changes.Add(new(path, "add"));

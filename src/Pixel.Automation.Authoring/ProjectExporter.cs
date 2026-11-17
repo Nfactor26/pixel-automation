@@ -153,7 +153,8 @@ public sealed class ProjectExporter
 
     /// <summary>Rebuilds one existing native test in place on a staged project copy.</summary>
     internal void BuildUpdateArtifacts(AutomationSpec request, AuthoringContext resources,
-        string stagedProjectDirectory, string version, string fixtureId, string testId)
+        string stagedProjectDirectory, string version, string fixtureId, string testId,
+        IReadOnlyDictionary<string, string>? existingDataSourceIds = null)
     {
         report = new AuthoringReport(); context = resources;
         keys.Clear(); usedControls.Clear();
@@ -250,6 +251,18 @@ public sealed class ProjectExporter
             if (existingData.DataSourceId != testMetadata.TestDataId || existingData.IsDeleted)
                 throw new AuthoringException("TEST_DATA_INVALID", $"Test '{testId}' references missing or deleted test data.");
             source = (existingData.DataSourceId, compiler.ResolveType(existingData.MetaData.TargetTypeName));
+        }
+        else if (existingDataSourceIds != null && existingDataSourceIds.TryGetValue(testSpec.DataSource, out var registeredId))
+        {
+            if (!references.TestDataSources.SelectMany(group => group.Collection).Contains(registeredId, StringComparer.Ordinal))
+                throw new AuthoringException("UPDATE_DATA_SOURCE_NOT_FOUND", $"Registered data source '{registeredId}' is not listed in the project references.");
+            var dataPath = ResolveInVersion($"TestData/{registeredId}.dat");
+            if (!File.Exists(dataPath))
+                throw new AuthoringException("UPDATE_DATA_SOURCE_NOT_FOUND", $"Registered data source '{registeredId}' has no native metadata.");
+            var existingData = serializer.Deserialize<TestDataSource>(dataPath);
+            if (existingData.DataSourceId != registeredId || existingData.IsDeleted)
+                throw new AuthoringException("UPDATE_DATA_SOURCE_NOT_FOUND", $"Registered data source '{registeredId}' is missing or deleted.");
+            source = (registeredId, compiler.ResolveType(existingData.MetaData.TargetTypeName));
         }
         else
         {

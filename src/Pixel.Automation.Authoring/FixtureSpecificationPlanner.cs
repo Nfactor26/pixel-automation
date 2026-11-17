@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using Pixel.Automation.Core;
+using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
 
 namespace Pixel.Automation.Authoring;
 
@@ -22,6 +24,17 @@ public sealed record CaseSpecificationPlan(
     int SchemaVersion, string ProjectDirectory, string ProjectId, string Version, string BaseRevision,
     string NativeRequestHash, string FixtureId, string CaseId, string CaseName, string MarkdownDigest,
     IReadOnlyList<AppendFileChange> NativeChanges, string EditableMarkdownPath, string AppliedSnapshotPath);
+
+public sealed record ResolvedAttachmentControlPin(string LogicalKey, string Label, string ApplicationId,
+    string ControlId, string? ExistingVersion, string ProposedVersion, string Disposition);
+
+public sealed record CaseSpecificationAttachmentPlan(int SchemaVersion, string ProjectDirectory, string ProjectId,
+    string Version, string BaseRevision, string NativeRequestHash, string FixtureId, string CaseId,
+    string ExistingCaseName, string ProposedCaseName, bool RenameRequested,
+    string MarkdownDigest, TestSpec ProposedWorkflow, InspectedDataSource SelectedDataSource,
+    IReadOnlyList<ResolvedAttachmentControlPin> ResolvedControlPins,
+    IReadOnlyList<AppendFileChange> ProposedNativeWrites, IReadOnlyList<AppendFileChange> ProposedMarkdownWrites,
+    string EditableMarkdownPath, string AppliedSnapshotPath, ProjectAppendPlan NativePlan);
 
 /// <summary>Plans creation of an empty native fixture without publishing native or Markdown files.</summary>
 public sealed class FixtureSpecificationPlanner
@@ -87,6 +100,250 @@ public sealed class FixtureSpecificationPlanner
         string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
         string fileName = "<case-specification>")
         => PlanCaseCore(projectDirectory, version, fixtureId, enrichedMarkdown, nativeInput, context, fileName, null);
+
+    /// <summary>Plans attaching a reviewed specification to an existing empty native case without publishing changes.</summary>
+    public CaseSpecificationAttachmentPlan PlanAttachCase(string projectDirectory, string version, string fixtureId,
+        string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
+        string fileName = "<case-specification>")
+    {
+        if (nativeInput is null || context is null)
+            throw new AuthoringException("CASE_ATTACHMENT_INPUT_INVALID", "Native authoring input and runtime context are required.");
+        if (!Guid.TryParseExact(fixtureId, "D", out _) || !Guid.TryParseExact(caseId, "D", out _))
+            throw new AuthoringException("CASE_ATTACHMENT_ID_INVALID", "Specify fixture and case IDs in GUID form.");
+        var draft = MarkdownDraftReader.ReadEnriched(enrichedMarkdown, fileName);
+        if (draft.Kind != DraftKind.Case)
+            throw new AuthoringException("SPEC_CASE_REQUIRED", "Case attachment requires an enriched case document.", property: "markdown");
+        if (draft.FixtureNativeId is not null && !string.Equals(draft.FixtureNativeId, fixtureId, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("SPEC_CASE_FIXTURE_MISMATCH", "The Markdown fixture ID does not match the selected native fixture.", property: "markdown.fixture");
+        if (nativeInput.Fixtures is not { Count: 1 } || nativeInput.Fixtures[0] is null ||
+            !string.Equals(nativeInput.Fixtures[0].Key, draft.FixtureSpecKey, StringComparison.Ordinal) ||
+            nativeInput.Fixtures[0].Tests is not { Count: 1 } || nativeInput.Fixtures[0].Tests[0] is null ||
+            !string.Equals(nativeInput.Fixtures[0].Tests[0].Key, draft.SpecificationKey, StringComparison.Ordinal))
+            throw new AuthoringException("SPEC_CASE_KEY_MISMATCH", "Native input must contain one fixture and case matching the enriched Markdown keys.", property: "fixtures");
+        if (nativeInput.DataSources.Any(source => !AutomationSpecDefaults.IsCanonicalEmptyDataSource(source)))
+            throw new AuthoringException("CASE_DATA_SOURCE_CREATION_UNSUPPORTED", "Attachment planning can reuse registered data sources only.", property: "dataSources");
+        if (draft.DataSourceSelection != DraftDataSourceSelection.Selected || draft.DataSource is null)
+            throw new AuthoringException("SPEC_DATA_SOURCE_REQUIRED", "Select a registered data source before planning this attachment.", property: "dataSource");
+
+        var inspection = new ProjectInspectionService().Inspect(projectDirectory, version);
+        var fixture = inspection.Fixtures.SingleOrDefault(item => string.Equals(item.Id, fixtureId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AuthoringException("FIXTURE_NOT_FOUND", $"Fixture '{fixtureId}' does not exist in project version '{version}'.");
+        var selectedCase = fixture.Cases.SingleOrDefault(item => string.Equals(item.Id, caseId, StringComparison.OrdinalIgnoreCase));
+        if (selectedCase is null)
+        {
+            var actualFixture = inspection.Fixtures.SingleOrDefault(item => item.Cases.Any(test =>
+                string.Equals(test.Id, caseId, StringComparison.OrdinalIgnoreCase)));
+            if (actualFixture is not null)
+                throw new AuthoringException("CASE_FIXTURE_MISMATCH", $"Case '{caseId}' belongs to fixture '{actualFixture.Id}', not selected fixture '{fixtureId}'.");
+            throw new AuthoringException("CASE_NOT_FOUND", $"Case '{caseId}' does not exist in fixture '{fixtureId}'.");
+        }
+        if (!string.Equals(selectedCase.FixtureId, fixture.Id, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("CASE_FIXTURE_MISMATCH", $"Case '{caseId}' metadata does not belong to selected fixture '{fixtureId}'.");
+        var registeredSource = inspection.DataSources.SingleOrDefault(source =>
+            string.Equals(source.Id, draft.DataSource.NativeId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AuthoringException("DATA_SOURCE_NOT_FOUND", $"Data source '{draft.DataSource.NativeId}' is not registered in project version '{version}'.", property: "dataSource.nativeId");
+        if (!string.Equals(nativeInput.Fixtures[0].Tests[0].DataSource, registeredSource.Id, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("SPEC_DATA_SOURCE_MISMATCH", "Native input data source must match the Markdown-selected registered source.", property: "fixtures[0].tests[0].dataSource");
+
+        var caseRoot = Path.Combine(Path.GetFullPath(projectDirectory), version, "TestCases", fixtureId, caseId);
+        var caseProcessPath = Path.Combine(caseRoot, caseId + ".proc");
+        if (!File.Exists(caseProcessPath))
+            throw new AuthoringException("TEST_INVALID", $"Case '{caseId}' has no native process file.");
+        var caseMetadataPath = Path.Combine(caseRoot, caseId + ".test");
+        if (!File.Exists(caseMetadataPath))
+            throw new AuthoringException("TEST_INVALID", $"Case '{caseId}' has no native metadata file.");
+        var nativeMetadata = new NativeSerializer().Deserialize<Pixel.Automation.Core.TestData.TestCase>(caseMetadataPath);
+        if (!string.Equals(nativeMetadata.TestCaseId, selectedCase.Id, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(nativeMetadata.FixtureId, fixture.Id, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("CASE_FIXTURE_MISMATCH", $"Case '{caseId}' native metadata does not belong to selected fixture '{fixtureId}'.");
+        if (string.IsNullOrWhiteSpace(nativeMetadata.ScriptFile) || Path.IsPathRooted(nativeMetadata.ScriptFile))
+            throw new AuthoringException("CASE_INITIALIZATION_INVALID", $"Case '{caseId}' does not reference a safe initialization script.");
+        var versionRoot = Path.GetFullPath(Path.Combine(Path.GetFullPath(projectDirectory), version));
+        var initializationPath = Path.GetFullPath(Path.Combine(versionRoot, nativeMetadata.ScriptFile.Replace('/', Path.DirectorySeparatorChar)));
+        var relativeInitializationPath = Path.GetRelativePath(versionRoot, initializationPath);
+        if (relativeInitializationPath == ".." || relativeInitializationPath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            Path.IsPathRooted(relativeInitializationPath))
+            throw new AuthoringException("CASE_INITIALIZATION_INVALID", $"Case '{caseId}' initialization script points outside its native project version.");
+        ApplicationAuthoringService.ValidateNoLinks(initializationPath);
+        if (!File.Exists(initializationPath))
+            throw new AuthoringException("CASE_INITIALIZATION_MISSING", $"Case '{caseId}' initialization script '{nativeMetadata.ScriptFile}' is missing.");
+        if (!string.IsNullOrWhiteSpace(File.ReadAllText(initializationPath)))
+            throw new AuthoringException("CASE_NOT_EMPTY", $"Case '{caseId}' already contains initialization script content.");
+        var nativeCaseRoot = new NativeSerializer().Deserialize<Entity>(caseProcessPath);
+        if (nativeCaseRoot.Entities.Any() || nativeCaseRoot.Components.Count != 0)
+            throw new AuthoringException("CASE_NOT_EMPTY", $"Case '{caseId}' already contains native workflow content.");
+
+        var existingName = selectedCase.Name;
+        var requestedName = nativeInput.Fixtures[0].Tests[0].Name;
+        var proposedName = string.IsNullOrWhiteSpace(requestedName) ? existingName : requestedName;
+        var proposed = NormalizeAttachmentInput(nativeInput, nativeInput.Fixtures[0], draft.Title,
+            registeredSource.Id, proposedName);
+        var stagedInspection = (ProjectInspection?)null;
+        var nativePlan = appendPlanner.PlanAttachCase(projectDirectory, version, fixtureId, caseId,
+            draft.SpecificationKey!, proposed, context,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [registeredSource.Id] = registeredSource.Id },
+            stagedProject => stagedInspection = new ProjectInspectionService().Inspect(stagedProject, version));
+        if (!string.Equals(nativePlan.BaseRevision, inspection.Revision, StringComparison.Ordinal))
+            throw new AuthoringException("STALE_REVISION", "The project changed while attachment planning was validating its selected case. Create a new plan.");
+        if (!string.Equals(nativePlan.ExistingFixtureId, fixtureId, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(nativePlan.TestId, caseId, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", "Native planning changed the selected fixture or case identity.");
+        if (stagedInspection is null)
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", "Native staging did not return an inspection of the proposed case.");
+        var stagedFixture = stagedInspection.Fixtures.SingleOrDefault(item => string.Equals(item.Id, fixtureId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", "The staged workflow no longer contains the selected fixture.");
+        var stagedCase = stagedFixture.Cases.SingleOrDefault(item => string.Equals(item.Id, caseId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", "The staged workflow no longer contains the selected case.");
+        if (!string.Equals(stagedCase.Name, proposedName, StringComparison.Ordinal))
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", $"The staged case name '{stagedCase.Name}' does not match proposed name '{proposedName}'.");
+        if (!string.Equals(stagedCase.DataSourceId, registeredSource.Id, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_INVALID", $"The staged case data source '{stagedCase.DataSourceId}' does not match selected source '{registeredSource.Id}'.");
+
+        static IEnumerable<StepSpec> FlattenSteps(IEnumerable<StepSpec> steps)
+        {
+            foreach (var step in steps)
+            {
+                yield return step;
+                foreach (var nested in FlattenSteps(step.Slots.Values.SelectMany(slot => slot))) yield return nested;
+            }
+        }
+        var workflowUses = new HashSet<(string StepKey, string ApplicationId, string ControlId)>();
+        foreach (var step in FlattenSteps(proposed.Fixtures[0].Tests[0].Steps))
+        {
+            var bindingStepKey = string.IsNullOrWhiteSpace(step.ScenarioStepKey) ? step.Key : step.ScenarioStepKey;
+            if (step.Control is not null)
+            {
+                var control = context.Control(step.Control);
+                workflowUses.Add((bindingStepKey, control.ApplicationId.ToUpperInvariant(), control.Id.ToUpperInvariant()));
+            }
+            foreach (var controlPath in step.ControlPath)
+            {
+                var control = context.Control(controlPath.Resource);
+                workflowUses.Add((bindingStepKey, control.ApplicationId.ToUpperInvariant(), control.Id.ToUpperInvariant()));
+            }
+        }
+        var markdownUses = new HashSet<(string StepKey, string ApplicationId, string ControlId)>();
+        foreach (var application in draft.Applications ?? [])
+        foreach (var binding in application.Controls)
+        foreach (var stepKey in binding.UsedByStepKeys)
+            markdownUses.Add((stepKey, application.NativeApplicationId.ToUpperInvariant(), binding.NativeControlId.ToUpperInvariant()));
+        if (!markdownUses.SetEquals(workflowUses))
+            throw new AuthoringException("CASE_CONTROL_BINDING_MISMATCH",
+                "Markdown control IDs and step bindings must match the controls used by the proposed native workflow.");
+
+        var actualUsedControls = stagedCase.Controls.Select(control =>
+            (ApplicationId: control.ApplicationId.ToUpperInvariant(), ControlId: control.ControlId.ToUpperInvariant()))
+            .ToHashSet();
+        var reviewedControls = markdownUses.Select(use => (ApplicationId: use.ApplicationId, ControlId: use.ControlId)).ToHashSet();
+        if (!actualUsedControls.SetEquals(reviewedControls))
+            throw new AuthoringException("CASE_CONTROL_BINDING_MISMATCH",
+                "Markdown control IDs do not match the stable control IDs present in the staged native workflow.");
+
+        var pins = new List<ResolvedAttachmentControlPin>();
+        foreach (var usedControl in actualUsedControls.OrderBy(control => control.ApplicationId, StringComparer.Ordinal)
+                     .ThenBy(control => control.ControlId, StringComparer.Ordinal))
+        {
+            var stagedPin = stagedInspection.ControlPins.SingleOrDefault(pin =>
+                string.Equals(pin.ApplicationId, usedControl.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(pin.ControlId, usedControl.ControlId, StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(stagedPin?.Version))
+                throw new AuthoringException("CONTROL_PIN_NOT_FOUND", $"Staged workflow control '{usedControl.ControlId}' has no resolved project version pin.");
+            var existingPin = inspection.ControlPins.SingleOrDefault(pin =>
+                string.Equals(pin.ApplicationId, usedControl.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(pin.ControlId, usedControl.ControlId, StringComparison.OrdinalIgnoreCase));
+            var disposition = existingPin is null ? "add" : "existing";
+            foreach (var binding in (draft.Applications ?? []).SelectMany(app => app.Controls
+                         .Where(item => string.Equals(app.NativeApplicationId, usedControl.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(item.NativeControlId, usedControl.ControlId, StringComparison.OrdinalIgnoreCase))))
+                pins.Add(new(binding.LogicalKey, binding.Label, stagedPin.ApplicationId, stagedPin.ControlId,
+                    existingPin?.Version, stagedPin.Version, disposition));
+        }
+        var markdownRoot = $"{version}/Specifications/Fixtures/{fixtureId}/Cases/{caseId}";
+        var editablePath = markdownRoot + "/editable.md";
+        var appliedPath = markdownRoot + "/applied.md";
+        var projectRoot = Path.GetFullPath(projectDirectory);
+        AppendFileChange MarkdownChange(string path) => new(path,
+            File.Exists(Path.Combine(projectRoot, path.Replace('/', Path.DirectorySeparatorChar))) ? "update" : "add");
+        return new CaseSpecificationAttachmentPlan(1, nativePlan.ProjectDirectory, nativePlan.ProjectId, nativePlan.Version,
+            nativePlan.BaseRevision, nativePlan.RequestHash, fixtureId, caseId, existingName, proposedName,
+            !string.IsNullOrWhiteSpace(requestedName) && !string.Equals(existingName, proposedName, StringComparison.Ordinal),
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))), proposed.Fixtures[0].Tests[0],
+            registeredSource, pins, nativePlan.Changes.ToArray(), [MarkdownChange(editablePath), MarkdownChange(appliedPath)],
+            editablePath, appliedPath, nativePlan);
+    }
+
+    /// <summary>Applies an approved attachment to its existing empty native case in one recoverable transaction.</summary>
+    public CaseSpecificationAttachmentPlan ApplyAttachCase(string projectDirectory, string version, string fixtureId,
+        string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
+        CaseSpecificationAttachmentPlan approved, string fileName = "<case-specification>") =>
+        ApplyAttachCaseCore(projectDirectory, version, fixtureId, caseId, enrichedMarkdown, nativeInput, context,
+            approved, fileName, null);
+
+    internal CaseSpecificationAttachmentPlan ApplyAttachCaseWithPublicationHook(string projectDirectory, string version,
+        string fixtureId, string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
+        CaseSpecificationAttachmentPlan approved, Action<int> afterPublish, string fileName = "<case-specification>") =>
+        ApplyAttachCaseCore(projectDirectory, version, fixtureId, caseId, enrichedMarkdown, nativeInput, context,
+            approved, fileName, afterPublish);
+
+    private CaseSpecificationAttachmentPlan ApplyAttachCaseCore(string projectDirectory, string version, string fixtureId,
+        string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
+        CaseSpecificationAttachmentPlan approved, string fileName, Action<int>? afterPublish)
+    {
+        if (approved is null)
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_REQUIRED", "An approved attachment plan is required.", property: "plan");
+        var current = PlanAttachCase(projectDirectory, version, fixtureId, caseId, enrichedMarkdown, nativeInput, context, fileName);
+        if (!string.Equals(SpecJson.Serialize(current), SpecJson.Serialize(approved), StringComparison.Ordinal))
+            throw new AuthoringException("CASE_ATTACHMENT_PLAN_MISMATCH", "The approved attachment differs from the current proposal. Create a new plan.");
+        var markdownWrites = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [approved.EditableMarkdownPath] = enrichedMarkdown,
+            [approved.AppliedSnapshotPath] = enrichedMarkdown
+        };
+        var normalizedInput = NormalizeAttachmentInput(nativeInput, nativeInput.Fixtures![0],
+            MarkdownDraftReader.ReadEnriched(enrichedMarkdown, fileName).Title,
+            approved.SelectedDataSource.Id, approved.ProposedWorkflow.Name);
+        appendPlanner.ApplyAttachCase(projectDirectory, version, fixtureId, caseId, approved.ProposedWorkflow.Key, normalizedInput,
+            context, approved.NativePlan,
+            new Dictionary<string, string>(StringComparer.Ordinal) { [approved.SelectedDataSource.Id] = approved.SelectedDataSource.Id },
+            markdownWrites, afterPublish,
+            lockedProject => ValidateAttachmentCaseEmpty(lockedProject, version, fixtureId, caseId),
+            stagedPlan =>
+            {
+                var nativeOnly = stagedPlan with
+                {
+                    Changes = stagedPlan.Changes.Where(change => change.Path != approved.EditableMarkdownPath &&
+                        change.Path != approved.AppliedSnapshotPath).ToArray()
+                };
+                if (!string.Equals(SpecJson.Serialize(nativeOnly), SpecJson.Serialize(approved.NativePlan), StringComparison.Ordinal))
+                    throw new AuthoringException("CASE_ATTACHMENT_PLAN_MISMATCH", "The staged native writes differ from the approved attachment.");
+            });
+        return current;
+    }
+
+    private static void ValidateAttachmentCaseEmpty(string project, string version, string fixtureId, string caseId)
+    {
+        var caseRoot = Path.Combine(project, version, "TestCases", fixtureId, caseId);
+        var metadataPath = Path.Combine(caseRoot, caseId + ".test");
+        var processPath = Path.Combine(caseRoot, caseId + ".proc");
+        if (!File.Exists(metadataPath) || !File.Exists(processPath))
+            throw new AuthoringException("TEST_INVALID", $"Case '{caseId}' is missing native metadata or process data.");
+        var metadata = new NativeSerializer().Deserialize<Pixel.Automation.Core.TestData.TestCase>(metadataPath);
+        if (!string.Equals(metadata.FixtureId, fixtureId, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(metadata.TestCaseId, caseId, StringComparison.OrdinalIgnoreCase))
+            throw new AuthoringException("CASE_FIXTURE_MISMATCH", $"Case '{caseId}' does not belong to fixture '{fixtureId}'.");
+        if (string.IsNullOrWhiteSpace(metadata.ScriptFile) || Path.IsPathRooted(metadata.ScriptFile))
+            throw new AuthoringException("CASE_INITIALIZATION_INVALID", $"Case '{caseId}' does not reference a safe initialization script.");
+        var versionRoot = Path.GetFullPath(Path.Combine(project, version));
+        var script = Path.GetFullPath(Path.Combine(versionRoot, metadata.ScriptFile.Replace('/', Path.DirectorySeparatorChar)));
+        var relative = Path.GetRelativePath(versionRoot, script);
+        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
+            throw new AuthoringException("CASE_INITIALIZATION_INVALID", $"Case '{caseId}' initialization script points outside its native project version.");
+        ApplicationAuthoringService.ValidateNoLinks(script);
+        if (!File.Exists(script)) throw new AuthoringException("CASE_INITIALIZATION_MISSING", $"Case '{caseId}' initialization script is missing.");
+        var process = new NativeSerializer().Deserialize<Entity>(processPath);
+        if (!string.IsNullOrWhiteSpace(File.ReadAllText(script)) || process.Entities.Any() || process.Components.Count != 0)
+            throw new AuthoringException("CASE_NOT_EMPTY", $"Case '{caseId}' is no longer empty.");
+    }
 
     internal CaseSpecificationPlan PlanCaseAndObserveStaging(string projectDirectory, string version, string fixtureId,
         string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context, Action<string> stagedProjectObserver,
@@ -373,6 +630,18 @@ public sealed class FixtureSpecificationPlanner
             PreviousScenarioChecks = source.PreviousScenarioChecks,
             AcknowledgeMissingScenarioBaseline = source.AcknowledgeMissingScenarioBaseline
         };
+    }
+
+    private static AutomationSpec NormalizeAttachmentInput(AutomationSpec source, FixtureSpec fixture,
+        string markdownTitle, string registeredDataSourceId, string proposedName)
+    {
+        var normalized = CopyCaseForPlanning(source, fixture, markdownTitle, registeredDataSourceId);
+        // Attachment normalization acknowledges that no prior workflow was authored
+        // for an unbound manual case. Stage still derives ScenarioBaselineAcknowledged
+        // separately, so a usable saved check baseline can make that flag false.
+        normalized.AcknowledgeMissingScenarioBaseline = true;
+        normalized.Fixtures[0].Tests[0].Name = proposedName;
+        return normalized;
     }
 
     private static string FixtureIdFromNativePath(string path, string version)
