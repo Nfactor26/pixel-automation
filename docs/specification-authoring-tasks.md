@@ -268,3 +268,80 @@ dotnet test src/Unit.Tests/Pixel.Automation.Authoring.Tests/Pixel.Automation.Aut
 `git diff --check` passed. No commit was created; M2-E3 is ready for final Sol review, and M3 remains pending.
 
 **Sol final M2 review · Signed off.** Reviewed the uncommitted changes on `be461b07` with CLI blob `52729c4c`, verifier blob `02388457`, and regression blob `8cade0c0`. The verifier accepts the Designer `TestCase` root tag and still checks the native fixture and case IDs against the path. The focused rerun passed **13 tests, with 0 failures and 0 skips**. The retained inspection and readback reports confirm that the existing case ID survives attachment and the Designer rename. The before and after catalogs show `Search Box` becoming `Search Bar` under the same control ID, and both cases report the central pin `1.0`. The four live Markdown hashes match the recorded pre-rename hashes and the approved input files. Proceed to the first M3 checkpoint for scoped case-edit planning.
+
+## M3 checkpoint and session handoff
+
+Start with M3-A1 only. Each Luna session takes one row, records its diff or commit, test commands, results, and any remaining checks, then stops for Sol review. The acceptance criteria below define the evidence for each review. M4 begins after final M3 sign-off.
+
+| Checkpoint | Status | Deliverable |
+| --- | --- | --- |
+| M3-A1 | Ready | Case baseline format and readback |
+| M3-A2 | Pending | Capture the baseline on case creation and attachment |
+| M3-B1 | Pending | Read-only three-way case edit plan |
+| M3-B2 | Pending | Transactional scoped case apply |
+| M3-B3 | Pending | Explicit case regeneration |
+| M3-B4 | Pending | Case edit CLI and fresh-session verification |
+| M3-C1 | Pending | Fixture lifecycle baseline capture and readback |
+| M3-C2 | Pending | Read-only plan for one fixture lifecycle scope |
+| M3-C3 | Pending | Transactional fixture lifecycle apply |
+| M3-C4 | Pending | Fixture CLI, runner verification, and final M3 review |
+
+### M3-A1 · Define and read the case baseline
+
+Define a versioned native workflow baseline stored beside the case specification, outside `Temp`. Associate it with the native project version, fixture and case IDs, and the exact `applied.md` revision. Represent stable specification step keys, their native component ownership, and the native content and ordering needed to detect an overlapping edit. Reuse existing provenance where it provides these associations. Implement library readback with a hand-built test baseline. Production capture belongs to A2 and edit planning belongs to B1.
+
+**Acceptance.** A fresh reader resolves the baseline by native IDs after a case display-name change. It returns the saved content even when the live process has changed. An M2 case without the new baseline reports it as missing. Wrong ownership, an incompatible baseline version, or a mismatched applied Markdown digest gives an actionable diagnostic. All reads leave the project snapshot unchanged.
+
+### M3-A2 · Capture the case baseline on create and attach
+
+Wire the A1 format into the existing case creation and attachment transactions. Capture the generated native case from staging and publish its baseline with both Markdown documents and the native workflow. Existing M2 cases keep their missing-baseline status until a qualifying approved apply records a baseline.
+
+**Acceptance.** Create one case and attach one manually created case. In a fresh reader, each baseline matches the exact approved Markdown and staged native step associations. A stale approval or interruption after publication starts leaves the prior files intact and adds no baseline for an unsuccessful apply. Existing M2 case CLI flows still pass.
+
+### M3-B1 · Plan one scoped case edit
+
+Build a library planner for one existing case. Compare the last applied Markdown and native baseline, the revised enriched spec and proposed workflow, and the live case. Reuse M1's step matching. Use stable keys and native ownership to identify the affected step and distinguish live edits outside its scope from overlap or ambiguous ownership. Emit a review with the target IDs, project revision, the proposed step and write scope, old and new check expectations, and the data source and resolved pins used by the change. Apply belongs to B2.
+
+**Acceptance.** Replace one spec step while retaining an unrelated Designer change and an unmapped native component in the staged proposal. Editing the same native step in Designer produces a conflict with the affected key and both changes. A changed expected value is visible in review. Missing baseline and ambiguous ownership yield diagnostics and no approvable scoped plan. Each scenario leaves the project snapshot unchanged.
+
+### M3-B2 · Apply the scoped case edit
+
+Apply an approved B1 plan under the project write lock. Revalidate the revision, baseline, approved Markdown and workflow, resolved bindings, and staged write scope. Publish the scoped native edit, approved Markdown, and the updated baseline in the existing recoverable transaction. Full case replacement belongs to B3.
+
+**Acceptance.** Apply the one-step proposal and read back the same native case ID, the intended changed step, the unrelated Designer edit, and the advanced baseline in a fresh reader. Sibling case files and native content outside the approved scope have matching before and after hashes. An unresolved overlap, altered or stale approval, and interruption after native and specification publication starts each leave the original project and baseline intact.
+
+### M3-B3 · Add explicit full-case regeneration
+
+Add a separate library plan and apply operation for intentionally replacing the workflow of one existing case. Show the replacement scope and any existing native content that would be removed. If the baseline is missing, show the available stored Markdown and live native evidence, and bind approval to the explicit replacement. Reuse the B2 transaction and baseline publication.
+
+**Acceptance.** A baseline-less case can be regenerated only with approval for that exact replacement. A scoped edit approval cannot authorize regeneration. A successful replacement keeps the native case ID and sibling cases, and writes a baseline usable by B1. A changed expectation appears in review, and stale or altered replacement approval leaves the project unchanged.
+
+### M3-B4 · Expose case operations and verify across sessions
+
+Expose the approved case operations through the CLI. Use explicit native fixture and case IDs, a saved approval, and the M2 diagnostics and report handling conventions. Exercise the scoped edit through separate plan and apply processes, then use the existing local runner on the selected case.
+
+**Acceptance.** Create a baseline-backed case, make an unrelated edit in Designer, and update one specification step from a fresh CLI process. Read back the same case ID, the preserved Designer edit, unchanged sibling cases, and the approved expectation. Show the overlap diagnostic on an independent conflicting edit. Verify regeneration is an explicit CLI operation and record the scoped case's run result, data rows, and check outcome.
+
+### M3-C1 · Capture and read fixture lifecycle baselines
+
+Extend the baseline store to fixture lifecycle workflows. Record each of the four lifecycle scopes separately and bind them to the native fixture and applied fixture Markdown. Capture the baseline when creating a fixture specification through the existing transaction. Lifecycle edit planning belongs to C2.
+
+**Acceptance.** Create a fixture with once-per-fixture and per-row hooks. A fresh reader distinguishes all four saved scopes, including empty scopes, and resolves their stable step keys and native ownership. A legacy M2 fixture reports a missing baseline. An interrupted fixture creation restores the prior project state, including the native fixture list, Markdown destinations, and baseline destination.
+
+### M3-C2 · Plan one fixture lifecycle scope
+
+Build a read-only library plan that selects a fixture by native ID and targets one lifecycle scope. Compare the saved, revised, and live scope, and show proposed writes, control pins, scope, execution frequency, and the affected case IDs and names. Use the existing review rules for changed expectations and overlapping Designer edits.
+
+**Acceptance.** Exercise a once-per-fixture plan and a per-row plan with two cases in the fixture. Both cases appear in the impact review. A Designer edit in another lifecycle scope is preserved in the staged proposal. An overlapping change identifies the affected scope and step and blocks the plan pending a decision. The live project and case workflows stay unchanged during planning.
+
+### M3-C3 · Apply the fixture lifecycle edit
+
+Revalidate the approved C2 scope and affected cases under the project write lock. Publish the targeted native lifecycle change, fixture Markdown, and updated fixture baseline through the recoverable transaction.
+
+**Acceptance.** Apply a lifecycle edit and read back the changed native steps in the selected scope under the same fixture ID. Other lifecycle scopes and case workflows retain their prior content. A changed affected-case list or revision invalidates approval. An interruption after both native and specification writes have landed restores the prior project snapshot and fixture baseline.
+
+### M3-C4 · Expose fixture editing and verify M3 in the runner
+
+Expose the fixture lifecycle plan and apply through the CLI with explicit fixture ID and scope. Verify the saved approval across separate processes. Run all affected cases with enough rows to distinguish once-per-fixture from per-row behavior.
+
+**Acceptance.** Record the chosen scopes, affected case IDs, actual case and row counts, and setup and teardown observations. The runner evidence shows a once-per-fixture hook firing once for the fixture and a per-row hook firing for each executed row. Run the focused authoring regression suite and hand off the case-edit, overlap, and fixture-lifecycle evidence for final M3 review.

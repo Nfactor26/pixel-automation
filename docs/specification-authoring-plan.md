@@ -50,6 +50,8 @@ Add read-only inspection of native fixtures, cases, lifecycle, data sources, bin
 
 ### M3 · Edit cases and fixture lifecycles safely
 
+Follow the [M3 checkpoint queue and acceptance criteria](specification-authoring-tasks.md#m3-checkpoint-and-session-handoff), starting with M3-A1.
+
 Persist the last applied baseline. Add scoped case edits and a separate fixture lifecycle plan. Make full regeneration explicit for populated items. Reuse the existing apply and runner flows. Show fixture impact before approval.
 
 **Acceptance.** Make an unrelated Designer edit and update one spec step in a fresh session. Preserve the native case ID, the Designer edit, and sibling cases. An overlapping edit prompts for a decision. A changed expectation is visible at review. A fixture lifecycle edit shows the affected cases and verifies both once-per-fixture and per-row behavior.
