@@ -25,10 +25,16 @@ Pixel local authoring
  spec-read --project DIR --version VERSION --fixture-id ID [--case-id ID] --out FILE
  fixture-spec-plan --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --out FILE
  fixture-spec-apply --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
+ fixture-lifecycle-plan --project DIR --version VERSION --fixture-id ID --scope SCOPE --markdown FILE --spec FILE --context DIR --out FILE
+ fixture-lifecycle-apply --project DIR --version VERSION --fixture-id ID --scope SCOPE --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  case-spec-plan --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --out FILE
  case-spec-apply --project DIR --version VERSION --fixture-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  case-attach-plan --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --out FILE
  case-attach-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
+ case-edit-plan --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --out FILE
+ case-edit-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
+ case-regenerate-plan --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --out FILE
+ case-regenerate-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  verify --project DIR [--context DIR] --out DIR
 run-local --project DIR --version VERSION [--fixture ID_OR_NAME] [--case ID_OR_NAME] --runner DIR [--applications INVENTORY] --workspace NEW_DIR --out RESULT.json
 Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
@@ -64,10 +70,14 @@ run-local copies the selected project version and runner into an isolated worksp
         "spec-read" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--out" },
         "fixture-spec-plan" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--out" },
         "fixture-spec-apply" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--plan", "--out" },
+        "fixture-lifecycle-plan" => new[] { "--project", "--version", "--fixture-id", "--scope", "--markdown", "--spec", "--context", "--out" },
+        "fixture-lifecycle-apply" => new[] { "--project", "--version", "--fixture-id", "--scope", "--markdown", "--spec", "--context", "--plan", "--out" },
         "case-spec-plan" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--out" },
         "case-spec-apply" => new[] { "--project", "--version", "--fixture-id", "--markdown", "--spec", "--context", "--plan", "--out" },
         "case-attach-plan" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--out" },
         "case-attach-apply" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--plan", "--out" },
+        "case-edit-plan" or "case-regenerate-plan" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--out" },
+        "case-edit-apply" or "case-regenerate-apply" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--plan", "--out" },
         "verify" => new[] { "--project", "--context", "--out" },
         "run-local" => new[] { "--project", "--version", "--fixture", "--case", "--runner", "--applications", "--workspace", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
@@ -328,6 +338,89 @@ run-local copies the selected project version and runner into an isolated worksp
             throw;
         }
     }
+    if (command is "fixture-lifecycle-plan" or "fixture-lifecycle-apply")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Fixture lifecycle output must be a new, unlinked file outside the selected project.");
+        var projectRoot = NormalizeOutputDirectory(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Fixture lifecycle output must be outside the selected project.");
+        ApplicationAuthoringService.ValidateNoLinks(projectRoot);
+        var fixtureId = Required("fixture-id");
+        var scope = Required("scope");
+        var version = Required("version");
+        var markdown = File.ReadAllText(Required("markdown"));
+        var workflow = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var applying = command == "fixture-lifecycle-apply";
+        var approved = applying ? SpecJson.Read<FixtureLifecycleEditPlan>(Required("plan")) : null;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        using var lifecycleReport = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        FixtureLifecycleEditPlan? committed = null;
+        FixtureLifecycleEditPlan result;
+        try
+        {
+            var planner = new FixtureLifecyclePlanner();
+            result = applying
+                ? planner.Apply(projectRoot, version, fixtureId, scope, markdown, workflow, context, approved!, Required("markdown"))
+                : planner.Plan(projectRoot, version, fixtureId, scope, markdown, workflow, context, Required("markdown"));
+            if (applying) committed = result;
+            if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_FIXTURE_LIFECYCLE_REPORT_WRITE") == "1")
+                throw new IOException("Injected fixture lifecycle report write failure.");
+            JsonSerializer.Serialize(lifecycleReport, result, SpecJson.Options);
+            lifecycleReport.Flush(flushToDisk: true);
+            lifecycleReport.Dispose();
+        }
+        catch (Exception ex) when (committed is not null)
+        {
+            try { lifecycleReport.Dispose(); } catch { }
+            try { if (File.Exists(output)) File.Delete(output); } catch { }
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "FIXTURE_LIFECYCLE_APPLIED_REPORT_FAILED", outcome = "committed",
+                message = $"Lifecycle scope '{scope}' was committed for fixture {fixtureId}, but report '{output}' could not be published: {ex.Message}",
+                fixtureId, scope,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{version}\" --fixture-id \"{fixtureId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        catch (MarkdownDraftException ex)
+        {
+            lifecycleReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            Console.Error.WriteLine(JsonSerializer.Serialize(new AuthoringDiagnostic("SPECIFICATION_INVALID", command, ex.Message,
+                File: ex.File, Line: ex.Line), SpecJson.Options));
+            return 2;
+        }
+        catch
+        {
+            lifecycleReport.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            throw;
+        }
+        try
+        {
+            if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_FIXTURE_LIFECYCLE_STDOUT") == "1")
+                throw new IOException("Injected fixture lifecycle summary output failure.");
+            Console.WriteLine($"{(applying ? "Applied" : "Planned")} fixture lifecycle scope '{scope}' for fixture {fixtureId}, project {result.ProjectId} version {version}.");
+        }
+        catch (Exception ex) when (committed is not null)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = "FIXTURE_LIFECYCLE_APPLIED_SUMMARY_FAILED", outcome = "committed",
+                message = $"Lifecycle scope '{scope}' was committed for fixture {fixtureId}; its report was published at '{output}', but the console summary failed: {ex.Message}",
+                fixtureId, scope, reportPath = output,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{version}\" --fixture-id \"{fixtureId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        return 0;
+    }
     if (command is "case-spec-plan" or "case-spec-apply")
     {
         var requestedProject = Required("project");
@@ -497,6 +590,127 @@ run-local copies the selected project version and runner into an isolated worksp
                 caseId = committed.CaseId,
                 reportPath = output,
                 readback = $"spec-read --project \"{projectRoot}\" --version \"{committed.Version}\" --fixture-id \"{committed.FixtureId}\" --case-id \"{committed.CaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        return 0;
+    }
+    if (command is "case-edit-plan" or "case-edit-apply" or "case-regenerate-plan" or "case-regenerate-apply")
+    {
+        var requestedProject = Required("project");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(requestedProject))
+            throw new AuthoringException("PROJECT_INVALID", "Specify the native project directory using a standard Windows path.");
+        if (!ReportPathGuard.HasSafeWindowsSpelling(outDirectory!) || ReportPathGuard.HasFileInParentChain(output) ||
+            ReportPathGuard.HasLinkInPath(output) || ReportPathGuard.HasMultipleHardLinks(output) || File.Exists(output) || Directory.Exists(output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case operation output must be a new, unlinked file outside the selected project.");
+        var projectRoot = NormalizeOutputDirectory(requestedProject);
+        if (PathsOverlap(projectRoot, output))
+            throw new AuthoringException("REPORT_DESTINATION_INVALID", "Case operation output must be outside the selected project.");
+        ApplicationAuthoringService.ValidateNoLinks(projectRoot);
+        var fixtureId = Required("fixture-id");
+        var caseId = Required("case-id");
+        var version = Required("version");
+        var markdown = File.ReadAllText(Required("markdown"));
+        var workflow = SpecJson.Read<AutomationSpec>(Required("spec"));
+        var context = SpecJson.Read<AuthoringContext>(Path.Combine(Required("context"), "context.json"));
+        var isRegeneration = command.StartsWith("case-regenerate-", StringComparison.Ordinal);
+        var applying = command.EndsWith("-apply", StringComparison.Ordinal);
+        CaseEditPlan? approvedEdit = null;
+        CaseRegenerationPlan? approvedRegeneration = null;
+        if (applying)
+        {
+            using var approvalDocument = JsonDocument.Parse(File.ReadAllText(Required("plan")));
+            var operation = approvalDocument.RootElement.TryGetProperty("operation", out var operationValue) &&
+                operationValue.ValueKind == JsonValueKind.String ? operationValue.GetString() : null;
+            var expectedOperation = isRegeneration ? "case-regeneration" : "scoped-edit";
+            if (!string.Equals(operation, expectedOperation, StringComparison.Ordinal))
+                throw new AuthoringException(isRegeneration ? "CASE_REGENERATION_APPROVAL_REQUIRED" : "CASE_EDIT_PLAN_REQUIRED",
+                    $"'{command}' requires a saved '{expectedOperation}' approval.");
+            if (isRegeneration) approvedRegeneration = SpecJson.Read<CaseRegenerationPlan>(Required("plan"));
+            else approvedEdit = SpecJson.Read<CaseEditPlan>(Required("plan"));
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        using var reportStream = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        object result;
+        string? committedCaseId = null;
+        string? committedVersion = null;
+        try
+        {
+            if (isRegeneration)
+            {
+                var planner = new CaseRegenerationPlanner();
+                var regeneration = applying
+                    ? planner.ApplyRegeneration(projectRoot, version, fixtureId, caseId, markdown, workflow, context, approvedRegeneration!)
+                    : planner.PlanRegeneration(projectRoot, version, fixtureId, caseId, markdown, workflow, context, Required("markdown"));
+                result = regeneration;
+                if (applying) { committedCaseId = regeneration.CaseId; committedVersion = regeneration.Version; }
+            }
+            else
+            {
+                var planner = new CaseEditPlanner();
+                var edit = applying
+                    ? planner.Apply(projectRoot, version, fixtureId, caseId, markdown, workflow, context, approvedEdit!)
+                    : planner.Plan(projectRoot, version, fixtureId, caseId, markdown, workflow, context, Required("markdown"));
+                result = edit;
+                if (applying) { committedCaseId = edit.CaseId; committedVersion = edit.Version; }
+            }
+            var reportFailureSwitch = isRegeneration
+                ? "PIXEL_AUTHORING_TEST_FAIL_CASE_REGENERATION_REPORT_WRITE"
+                : "PIXEL_AUTHORING_TEST_FAIL_CASE_EDIT_REPORT_WRITE";
+            if (committedCaseId is not null && Environment.GetEnvironmentVariable(reportFailureSwitch) == "1")
+                throw new IOException("Injected case operation report write failure.");
+            JsonSerializer.Serialize(reportStream, result, SpecJson.Options);
+            reportStream.Flush(flushToDisk: true);
+        }
+        catch (Exception ex) when (committedCaseId is not null)
+        {
+            try { reportStream.Dispose(); } catch { }
+            try { if (File.Exists(output)) File.Delete(output); } catch { }
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = isRegeneration ? "CASE_REGENERATION_APPLIED_REPORT_FAILED" : "CASE_EDIT_APPLIED_REPORT_FAILED",
+                outcome = "committed",
+                message = $"Case {committedCaseId} was committed in fixture {fixtureId}, but report '{output}' could not be published: {ex.Message}",
+                fixtureId,
+                caseId = committedCaseId,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committedVersion}\" --fixture-id \"{fixtureId}\" --case-id \"{committedCaseId}\" --out <new-report-file>"
+            }, SpecJson.Options));
+            return 1;
+        }
+        catch (MarkdownDraftException ex)
+        {
+            reportStream.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            var diagnostic = new AuthoringDiagnostic("SPECIFICATION_INVALID", command, ex.Message, File: ex.File, Line: ex.Line);
+            Console.Error.WriteLine(JsonSerializer.Serialize(diagnostic, SpecJson.Options));
+            return 2;
+        }
+        catch
+        {
+            reportStream.Dispose();
+            if (File.Exists(output)) File.Delete(output);
+            throw;
+        }
+        try
+        {
+            var summaryFailureSwitch = isRegeneration
+                ? "PIXEL_AUTHORING_TEST_FAIL_CASE_REGENERATION_STDOUT"
+                : "PIXEL_AUTHORING_TEST_FAIL_CASE_EDIT_STDOUT";
+            if (committedCaseId is not null && Environment.GetEnvironmentVariable(summaryFailureSwitch) == "1")
+                throw new IOException("Injected case operation summary output failure.");
+            Console.WriteLine($"{(applying ? "Applied" : "Planned")} {(isRegeneration ? "full-case regeneration" : "scoped case edit")} for case {caseId} in fixture {fixtureId}, project {projectRoot} version {version}.");
+        }
+        catch (Exception ex) when (committedCaseId is not null)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                code = isRegeneration ? "CASE_REGENERATION_APPLIED_SUMMARY_FAILED" : "CASE_EDIT_APPLIED_SUMMARY_FAILED",
+                outcome = "committed",
+                message = $"Case {committedCaseId} was committed in fixture {fixtureId}; its report was published at '{output}', but the console summary failed: {ex.Message}",
+                fixtureId,
+                caseId = committedCaseId,
+                reportPath = output,
+                readback = $"spec-read --project \"{projectRoot}\" --version \"{committedVersion}\" --fixture-id \"{fixtureId}\" --case-id \"{committedCaseId}\" --out <new-report-file>"
             }, SpecJson.Options));
             return 1;
         }

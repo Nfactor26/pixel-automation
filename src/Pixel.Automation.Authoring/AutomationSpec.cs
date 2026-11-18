@@ -143,8 +143,9 @@ public sealed record StepOrigin(string ComponentId, List<string> InstructionIds,
 public sealed class AuthoringException : Exception
 {
     public AuthoringDiagnostic Diagnostic { get; }
-    public AuthoringException(string code, string message, string? step = null, string? property = null)
-        : base(message) => Diagnostic = new(code, "authoring", message, step, property);
+    public AuthoringException(string code, string message, string? step = null, string? property = null,
+        string? file = null, int? line = null)
+        : base(message) => Diagnostic = new(code, "authoring", message, step, property, file, line);
 }
 
 public static class SpecJson

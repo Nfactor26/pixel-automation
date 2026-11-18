@@ -50,26 +50,29 @@ public sealed class ProjectAppendService
 
     internal ProjectAppendPlan ApplyEmptyFixture(string projectDirectory, string version,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
-        IReadOnlyDictionary<string, string> markdownFiles, Action<int>? afterPublish = null) =>
+        IReadOnlyDictionary<string, string> markdownFiles, Action<int>? afterPublish = null,
+        Action<string, string>? captureFixtureBaseline = null) =>
         Stage(projectDirectory, version, null, spec, context, approved, allowEmptyFixture: true,
-            additionalWrites: markdownFiles, afterPublish: afterPublish);
+            additionalWrites: markdownFiles, afterPublish: afterPublish, captureFixtureBaseline: captureFixtureBaseline);
 
     internal ProjectAppendPlan ApplyCase(string projectDirectory, string version, string fixtureId,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
         IReadOnlyDictionary<string, string> existingDataSourceIds,
         IReadOnlyDictionary<string, string> markdownFiles, Action<int>? afterPublish = null,
+        Action<string, string>? captureBaseline = null,
         Action<ProjectAppendPlan>? validateApproval = null) =>
         Stage(projectDirectory, version, fixtureId, spec, context, approved, allowEmptyFixture: false,
             additionalWrites: markdownFiles, afterPublish: afterPublish,
-            existingDataSourceIds: existingDataSourceIds, validateApproval: validateApproval);
+            existingDataSourceIds: existingDataSourceIds, validateApproval: validateApproval, captureBaseline: captureBaseline);
 
     internal ProjectAppendPlan ApplyAttachCase(string projectDirectory, string version, string fixtureId, string testId,
         string caseKey, AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved,
         IReadOnlyDictionary<string, string> existingDataSourceIds, IReadOnlyDictionary<string, string> markdownFiles,
-        Action<int>? afterPublish, Action<string> validateExistingCase, Action<ProjectAppendPlan> validateApproval) =>
+        Action<int>? afterPublish, Action<string> validateExistingCase, Action<ProjectAppendPlan> validateApproval,
+        Action<string, string>? captureBaseline = null) =>
         Stage(projectDirectory, version, fixtureId, spec, context, approved, caseKey: caseKey, testId: testId, additionalWrites: markdownFiles,
             afterPublish: afterPublish, existingDataSourceIds: existingDataSourceIds,
-            validateExistingCase: validateExistingCase, validateApproval: validateApproval, allowAdditionalUpdates: true);
+            validateExistingCase: validateExistingCase, validateApproval: validateApproval, allowAdditionalUpdates: true, captureBaseline: captureBaseline);
 
     public ProjectAppendPlan Apply(string projectDirectory, string version, string? existingFixtureId,
         AutomationSpec spec, AuthoringContext context, ProjectAppendPlan approved) =>
@@ -128,7 +131,9 @@ public sealed class ProjectAppendService
         Action<string>? stagedProjectObserver = null,
         Action<ProjectAppendPlan>? validateApproval = null,
         Action<string>? validateExistingCase = null,
-        bool allowAdditionalUpdates = false)
+        bool allowAdditionalUpdates = false,
+        Action<string, string>? captureBaseline = null,
+        Action<string, string>? captureFixtureBaseline = null)
     {
         if (spec.ScenarioEdits.Any(edit => edit is null || string.IsNullOrWhiteSpace(edit.ScenarioCheckKey) ||
                 edit.Field is not ("expected" or "comparison") || edit.CurrentValue.ValueKind == JsonValueKind.Undefined ||
@@ -278,6 +283,7 @@ public sealed class ProjectAppendService
                 throw new AuthoringException("STALE_REVISION", "The project changed while it was being copied. Create a new plan.");
             MigrateLegacyMetadata(stagedProject, version);
             var exporter = new ProjectExporter();
+            string? capturedFixtureId = null;
             if (caseKey == null)
             {
                 bindings = ReadBindings(stagedProject, caseStore);
@@ -298,6 +304,7 @@ public sealed class ProjectAppendService
                 var updatedReferences = new NativeSerializer().Deserialize<ProjectReferences>(referencesFile);
                 if (existingFixtureId == null)
                     selectedFixtureId = updatedReferences.Fixtures.Single(id => !oldFixtureIds.Contains(id));
+                capturedFixtureId = selectedFixtureId;
                 var nativeFixtureFile = Path.Combine(stagedProject, version, "TestCases", selectedFixtureId, selectedFixtureId + ".fixture");
                 using var fixtureJson = JsonDocument.Parse(File.ReadAllText(nativeFixtureFile));
                 var nativeCaseIds = fixtureJson.RootElement.GetProperty("TestCases").EnumerateArray().Select(item => item.GetString()!)
@@ -370,10 +377,65 @@ public sealed class ProjectAppendService
                 after[caseStore] = ProjectWriteTransaction.HashIfPresent(receipt)!;
                 changes = Compare(before, after, version, existingFixtureId, testId, additionalWrites?.Keys);
             }
+            string? capturedFixtureBaselineRelative = null;
+            if (captureFixtureBaseline != null)
+            {
+                if (capturedFixtureId == null || additionalWrites == null || !additionalWrites.Keys.Any(path =>
+                        path == $"{version}/Specifications/Fixtures/{capturedFixtureId}/applied.md"))
+                    throw new AuthoringException("FIXTURE_BASELINE_CAPTURE_INVALID", "Fixture lifecycle baseline capture requires the newly created fixture and its applied.md document.");
+                capturedFixtureBaselineRelative = FixtureLifecycleBaselineCapture.RelativePath(version, capturedFixtureId);
+                var baselineLive = Path.Combine(project, capturedFixtureBaselineRelative.Replace('/', Path.DirectorySeparatorChar));
+                var baselineStaged = Path.Combine(stagedProject, capturedFixtureBaselineRelative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(baselineLive) || File.Exists(baselineStaged) || Directory.Exists(baselineLive))
+                    throw new AuthoringException("FIXTURE_BASELINE_DESTINATION_EXISTS", $"Fixture lifecycle baseline destination '{capturedFixtureBaselineRelative}' already exists.");
+                captureFixtureBaseline(stagedProject, capturedFixtureId);
+                var readback = new SpecificationStore().ReadFixtureLifecycleBaseline(stagedProject, version, capturedFixtureId);
+                if (readback.Status != FixtureLifecycleBaselineStatus.Available || readback.Baseline is null)
+                    throw new AuthoringException("FIXTURE_BASELINE_CAPTURE_INVALID", "The staged fixture lifecycle baseline could not be read back before publication.");
+                after[capturedFixtureBaselineRelative] = ProjectWriteTransaction.HashIfPresent(baselineStaged)!;
+                changes.Add(new(capturedFixtureBaselineRelative, "add"));
+            }
+            string? capturedBaselineRelative = null;
+            string? capturedCaseId = null;
+            if (captureBaseline != null)
+            {
+                capturedCaseId = testId;
+                if (capturedCaseId == null)
+                {
+                    var references = new NativeSerializer().Deserialize<ProjectReferences>(Path.Combine(stagedProject, version, "References.ref"));
+                    var fixture = existingFixtureId ?? references.Fixtures.Single(id =>
+                        !before.ContainsKey($"{version}/TestCases/{id}/{id}.fixture"));
+                    var addedMetadata = changes.Where(change => change.Operation == "add" &&
+                        change.Path.StartsWith($"{version}/TestCases/{fixture}/", StringComparison.OrdinalIgnoreCase) &&
+                        change.Path.EndsWith(".test", StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (addedMetadata.Length != 1)
+                        throw new AuthoringException("CASE_BASELINE_CAPTURE_INVALID", "Could not identify the newly staged native case for baseline capture.");
+                    capturedCaseId = Path.GetFileNameWithoutExtension(addedMetadata[0].Path);
+                    existingFixtureId = fixture;
+                }
+                capturedBaselineRelative = $"{version}/Specifications/Fixtures/{existingFixtureId}/Cases/{capturedCaseId}/workflow-baseline.json";
+                var baselineLive = Path.Combine(project, capturedBaselineRelative.Replace('/', Path.DirectorySeparatorChar));
+                var baselineStaged = Path.Combine(stagedProject, capturedBaselineRelative.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(baselineLive) || File.Exists(baselineStaged) || Directory.Exists(baselineLive))
+                    throw new AuthoringException("CASE_BASELINE_DESTINATION_EXISTS", $"Case workflow baseline destination '{capturedBaselineRelative}' already exists.");
+                Directory.CreateDirectory(Path.GetDirectoryName(baselineStaged)!);
+                changes.Add(new(capturedBaselineRelative, "add"));
+            }
             var result = new ProjectAppendPlan(1, project, metadata.ProjectId, version,
                 existingFixtureId, revision, requestHash, changes, caseKey, testId, derivedScenarioEdits, scenarioReviewRequired,
                 scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
             validateApproval?.Invoke(result);
+            if (capturedBaselineRelative != null)
+            {
+                captureBaseline!(stagedProject, capturedCaseId!);
+                var baselineReadback = new SpecificationStore().ReadCaseWorkflowBaseline(stagedProject, version,
+                    existingFixtureId!, capturedCaseId!);
+                if (baselineReadback.Status != CaseWorkflowBaselineStatus.Available || baselineReadback.Baseline is null)
+                    throw new AuthoringException("CASE_BASELINE_CAPTURE_INVALID",
+                        $"Staged baseline '{capturedBaselineRelative}' could not be read back before publication.");
+                var stagedBaselinePath = Path.Combine(stagedProject, capturedBaselineRelative.Replace('/', Path.DirectorySeparatorChar));
+                after[capturedBaselineRelative] = ProjectWriteTransaction.HashIfPresent(stagedBaselinePath)!;
+            }
             if (approved != null)
             {
                 var expectedChanges = additionalWrites == null ? changes : changes.Where(change => !additionalWrites.ContainsKey(change.Path)).ToList();

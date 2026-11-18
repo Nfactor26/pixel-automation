@@ -81,6 +81,8 @@ public sealed class FixtureSpecificationPlanner
 
         var fixtureId = fixtureIds[0];
         var durableRoot = $"{version}/Specifications/Fixtures/{fixtureId}";
+        var proposedWrites = nativePlan.Changes.Concat([new AppendFileChange(
+            FixtureLifecycleBaselineCapture.RelativePath(version, fixtureId), "add")]).ToArray();
         return new FixtureSpecificationPlan(
             1,
             nativePlan.ProjectDirectory,
@@ -91,7 +93,7 @@ public sealed class FixtureSpecificationPlanner
             fixtureId,
             planInput.Fixtures[0].Name,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))),
-            nativePlan.Changes.ToArray(),
+            proposedWrites,
             durableRoot + "/editable.md",
             durableRoot + "/applied.md");
     }
@@ -261,15 +263,20 @@ public sealed class FixtureSpecificationPlanner
         var markdownRoot = $"{version}/Specifications/Fixtures/{fixtureId}/Cases/{caseId}";
         var editablePath = markdownRoot + "/editable.md";
         var appliedPath = markdownRoot + "/applied.md";
+        var baselinePath = markdownRoot + "/workflow-baseline.json";
         var projectRoot = Path.GetFullPath(projectDirectory);
         AppendFileChange MarkdownChange(string path) => new(path,
             File.Exists(Path.Combine(projectRoot, path.Replace('/', Path.DirectorySeparatorChar))) ? "update" : "add");
+        var attachmentNativePlan = nativePlan with
+        {
+            Changes = nativePlan.Changes.Append(new AppendFileChange(baselinePath, "add")).ToArray()
+        };
         return new CaseSpecificationAttachmentPlan(1, nativePlan.ProjectDirectory, nativePlan.ProjectId, nativePlan.Version,
             nativePlan.BaseRevision, nativePlan.RequestHash, fixtureId, caseId, existingName, proposedName,
             !string.IsNullOrWhiteSpace(requestedName) && !string.Equals(existingName, proposedName, StringComparison.Ordinal),
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))), proposed.Fixtures[0].Tests[0],
-            registeredSource, pins, nativePlan.Changes.ToArray(), [MarkdownChange(editablePath), MarkdownChange(appliedPath)],
-            editablePath, appliedPath, nativePlan);
+            registeredSource, pins, attachmentNativePlan.Changes.ToArray(), [MarkdownChange(editablePath), MarkdownChange(appliedPath)],
+            editablePath, appliedPath, attachmentNativePlan);
     }
 
     /// <summary>Applies an approved attachment to its existing empty native case in one recoverable transaction.</summary>
@@ -281,13 +288,15 @@ public sealed class FixtureSpecificationPlanner
 
     internal CaseSpecificationAttachmentPlan ApplyAttachCaseWithPublicationHook(string projectDirectory, string version,
         string fixtureId, string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
-        CaseSpecificationAttachmentPlan approved, Action<int> afterPublish, string fileName = "<case-specification>") =>
+        CaseSpecificationAttachmentPlan approved, Action<int> afterPublish, string fileName = "<case-specification>",
+        Action<CaseWorkflowBaseline>? beforeBaselineValidation = null) =>
         ApplyAttachCaseCore(projectDirectory, version, fixtureId, caseId, enrichedMarkdown, nativeInput, context,
-            approved, fileName, afterPublish);
+            approved, fileName, afterPublish, beforeBaselineValidation);
 
     private CaseSpecificationAttachmentPlan ApplyAttachCaseCore(string projectDirectory, string version, string fixtureId,
         string caseId, string enrichedMarkdown, AutomationSpec nativeInput, AuthoringContext context,
-        CaseSpecificationAttachmentPlan approved, string fileName, Action<int>? afterPublish)
+        CaseSpecificationAttachmentPlan approved, string fileName, Action<int>? afterPublish,
+        Action<CaseWorkflowBaseline>? beforeBaselineValidation = null)
     {
         if (approved is null)
             throw new AuthoringException("CASE_ATTACHMENT_PLAN_REQUIRED", "An approved attachment plan is required.", property: "plan");
@@ -316,7 +325,8 @@ public sealed class FixtureSpecificationPlanner
                 };
                 if (!string.Equals(SpecJson.Serialize(nativeOnly), SpecJson.Serialize(approved.NativePlan), StringComparison.Ordinal))
                     throw new AuthoringException("CASE_ATTACHMENT_PLAN_MISMATCH", "The staged native writes differ from the approved attachment.");
-            });
+            }, (stagedProject, selectedCaseId) => CaseWorkflowBaselineCapture.Write(stagedProject, version, fixtureId,
+                selectedCaseId, approved.AppliedSnapshotPath, beforeBaselineValidation));
         return current;
     }
 
@@ -413,6 +423,7 @@ public sealed class FixtureSpecificationPlanner
             throw new AuthoringException("CASE_PLAN_INVALID", "Native append planner returned an unexpected case metadata path.");
         var testId = caseParts[3];
         var root = $"{version}/Specifications/Fixtures/{fixtureId}/Cases/{testId}";
+        var baselinePath = root + "/workflow-baseline.json";
         return new CaseSpecificationPlan(1, nativePlan.ProjectDirectory, nativePlan.ProjectId, nativePlan.Version,
             nativePlan.BaseRevision, nativePlan.RequestHash, fixtureId, testId,
             planInput.Fixtures[0].Tests[0].Name,
@@ -420,7 +431,8 @@ public sealed class FixtureSpecificationPlanner
             nativePlan.Changes.Concat(new[]
             {
                 new AppendFileChange(root + "/editable.md", "add"),
-                new AppendFileChange(root + "/applied.md", "add")
+                new AppendFileChange(root + "/applied.md", "add"),
+                new AppendFileChange(baselinePath, "add")
             }).ToArray(),
             root + "/editable.md", root + "/applied.md");
     }
@@ -469,6 +481,8 @@ public sealed class FixtureSpecificationPlanner
 
         appendPlanner.ApplyCase(current.ProjectDirectory, current.Version, current.FixtureId, normalizedInput,
             context, nativeApproval, existingSourceBindings, markdownWrites, afterPublish,
+            (stagedProject, selectedCaseId) => CaseWorkflowBaselineCapture.Write(stagedProject, current.Version,
+                current.FixtureId, selectedCaseId, current.AppliedSnapshotPath),
             stagedPlan => ValidateCaseApproval(approved, CreateCasePlan(stagedPlan, enrichedMarkdown, current.FixtureId,
                 current.CaseName, current.EditableMarkdownPath, current.AppliedSnapshotPath)));
         return current;
@@ -491,8 +505,9 @@ public sealed class FixtureSpecificationPlanner
             throw new AuthoringException("CASE_PLAN_INVALID", "The staged specification destinations do not match the native case ID.");
         var changes = nativePlan.Changes.ToArray();
         if (changes.Count(change => change.Path == editablePath && change.Operation == "add") != 1 ||
-            changes.Count(change => change.Path == appliedPath && change.Operation == "add") != 1)
-            throw new AuthoringException("CASE_PLAN_INVALID", "The staged native append did not include both Markdown destinations as new files.");
+            changes.Count(change => change.Path == appliedPath && change.Operation == "add") != 1 ||
+            changes.Count(change => change.Path == root + "/workflow-baseline.json" && change.Operation == "add") != 1)
+            throw new AuthoringException("CASE_PLAN_INVALID", "The staged append did not include both Markdown documents and the baseline destination as new files.");
         return new CaseSpecificationPlan(1, nativePlan.ProjectDirectory, nativePlan.ProjectId, nativePlan.Version,
             nativePlan.BaseRevision, nativePlan.RequestHash, fixtureId, caseId, caseName,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(markdown))), changes, editablePath, appliedPath);
@@ -554,7 +569,8 @@ public sealed class FixtureSpecificationPlanner
             {
                 [current.EditableMarkdownPath] = enrichedMarkdown,
                 [current.AppliedSnapshotPath] = enrichedMarkdown
-            }, afterPublish);
+            }, afterPublish, (stagedProject, fixtureId) => FixtureLifecycleBaselineCapture.Write(stagedProject,
+                current.Version, fixtureId, current.AppliedSnapshotPath));
         return current;
     }
 

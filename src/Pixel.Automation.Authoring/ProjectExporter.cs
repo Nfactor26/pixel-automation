@@ -154,7 +154,8 @@ public sealed class ProjectExporter
     /// <summary>Rebuilds one existing native test in place on a staged project copy.</summary>
     internal void BuildUpdateArtifacts(AutomationSpec request, AuthoringContext resources,
         string stagedProjectDirectory, string version, string fixtureId, string testId,
-        IReadOnlyDictionary<string, string>? existingDataSourceIds = null)
+        IReadOnlyDictionary<string, string>? existingDataSourceIds = null,
+        IReadOnlyCollection<string>? approvedCaseScriptReplacements = null)
     {
         report = new AuthoringReport(); context = resources;
         keys.Clear(); usedControls.Clear();
@@ -230,6 +231,18 @@ public sealed class ProjectExporter
         {
             Path.GetFullPath(testMetadataFile), Path.GetFullPath(testProcessFile)
         };
+        if (approvedCaseScriptReplacements != null)
+        {
+            var caseRoot = Path.GetFullPath(testDirectory) + Path.DirectorySeparatorChar;
+            foreach (var approvedScript in approvedCaseScriptReplacements)
+            {
+                var fullPath = Path.GetFullPath(approvedScript);
+                if (!fullPath.StartsWith(caseRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+                    throw new AuthoringException("UPDATE_SCRIPT_REPLACEMENT_INVALID",
+                        $"Approved script replacement '{approvedScript}' must name an existing script within the selected case directory.");
+                updateWritableFiles.Add(fullPath);
+            }
+        }
         identityScope = testId;
         var testSpec = spec.Fixtures[0].Tests[0];
         var fixtureScriptFile = ResolveInVersion(fixtureMetadata.ScriptFile);
