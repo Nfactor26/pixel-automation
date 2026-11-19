@@ -1902,15 +1902,16 @@ public sealed class FixtureSpecificationPlannerTests
             var fixtureId = fixturePlan.FixtureId;
             var source = new ProjectInspectionService().Inspect(project, "1.0.0.0").DataSources.Single();
 
-            string MakeCaseMarkdown(string caseKey)
+            string MakeCaseMarkdown(string caseKey, string? selectedFixtureId = null)
             {
+                selectedFixtureId ??= fixtureId;
                 var templatePath = Path.Combine(checkout, "examples", "authoring", "specifications", "stock-search-case.enriched.md");
                 var markdown = File.ReadAllText(templatePath)
-                    .Replace("11111111-1111-4111-8111-111111111111", fixtureId, StringComparison.Ordinal)
+                    .Replace("11111111-1111-4111-8111-111111111111", selectedFixtureId, StringComparison.Ordinal)
                     .Replace("Stock Search Rows (`22222222-2222-4222-8222-222222222222`)", $"{source.Name} (`{source.Id}`)", StringComparison.Ordinal)
                     .Replace("33333333-3333-4333-8333-333333333333", application.ApplicationId, StringComparison.Ordinal)
                     .Replace("verify-stock-search", caseKey, StringComparison.Ordinal);
-                markdown = markdown.Replace($", illustrative native ID: `{fixtureId}`", "", StringComparison.Ordinal);
+                markdown = markdown.Replace($", illustrative native ID: `{selectedFixtureId}`", "", StringComparison.Ordinal);
                 var tableStart = markdown.IndexOf("| Logical key | Label | Used by step keys | Native control ID |", StringComparison.Ordinal);
                 Assert.That(tableStart, Is.GreaterThanOrEqualTo(0));
                 return markdown[..tableStart] +
@@ -1948,6 +1949,86 @@ public sealed class FixtureSpecificationPlannerTests
                 spec.DataModels.Clear();
                 return spec;
             }
+
+            // Exercise attachment against six manually created empty cases. The target
+            // keeps its native ID; the other five cases have no source and must remain
+            // byte-for-byte unchanged while verification compiles them with EmptyModel.
+            var sixCaseFixtureId = Guid.NewGuid().ToString("D");
+            var sixCaseFixtureDirectory = Path.Combine(project, "1.0.0.0", "TestCases", sixCaseFixtureId);
+            Directory.CreateDirectory(sixCaseFixtureDirectory);
+            var baseFixtureMetadata = nativeSerializer.Deserialize<Pixel.Automation.Core.TestData.TestFixture>(
+                Path.Combine(project, "1.0.0.0", "TestCases", fixtureId, fixtureId + ".fixture"));
+            var sixCaseFixture = new Pixel.Automation.Core.TestData.TestFixture
+            {
+                FixtureId = sixCaseFixtureId, DisplayName = "Six unassigned cases", Order = 2,
+                IsMuted = false, ScriptFile = baseFixtureMetadata.ScriptFile
+            };
+            var sixCaseIds = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid().ToString("D")).ToArray();
+            var sixCaseFixtureFile = Path.Combine(sixCaseFixtureDirectory, sixCaseFixtureId + ".fixture");
+            foreach (var (caseId, index) in sixCaseIds.Select((id, index) => (id, index)))
+            {
+                var caseDirectory = Path.Combine(sixCaseFixtureDirectory, caseId);
+                Directory.CreateDirectory(caseDirectory);
+                sixCaseFixture.TestCases.Add(caseId);
+                var name = $"Unassigned case {index + 1}";
+                nativeSerializer.Serialize(Path.Combine(caseDirectory, caseId + ".test"), new Pixel.Automation.Core.TestData.TestCase
+                {
+                    FixtureId = sixCaseFixtureId, TestCaseId = caseId, DisplayName = name, Order = index + 1,
+                    IsMuted = false, TestDataId = null, ScriptFile = $"TestCases/{sixCaseFixtureId}/{caseId}/{caseId}.csx"
+                });
+                File.WriteAllText(Path.Combine(caseDirectory, caseId + ".csx"), "");
+                nativeSerializer.Serialize(Path.Combine(caseDirectory, caseId + ".proc"), new Pixel.Automation.Core.Entity(name, "TestCase"));
+            }
+            nativeSerializer.Serialize(sixCaseFixtureFile, sixCaseFixture);
+            nativeSerializer.Serialize(Path.Combine(sixCaseFixtureDirectory, sixCaseFixtureId + ".proc"),
+                new Pixel.Automation.Core.Entity(sixCaseFixture.DisplayName, sixCaseFixtureId));
+            var sixCaseReferencesPath = Path.Combine(project, "1.0.0.0", "References.ref");
+            var sixCaseReferences = nativeSerializer.Deserialize<Pixel.Automation.Core.Models.ProjectReferences>(sixCaseReferencesPath);
+            sixCaseReferences.Fixtures.Add(sixCaseFixtureId);
+            nativeSerializer.Serialize(sixCaseReferencesPath, sixCaseReferences);
+
+            var sixCaseTargetId = sixCaseIds[0];
+            var sixCaseSiblingIds = sixCaseIds.Skip(1).ToArray();
+            var sixCaseSiblingBytes = sixCaseSiblingIds.SelectMany(id => new[]
+            {
+                Path.Combine(sixCaseFixtureDirectory, id, id + ".test"),
+                Path.Combine(sixCaseFixtureDirectory, id, id + ".proc")
+            }).ToDictionary(path => path, File.ReadAllBytes, StringComparer.OrdinalIgnoreCase);
+            var sixCaseAttachKey = "verify-six-case-attachment";
+            var sixCaseMarkdown = MakeCaseMarkdown(sixCaseAttachKey, sixCaseFixtureId);
+            var sixCaseMarkdownPath = Path.Combine(scratch, "six-case-attachment.md");
+            var sixCaseInputPath = Path.Combine(scratch, "six-case-attachment.json");
+            var sixCasePlanPath = Path.Combine(scratch, "six-case-attachment-plan.json");
+            var sixCaseReportPath = Path.Combine(scratch, "six-case-attachment-report.json");
+            File.WriteAllText(sixCaseMarkdownPath, sixCaseMarkdown);
+            SpecJson.Write(sixCaseInputPath, MakeCaseInput(sixCaseAttachKey));
+            var sixCaseAttachArgs = new[] { "--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
+                "--case-id", sixCaseTargetId, "--markdown", sixCaseMarkdownPath, "--spec", sixCaseInputPath, "--context", contextDirectory };
+            var sixCasePlanResult = RunCli("case-attach-plan", [.. sixCaseAttachArgs, "--out", sixCasePlanPath]);
+            Assert.That(sixCasePlanResult.ExitCode, Is.Zero, sixCasePlanResult.Output);
+            var sixCasePlan = SpecJson.Read<CaseSpecificationAttachmentPlan>(sixCasePlanPath);
+            Assert.That(sixCasePlan.CaseId, Is.EqualTo(sixCaseTargetId));
+            var sixCaseApplyResult = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath, "--out", sixCaseReportPath]);
+            Assert.That(sixCaseApplyResult.ExitCode, Is.Zero, sixCaseApplyResult.Output);
+            Assert.That(SpecJson.Read<CaseSpecificationAttachmentPlan>(sixCaseReportPath).CaseId, Is.EqualTo(sixCaseTargetId));
+            var sixCaseTargetMetadata = nativeSerializer.Deserialize<Pixel.Automation.Core.TestData.TestCase>(
+                Path.Combine(sixCaseFixtureDirectory, sixCaseTargetId, sixCaseTargetId + ".test"));
+            Assert.That(sixCaseTargetMetadata.TestDataId, Is.EqualTo(source.Id));
+            foreach (var (path, bytes) in sixCaseSiblingBytes)
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes), $"Attachment must not modify sibling file '{path}'.");
+            var sixCaseVerifyDirectory = Path.Combine(scratch, "six-case-verify");
+            var sixCaseVerify = RunCli("verify", ["--project", project, "--context", contextDirectory, "--out", sixCaseVerifyDirectory]);
+            Assert.That(sixCaseVerify.ExitCode, Is.Zero, sixCaseVerify.Output);
+            Assert.That(sixCaseVerify.Output, Does.Contain("runnable"));
+            Assert.That(SpecJson.Read<AuthoringReport>(Path.Combine(sixCaseVerifyDirectory, "report.json")).ProjectState, Is.EqualTo("runnable"));
+            var sixCaseReadPath = Path.Combine(scratch, "six-case-readback.json");
+            var sixCaseRead = RunCli("spec-read", ["--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
+                "--case-id", sixCaseTargetId, "--out", sixCaseReadPath]);
+            Assert.That(sixCaseRead.ExitCode, Is.Zero, sixCaseRead.Output);
+            var sixCaseReadback = SpecJson.Read<SpecificationReadback>(sixCaseReadPath);
+            Assert.That(sixCaseReadback.EditableDocument!.Draft.SpecificationKey, Is.EqualTo(sixCaseAttachKey));
+            Assert.That(sixCaseReadback.EditableDocument!.SourceText, Is.EqualTo(sixCaseMarkdown));
+            Assert.That(sixCaseReadback.AppliedSnapshot!.SourceText, Is.EqualTo(sixCaseMarkdown));
 
             var firstKey = "verify-stock-search-first";
             var firstMarkdown = MakeCaseMarkdown(firstKey);

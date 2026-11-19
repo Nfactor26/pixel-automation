@@ -98,11 +98,23 @@ public static class NativeProjectVerifier
                     if (test.FixtureId != fixtureId || test.TestCaseId != testId ||
                         (tree.Tag != testId && tree.Tag != "TestCase"))
                         throw new AuthoringException("TEST_ID", "Test metadata/root IDs do not match its path.");
-                    if (!sources.TryGetValue(test.TestDataId, out var source))
-                        throw new AuthoringException("SOURCE_NOT_IN_MANIFEST", "Test references an unlisted data source.");
-                    var script = compiler.Start(source.Type, initialization);
-                    script = compiler.Continue(script, ReadScript(test.ScriptFile));
-                    CheckGraph(tree, script);
+                    var unassigned = test.TestDataId is null or "";
+                    if (!unassigned && !sources.TryGetValue(test.TestDataId!, out _))
+                        throw new AuthoringException("SOURCE_NOT_IN_MANIFEST",
+                            $"Test case '{testId}' in fixture '{fixtureId}' references unregistered data source '{test.TestDataId}'.");
+                    var modelType = unassigned ? typeof(EmptyModel) : sources[test.TestDataId!].Type;
+                    try
+                    {
+                        var script = compiler.Start(modelType, initialization);
+                        script = compiler.Continue(script, ReadScript(test.ScriptFile));
+                        CheckGraph(tree, script);
+                    }
+                    catch (AuthoringException ex) when (unassigned && ex.Diagnostic.Code == "SCRIPT_COMPILATION")
+                    {
+                        throw new AuthoringException("SCRIPT_COMPILATION",
+                            $"Test case '{testId}' in fixture '{fixtureId}' was compiled against EmptyModel because it has no TestDataId. If the script uses row data, select a compatible registered source. Compiler error: {ex.Message}",
+                            file: ex.Diagnostic.File, line: ex.Diagnostic.Line);
+                    }
                 }
             }
 

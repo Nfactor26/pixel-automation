@@ -72,6 +72,94 @@ public class ProjectScaffoldTests
                 !entry.Key.EndsWith(".pixel-authoring-cases.json", StringComparison.OrdinalIgnoreCase)))
                 Assert.That(afterFirst[path], Is.EqualTo(hash), path);
 
+            // Designer-created cases with no selected data source are valid members of
+            // a project. They remain non-runnable while sourced cases can still verify
+            // and accept subsequent authoring operations.
+            var unassignedIds = new[] { Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Guid.NewGuid().ToString() };
+            foreach (var unassignedId in unassignedIds)
+            {
+                var caseDirectory = Path.Combine(fixtureDirectory, unassignedId);
+                Directory.CreateDirectory(caseDirectory);
+                var unassignedCase = new TestCase { FixtureId = fixtureId, TestCaseId = unassignedId,
+                    DisplayName = "Unassigned " + unassignedId, Order = fixture.TestCases.Count + 1,
+                    IsMuted = false, TestDataId = null,
+                    ScriptFile = $"TestCases/{fixtureId}/{unassignedId}/{unassignedId}.csx" };
+                fixture.TestCases.Add(unassignedId);
+                native.Serialize(Path.Combine(caseDirectory, unassignedId + ".test"), unassignedCase);
+                native.Serialize<Pixel.Automation.Core.Entity>(Path.Combine(caseDirectory, unassignedId + ".proc"),
+                    new Pixel.Automation.Core.Entity(unassignedCase.DisplayName, unassignedId));
+                File.WriteAllText(Path.Combine(caseDirectory, unassignedId + ".csx"), "");
+            }
+            var emptySourceCasePath = Path.Combine(fixtureDirectory, unassignedIds[1], unassignedIds[1] + ".test");
+            var emptySourceCase = native.Deserialize<TestCase>(emptySourceCasePath);
+            emptySourceCase.TestDataId = "";
+            native.Serialize(emptySourceCasePath, emptySourceCase);
+            native.Serialize(fixtureFile, fixture);
+            var unassignedVerify = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-unassigned-and-sourced")]);
+            Assert.That(unassignedVerify.ExitCode, Is.Zero, unassignedVerify.Output);
+            Assert.That(SpecJson.Read<AuthoringReport>(Path.Combine(root, "verify-unassigned-and-sourced", "report.json")).ProjectState,
+                Is.EqualTo("runnable"));
+
+            var unassignedCasePath = Path.Combine(fixtureDirectory, unassignedIds[0], unassignedIds[0] + ".test");
+            var unassignedCaseMetadata = native.Deserialize<TestCase>(unassignedCasePath);
+            unassignedCaseMetadata.TestDataId = "not-registered-source";
+            native.Serialize(unassignedCasePath, unassignedCaseMetadata);
+            var unknownSource = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-unknown-source")]);
+            Assert.That(unknownSource.ExitCode, Is.EqualTo(2), unknownSource.Output);
+            Assert.That(unknownSource.Output, Does.Contain("SOURCE_NOT_IN_MANIFEST").And.Contain(unassignedIds[0])
+                .And.Contain(fixtureId).And.Contain("not-registered-source"));
+            unassignedCaseMetadata.TestDataId = null;
+            native.Serialize(unassignedCasePath, unassignedCaseMetadata);
+
+            var whitespaceCasePath = Path.Combine(fixtureDirectory, unassignedIds[1], unassignedIds[1] + ".test");
+            var whitespaceCaseMetadata = native.Deserialize<TestCase>(whitespaceCasePath);
+            whitespaceCaseMetadata.TestDataId = " \t ";
+            native.Serialize(whitespaceCasePath, whitespaceCaseMetadata);
+            var whitespaceSource = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-whitespace-source")]);
+            Assert.That(whitespaceSource.ExitCode, Is.EqualTo(2), whitespaceSource.Output);
+            Assert.That(whitespaceSource.Output, Does.Contain("SOURCE_NOT_IN_MANIFEST").And.Contain(unassignedIds[1]).And.Contain(fixtureId));
+            whitespaceCaseMetadata.TestDataId = "";
+            native.Serialize(whitespaceCasePath, whitespaceCaseMetadata);
+
+            File.WriteAllText(Path.Combine(fixtureDirectory, unassignedIds[0], unassignedIds[0] + ".csx"),
+                "if (Amount == 1) throw new System.Exception(\"row-dependent\");");
+            var rowDependent = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-row-dependent-unassigned")]);
+            Assert.That(rowDependent.ExitCode, Is.EqualTo(2), rowDependent.Output);
+            Assert.That(rowDependent.Output, Does.Contain("SCRIPT_COMPILATION").And.Contain(unassignedIds[0]).And.Contain(fixtureId)
+                .And.Contain("EmptyModel").And.Contain("compatible registered source").And.Contain("Amount").And.Contain("CS0103"));
+            Assert.That(rowDependent.Output, Does.Not.Contain("UNASSIGNED_CASE_REQUIRES_DATA_SOURCE"));
+            File.WriteAllText(Path.Combine(fixtureDirectory, unassignedIds[0], unassignedIds[0] + ".csx"), "int value = ;");
+            var malformedScript = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-malformed-unassigned")]);
+            Assert.That(malformedScript.ExitCode, Is.EqualTo(2), malformedScript.Output);
+            Assert.That(malformedScript.Output, Does.Contain("SCRIPT_COMPILATION").And.Contain(unassignedIds[0]).And.Contain(fixtureId)
+                .And.Contain("EmptyModel").And.Contain("Compiler error:").And.Contain("error CS"));
+            Assert.That(malformedScript.Output, Does.Not.Contain("UNASSIGNED_CASE_REQUIRES_DATA_SOURCE"));
+            File.WriteAllText(Path.Combine(fixtureDirectory, unassignedIds[0], unassignedIds[0] + ".csx"), "");
+
+            var firstMetadataPath = Path.Combine(fixtureDirectory, firstId, firstId + ".test");
+            var firstMetadata = native.Deserialize<TestCase>(firstMetadataPath);
+            var registeredSourceId = firstMetadata.TestDataId;
+            var firstProcessPath = Path.Combine(fixtureDirectory, firstId, firstId + ".proc");
+            var registeredProcess = File.ReadAllBytes(firstProcessPath);
+            firstMetadata.TestDataId = null;
+            native.Serialize(firstMetadataPath, firstMetadata);
+            native.Serialize<Pixel.Automation.Core.Entity>(firstProcessPath,
+                new Pixel.Automation.Core.Entity(firstMetadata.DisplayName, firstId));
+            var onlyUnassignedVerify = RunCli("verify", ["--project", project, "--context", context,
+                "--out", Path.Combine(root, "verify-not-runnable")]);
+            Assert.That(onlyUnassignedVerify.ExitCode, Is.Zero, onlyUnassignedVerify.Output);
+            Assert.That(onlyUnassignedVerify.Output, Does.Contain("no eligible tests"));
+            Assert.That(SpecJson.Read<AuthoringReport>(Path.Combine(root, "verify-not-runnable", "report.json")).ProjectState,
+                Is.EqualTo("not-runnable"));
+            firstMetadata.TestDataId = registeredSourceId;
+            native.Serialize(firstMetadataPath, firstMetadata);
+            File.WriteAllBytes(firstProcessPath, registeredProcess);
+
             // Simulate a native editor changing unrelated metadata and fixture initialization.
             fixture.Description = "Preserve this native edit";
             native.Serialize(fixtureFile, fixture);
@@ -89,9 +177,10 @@ public class ProjectScaffoldTests
             var secondPlan = Append("append-test", second, fixtureId);
             var updated = native.Deserialize<TestFixture>(fixtureFile);
             Assert.That(updated.Description, Is.EqualTo(fixture.Description));
-            Assert.That(updated.TestCases, Has.Count.EqualTo(2));
+            Assert.That(updated.TestCases, Has.Count.EqualTo(5));
             Assert.That(updated.TestCases[0], Is.EqualTo(firstId));
-            var secondId = updated.TestCases[1];
+            var secondId = updated.TestCases.Single(id =>
+                native.Deserialize<TestCase>(Path.Combine(fixtureDirectory, id, id + ".test")).DisplayName == "second");
             var secondNative = native.Deserialize<TestCase>(Path.Combine(fixtureDirectory, secondId, secondId + ".test"));
             Assert.That(secondNative.Order, Is.EqualTo(10));
             Assert.That(secondNative.FixtureId, Is.EqualTo(fixtureId));
