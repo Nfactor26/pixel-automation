@@ -1,4 +1,4 @@
-﻿using Caliburn.Micro;
+using Caliburn.Micro;
 using Dawn;
 using GongSolutions.Wpf.DragDrop;
 using Notifications.Wpf.Core;
@@ -277,9 +277,10 @@ namespace Pixel.Automation.TestExplorer.ViewModels
                     TestFixture newTestFixture = new TestFixture()
                     {
                         DisplayName = $"Fixture#{TestFixtures.Count() + 1}",
-                        Order = TestFixtures.Count() + 1,
-                        TestFixtureEntity = new TestFixtureEntity()
+                        Order = TestFixtures.Count() + 1
                     };
+                    newTestFixture.TestFixtureEntity = new TestFixtureEntity() { Tag = newTestFixture.FixtureId };
+
                     TestFixtureViewModel testFixtureVM = new TestFixtureViewModel(newTestFixture)
                     {
                         PostDelay = applicationSettings.PostDelay,
@@ -660,9 +661,9 @@ namespace Pixel.Automation.TestExplorer.ViewModels
                     {
                         FixtureId = fixtureVM.FixtureId,
                         DisplayName = $"Test#{fixtureVM.Tests.Count() + 1}",
-                        Order = fixtureVM.Tests.Count() + 1,
-                        TestCaseEntity = new TestCaseEntity() { Name = $"Test#{fixtureVM.Tests.Count() + 1}" }
+                        Order = fixtureVM.Tests.Count() + 1
                     };
+                    testCase.TestCaseEntity = new TestCaseEntity() { Name = $"Test#{fixtureVM.Tests.Count() + 1}", Tag = testCase.TestCaseId };
 
                     var testCaseEditor = new EditTestCaseViewModel(testCase, fixtureVM.Tests.Select(s => s.DisplayName));
                     bool? result = await this.windowManager.ShowDialogAsync(testCaseEditor);
