@@ -756,10 +756,6 @@ run-local copies the selected project version and runner into an isolated worksp
                 runtimeContext = SpecJson.Read<AuthoringContext>(contextFile);
                 if (string.IsNullOrWhiteSpace(runtimeContext.PixelHome) || !Directory.Exists(runtimeContext.PixelHome))
                     throw new InvalidDataException($"PixelHome '{runtimeContext.PixelHome}' does not exist.");
-                if (runtimeContext.References == null || runtimeContext.References.CommonEditorReferences == null ||
-                    runtimeContext.References.CodeEditorReferences == null || runtimeContext.References.ScriptEditorReferences == null ||
-                    runtimeContext.References.ScriptEngineReferences == null)
-                    throw new InvalidDataException("The context is missing one or more runtime editor reference lists.");
                 runtimeContext.ValidateWorkspaceBoundary();
             }
             catch (Exception ex) when (contextWasExplicit && ex is not AuthoringException)

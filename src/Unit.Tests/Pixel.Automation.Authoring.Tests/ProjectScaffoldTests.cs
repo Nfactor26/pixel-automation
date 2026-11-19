@@ -15,6 +15,78 @@ namespace Pixel.Automation.Authoring.Tests;
 public class ProjectScaffoldTests
 {
     [Test]
+    public void NewProjectsIncludeOnlyProvidersForSelectedApplicationTypes()
+    {
+        var root = Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..")),
+            ".builds", "reference-provider-selection-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var applications = Path.Combine(root, "Applications");
+            Directory.CreateDirectory(applications);
+            MaterializeRuntime(root);
+            void CopyRuntimeAssembly(string source, string relative)
+            {
+                var target = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(source, target, overwrite: true);
+            }
+            CopyRuntimeAssembly(typeof(Pixel.Automation.UIA.Components.WinApplicationEntity).Assembly.Location,
+                "plugins/Pixel.Automation.UIA.Components/Pixel.Automation.UIA.Components.dll");
+            CopyRuntimeAssembly(typeof(Pixel.Windows.Automation.AutomationElement).Assembly.Location,
+                "plugins/Pixel.Automation.UIA.Components/" + Path.GetFileName(typeof(Pixel.Windows.Automation.AutomationElement).Assembly.Location));
+            File.WriteAllText(Path.Combine(root, "appsettings.json"),
+                "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/Pixel.Automation.Core.dll\"],\"defaultScriptReferences\":[]}} ");
+
+            var web = new ApplicationAuthoringService(applications).Ensure(
+                new("web", "playwright", "Web Application", "https://example.test", "Chrome", ["Home"]));
+            var windowsApp = new Pixel.Automation.UIA.Components.WinApplication
+            {
+                ApplicationName = "Windows Application",
+                ExecutablePath = Path.Combine(root, "fixture-app.exe")
+            };
+            var windowsId = windowsApp.ApplicationId;
+            var windowsDirectory = Path.Combine(applications, windowsId);
+            Directory.CreateDirectory(windowsDirectory);
+            new NativeSerializer().Serialize(Path.Combine(windowsDirectory, windowsId + ".app"),
+                new Pixel.Automation.Core.Models.ApplicationDescription(windowsApp));
+
+            var catalogDirectory = Path.Combine(root, "catalog");
+            var catalog = RunCli("catalog", ["--pixel-home", root, "--applications", applications, "--out", catalogDirectory]);
+            Assert.That(catalog.ExitCode, Is.Zero, catalog.Output);
+            var specPath = Path.Combine(root, "provider-project.json");
+            var spec = new AutomationSpec
+            {
+                Name = "Provider Selection", Namespace = "Pixel.Generated.ProviderSelection",
+                DataModels = new() { ["ProcessDataModel.cs"] = "namespace Pixel.Generated.ProviderSelection; public class ProcessDataModel {}" }
+            };
+            string[] CreateAndRead(string suffix, params string[] selected)
+            {
+                spec.Applications = selected.ToList();
+                SpecJson.Write(specPath, spec);
+                var output = Path.Combine(root, suffix);
+                var result = RunCli("scaffold", ["--spec", specPath, "--context", catalogDirectory, "--out", output]);
+                Assert.That(result.ExitCode, Is.Zero, result.Output);
+                var report = SpecJson.Read<AuthoringReport>(output + ".report.json");
+                var versionDirectory = Path.Combine(Path.GetDirectoryName(report.ProjectFile!)!, "1.0.0.0");
+                var refs = new NativeSerializer().Deserialize<ProjectReferences>(Path.Combine(versionDirectory, "References.ref"));
+                return refs.EditorReferences.ScriptEngineReferences.ToArray();
+            }
+
+            var webOnly = CreateAndRead("WebOnly", web.ApplicationId);
+            Assert.That(webOnly.Any(path => path.Contains("Pixel.Automation.Web.Playwright.Components", StringComparison.Ordinal)), Is.True);
+            Assert.That(webOnly.Any(path => path.Contains("Pixel.Automation.UIA.Components", StringComparison.Ordinal)), Is.False,
+                "An unselected UIA application in the catalog must not contribute its provider references.");
+            var windowsOnly = CreateAndRead("WindowsOnly", windowsId);
+            Assert.That(windowsOnly.Any(path => path.Contains("Pixel.Automation.UIA.Components", StringComparison.Ordinal)), Is.True);
+            Assert.That(windowsOnly.Any(path => path.Contains("Pixel.Automation.Web.Playwright.Components", StringComparison.Ordinal)), Is.False);
+            var both = CreateAndRead("BothApplications", web.ApplicationId, windowsId);
+            Assert.That(both.Any(path => path.Contains("Pixel.Automation.Web.Playwright.Components", StringComparison.Ordinal)), Is.True);
+            Assert.That(both.Any(path => path.Contains("Pixel.Automation.UIA.Components", StringComparison.Ordinal)), Is.True);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Test]
     public void CliPlansAndAppliesNativeFixtureAndTestAppends()
     {
         const string version = "1.0.0.0";
@@ -395,12 +467,17 @@ public class ProjectScaffoldTests
             var applications = Path.Combine(root, "Applications");
             Directory.CreateDirectory(applications);
             MaterializeRuntime(root);
-            File.WriteAllText(Path.Combine(root, "appsettings.json"), "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/Pixel.Automation.Core.dll\"],\"defaultScriptReferences\":[\"plugins/Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.dll\",\"plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll\"]}}");
+            var settingsPath = Path.Combine(root, "appsettings.json");
+            File.WriteAllText(settingsPath, "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/Pixel.Automation.Core.dll\"],\"defaultScriptReferences\":[\"plugins/Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.dll\",\"plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll\"]}}");
+            var savedSettings = File.ReadAllText(settingsPath);
             var ensured = new ApplicationAuthoringService(applications).Ensure(
                 new("billing", "playwright", "Billing Portal", "https://billing.test", "Chrome", ["Home"]));
             var catalogDirectory = Path.Combine(root, "catalog");
             var cataloged = RunCli("catalog", ["--pixel-home", root, "--applications", applications, "--out", catalogDirectory]);
             Assert.That(cataloged.ExitCode, Is.Zero, cataloged.Output);
+            var catalogJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(catalogDirectory, "context.json")));
+            Assert.That(catalogJson.RootElement.TryGetProperty("references", out _), Is.False,
+                "Catalog context carries inventory provenance; project defaults are resolved at creation time.");
             var context = SpecJson.Read<AuthoringContext>(Path.Combine(catalogDirectory, "context.json"));
             Assert.That(context.Applications.Single().Id, Is.EqualTo(ensured.ApplicationId), "Use the real catalog's native application resource, not a hand-built context alias.");
             var spec = new AutomationSpec
@@ -417,18 +494,6 @@ public class ProjectScaffoldTests
             var specFile = Path.Combine(root, "scaffold.json");
             SpecJson.Write(specFile, spec);
             var destination = Path.Combine(root, "BillingPortalProject");
-
-            var invalidDestination = Path.Combine(root, "InvalidScaffold");
-            var invalidContext = new AuthoringContext
-            {
-                PixelHome = context.PixelHome,
-                ApplicationsDirectory = context.ApplicationsDirectory,
-                Applications = context.Applications,
-                References = new EditorReferences()
-            };
-            var rejected = new ProjectExporter().Scaffold(spec, invalidContext, invalidDestination);
-            Assert.That(rejected.Diagnostics.Single().Code, Is.EqualTo("EDITOR_REFERENCES_REQUIRED"));
-            Assert.That(Directory.Exists(invalidDestination), Is.False);
 
             var created = RunCli("scaffold", ["--spec", specFile, "--context", contextDirectory, "--out", destination]);
             Assert.That(created.ExitCode, Is.Zero, created.Output);
@@ -473,6 +538,50 @@ public class ProjectScaffoldTests
             Assert.That(verified.ExitCode, Is.Zero, verified.Output);
             Assert.That(verified.Output, Does.Contain("scaffold, not a runnable suite"));
             Assert.That(SpecJson.Read<AuthoringReport>(Path.Combine(verifyDirectory, "report.json")).ProjectState, Is.EqualTo("scaffold"));
+            var verifiedWithoutCachedReferences = RunCli("verify", ["--project", projectDirectory, "--context", catalogDirectory,
+                "--out", Path.Combine(root, "verify-no-reference-context")]);
+            Assert.That(verifiedWithoutCachedReferences.ExitCode, Is.Zero, verifiedWithoutCachedReferences.Output);
+
+            // Catalogs are reusable across reference-default changes. A legacy context's cached
+            // references are ignored; creation reads the selected installation's current settings.
+            var changedReference = Path.Combine(root, "refs", "ChangedRuntime.dll");
+            File.Copy(Path.Combine(root, "refs", "System.Runtime.dll"), changedReference);
+            File.WriteAllText(Path.Combine(root, "appsettings.json"),
+                "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/ChangedRuntime.dll\"],\"defaultCodeReferences\":[\"refs/Pixel.Automation.Core.dll\"],\"defaultScriptReferences\":[\"plugins/Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.dll\",\"plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll\"],\"whiteListedReferences\":[\"current-whitelist-value\",\"literal.namespace\"]}}");
+            var legacyContextDirectory = Path.Combine(root, "legacy-context");
+            Directory.CreateDirectory(legacyContextDirectory);
+            var legacyContext = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(catalogDirectory, "context.json")))!.AsObject();
+            legacyContext["references"] = System.Text.Json.Nodes.JsonNode.Parse(
+                "{\"commonEditorReferences\":[\"refs/System.Runtime.dll\"],\"codeEditorReferences\":[\"stale-cached-reference.dll\"],\"scriptEditorReferences\":[],\"scriptEngineReferences\":[],\"scriptImports\":[],\"whiteListedReferences\":[\"stale-whitelist\"]}");
+            File.WriteAllText(Path.Combine(legacyContextDirectory, "context.json"), legacyContext.ToJsonString());
+            var priorProjectSnapshot = Snapshot(destination);
+            var reuseWithNewDefaults = RunCli("scaffold", ["--spec", specFile, "--context", legacyContextDirectory, "--out", destination]);
+            Assert.That(reuseWithNewDefaults.ExitCode, Is.EqualTo(2), reuseWithNewDefaults.Output);
+            Assert.That(reuseWithNewDefaults.Output, Does.Contain("SCAFFOLD_REFERENCES_MISMATCH"));
+            Assert.That(Snapshot(destination), Is.EqualTo(priorProjectSnapshot));
+            var refreshedDefaultsDirectory = Path.Combine(root, "RefreshedDefaultsProject");
+            var refreshedDefaults = RunCli("scaffold", ["--spec", specFile, "--context", catalogDirectory, "--out", refreshedDefaultsDirectory]);
+            Assert.That(refreshedDefaults.ExitCode, Is.Zero, refreshedDefaults.Output);
+            var refreshedReport = SpecJson.Read<AuthoringReport>(refreshedDefaultsDirectory + ".report.json");
+            var refreshedReferences = native.Deserialize<ProjectReferences>(Path.Combine(
+                Path.GetDirectoryName(refreshedReport.ProjectFile!)!, "1.0.0.0", "References.ref"));
+            Assert.That(refreshedReferences.EditorReferences.CommonEditorReferences, Does.Contain("refs/ChangedRuntime.dll"));
+            Assert.That(refreshedReferences.EditorReferences.CodeEditorReferences, Does.Not.Contain("stale-cached-reference.dll"));
+            Assert.That(refreshedReferences.EditorReferences.WhiteListedReferences, Is.EqualTo(new[] { "current-whitelist-value", "literal.namespace" }));
+            var legacyDefaultsDirectory = Path.Combine(root, "LegacyDefaultsProject");
+            var legacyDefaults = RunCli("scaffold", ["--spec", specFile, "--context", legacyContextDirectory, "--out", legacyDefaultsDirectory]);
+            Assert.That(legacyDefaults.ExitCode, Is.Zero, legacyDefaults.Output);
+            var legacyReport = SpecJson.Read<AuthoringReport>(legacyDefaultsDirectory + ".report.json");
+            var legacyReferences = native.Deserialize<ProjectReferences>(Path.Combine(
+                Path.GetDirectoryName(legacyReport.ProjectFile!)!, "1.0.0.0", "References.ref"));
+            Assert.That(legacyReferences.EditorReferences.CommonEditorReferences, Does.Contain("refs/ChangedRuntime.dll"));
+            Assert.That(legacyReferences.EditorReferences.WhiteListedReferences, Is.EqualTo(new[] { "current-whitelist-value", "literal.namespace" }));
+            var originalReferencesHash = Hash(referencesPath);
+            var verifiedAfterSettingsChange = RunCli("verify", ["--project", projectDirectory, "--context", legacyContextDirectory,
+                "--out", Path.Combine(root, "verify-original-after-settings-change")]);
+            Assert.That(verifiedAfterSettingsChange.ExitCode, Is.Zero, verifiedAfterSettingsChange.Output);
+            Assert.That(Hash(referencesPath), Is.EqualTo(originalReferencesHash), "Verification must preserve the existing project's saved references.");
+            File.WriteAllText(settingsPath, savedSettings);
 
             var runnableSpec = AuthoringTests.Example();
             runnableSpec.Applications = [ensured.ApplicationId];
@@ -480,6 +589,9 @@ public class ProjectScaffoldTests
             var exported = new ProjectExporter().Export(runnableSpec, context, runnableDirectory);
             Assert.That(exported.Success, Is.True, string.Join(Environment.NewLine, exported.Diagnostics));
             var runnableProjectDirectory = Path.GetDirectoryName(exported.ProjectFile!)!;
+            var runnableReferences = native.Deserialize<ProjectReferences>(Path.Combine(runnableProjectDirectory, "1.0.0.0", "References.ref"));
+            Assert.That(runnableReferences.TestDataSources.Select(group => group.GroupName), Does.Contain("Group-1"));
+            Assert.That(runnableReferences.EditorReferences.CommonEditorReferences, Does.Contain("refs/System.Runtime.dll"));
             var verifyRunnableDirectory = Path.Combine(root, "verify-runnable");
             var verifiedRunnable = RunCli("verify", ["--project", runnableProjectDirectory, "--out", verifyRunnableDirectory]);
             Assert.That(verifiedRunnable.ExitCode, Is.Zero, verifiedRunnable.Output);
@@ -657,26 +769,24 @@ public class ProjectScaffoldTests
 
             // A missing reference named in the native manifest is rejected with its path.
             SpecJson.Write(specFile, spec);
-            var badRefs = SpecJson.Read<AuthoringContext>(Path.Combine(catalogDirectory, "context.json"));
-            badRefs.References.CodeEditorReferences.Add("refs/Nonexistent-Designer-Dependency.dll");
-            var badContext = Path.Combine(root, "bad-context"); Directory.CreateDirectory(badContext);
-            SpecJson.Write(Path.Combine(badContext, "context.json"), badRefs);
+            File.WriteAllText(settingsPath,
+                "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/Nonexistent-Designer-Dependency.dll\"],\"defaultScriptReferences\":[\"plugins/Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.dll\"]}}");
             var missingRefOut = Path.Combine(root, "MissingReference");
-            var missingReference = RunCli("scaffold", ["--spec", specFile, "--context", badContext, "--out", missingRefOut]);
+            var missingReference = RunCli("scaffold", ["--spec", specFile, "--context", catalogDirectory, "--out", missingRefOut]);
             Assert.That(missingReference.ExitCode, Is.EqualTo(2), missingReference.Output);
-            Assert.That(missingReference.Output, Does.Contain("DESIGNER_REFERENCE_MISSING").And.Contain("Nonexistent-Designer-Dependency.dll"));
+            Assert.That(missingReference.Output, Does.Contain("MISSING_RUNTIME_REFERENCE").And.Contain("Nonexistent-Designer-Dependency.dll"));
             Assert.That(Directory.Exists(missingRefOut), Is.False);
 
             // Existing files with a .dll suffix must contain managed assembly metadata.
             File.WriteAllText(Path.Combine(root, "refs", "NotAnAssembly.dll"), "this is not a managed assembly");
-            badRefs.References.CodeEditorReferences.Remove("refs/Nonexistent-Designer-Dependency.dll");
-            badRefs.References.CodeEditorReferences.Add("refs/NotAnAssembly.dll");
-            SpecJson.Write(Path.Combine(badContext, "context.json"), badRefs);
+            File.WriteAllText(settingsPath,
+                "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/NotAnAssembly.dll\"],\"defaultScriptReferences\":[\"plugins/Pixel.Automation.Web.Playwright.Components/Pixel.Automation.Web.Playwright.Components.dll\"]}}");
             var invalidReferenceOut = Path.Combine(root, "InvalidReferenceMetadata");
-            var invalidReference = RunCli("scaffold", ["--spec", specFile, "--context", badContext, "--out", invalidReferenceOut]);
+            var invalidReference = RunCli("scaffold", ["--spec", specFile, "--context", catalogDirectory, "--out", invalidReferenceOut]);
             Assert.That(invalidReference.ExitCode, Is.EqualTo(2), invalidReference.Output);
             Assert.That(invalidReference.Output, Does.Contain("DESIGNER_REFERENCE_INVALID").And.Contain("NotAnAssembly.dll"));
             Assert.That(Directory.Exists(invalidReferenceOut), Is.False);
+            File.WriteAllText(settingsPath, savedSettings);
 
             // Same CLI verify path uses the selected runtime context from the saved authoring artifact.
             var brokenRuntimeRefs = native.Deserialize<ProjectReferences>(referencesPath);

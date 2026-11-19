@@ -392,6 +392,7 @@ public sealed class ProjectExporter
             if (scaffold && specification.DataSources.Any(source => !AutomationSpecDefaults.IsCanonicalEmptyDataSource(source)))
                 throw new AuthoringException("SCAFFOLD_TEST_DATA", "Scaffolds cannot contain explicit test data sources; remove dataSources and add fixtures with export.", property: "dataSources");
             spec = AutomationSpecDefaults.WithDefaults(specification);
+            references = CreateProjectReferences(scaffold);
             if (scaffold && Directory.Exists(target))
             {
                 ReuseScaffold(target);
@@ -422,14 +423,6 @@ public sealed class ProjectExporter
             manager.SetCurrentFileSystem(filesystem);
             var root = new ProcessRootEntity(); SetId(root, "root");
             manager.RootEntity = root;
-            references = new ProjectReferences { EditorReferences = (EditorReferences)context.References.Clone() };
-            // ReferenceManager.CreateDefault seeds Group-1. Designer's TestDataExplorer
-            // expects at least one group even when the project has no test data sources yet.
-            if (scaffold)
-                references.TestDataSources.Add(new KeyCollectionPair<string>("Group-1"));
-            references.EditorReferences.ScriptImports = references.EditorReferences.ScriptImports.Append(spec.Namespace).Distinct().ToArray();
-            references.EditorReferences.CodeEditorReferences = references.EditorReferences.CodeEditorReferences
-                .Concat(references.EditorReferences.ScriptEditorReferences).Distinct().ToArray();
             foreach (var model in spec.DataModels)
                 Write("DataModel/" + model.Key, model.Value);
             var initialization = spec.Initialization;
@@ -527,10 +520,7 @@ public sealed class ProjectExporter
         if (references.Fixtures.Count != 0)
             throw new AuthoringException("OUTPUT_EXISTS", "The destination contains a project with fixtures, not an empty scaffold.");
         ValidateScaffoldDataSources(versionDirectory, references);
-        var expectedEditorReferences = (EditorReferences)context.References.Clone();
-        expectedEditorReferences.ScriptImports = expectedEditorReferences.ScriptImports.Append(spec.Namespace).Distinct().ToArray();
-        expectedEditorReferences.CodeEditorReferences = expectedEditorReferences.CodeEditorReferences
-            .Concat(expectedEditorReferences.ScriptEditorReferences).Distinct().ToArray();
+        var expectedEditorReferences = this.references.EditorReferences;
         if (!references.EditorReferences.Equals(expectedEditorReferences))
             throw new AuthoringException("SCAFFOLD_REFERENCES_MISMATCH",
                 "The existing scaffold's EditorReferences do not match the selected runtime and application profile. Create a new scaffold or repair its References.ref before retrying.");
@@ -595,15 +585,15 @@ public sealed class ProjectExporter
     private void ValidateHeader(bool scaffold = false)
     {
         context.ValidateWorkspaceBoundary();
-        if (scaffold && (context.References == null ||
-            context.References.CommonEditorReferences == null || context.References.CommonEditorReferences.Count == 0 ||
-            context.References.CodeEditorReferences == null || context.References.CodeEditorReferences.Count == 0 ||
-            context.References.ScriptEditorReferences == null || context.References.ScriptEditorReferences.Count == 0 ||
-            context.References.ScriptEngineReferences == null || context.References.ScriptEngineReferences.Count == 0))
+        if (scaffold && (references?.EditorReferences == null ||
+            references.EditorReferences.CommonEditorReferences == null || references.EditorReferences.CommonEditorReferences.Count == 0 ||
+            references.EditorReferences.CodeEditorReferences == null || references.EditorReferences.CodeEditorReferences.Count == 0 ||
+            references.EditorReferences.ScriptEditorReferences == null || references.EditorReferences.ScriptEditorReferences.Count == 0 ||
+            references.EditorReferences.ScriptEngineReferences == null || references.EditorReferences.ScriptEngineReferences.Count == 0))
             throw new AuthoringException("EDITOR_REFERENCES_REQUIRED",
-                "Scaffolding requires the runtime's common, code, script-editor, and script-engine references. Build the context with catalog so configured and Playwright references are included.");
+                "Scaffolding requires the runtime's common, code, script-editor, and script-engine references. Check the selected installation's appsettings.json and selected applications.");
         if (scaffold)
-            NativeProjectVerifier.ValidateRuntimeReferences(context.References, context.PixelHome);
+            NativeProjectVerifier.ValidateRuntimeReferences(references.EditorReferences, context.PixelHome);
         if (spec.SchemaVersion != 1) throw new AuthoringException("SCHEMA_VERSION", "Only schemaVersion 1 is supported.");
         if (string.IsNullOrWhiteSpace(spec.Name) || string.IsNullOrWhiteSpace(spec.Namespace) ||
             !Version.TryParse(spec.Version, out _))
@@ -618,6 +608,22 @@ public sealed class ProjectExporter
         if (spec.Applications.Distinct().Count() != spec.Applications.Count)
             throw new AuthoringException("DUPLICATE_APPLICATION", "Application aliases must be unique.");
         foreach (var alias in spec.Applications) context.Application(alias);
+    }
+
+    private ProjectReferences CreateProjectReferences(bool scaffold)
+    {
+        if (string.IsNullOrWhiteSpace(context.PixelHome) && !scaffold)
+        {
+            // Keep pure validation/compiler use independent of an installed Designer runtime.
+            var editor = (EditorReferences)context.References.Clone();
+            editor.ScriptImports = editor.ScriptImports.Append(spec.Namespace).Distinct().ToArray();
+            editor.CodeEditorReferences = editor.CodeEditorReferences.Concat(editor.ScriptEditorReferences)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var fallback = new ProjectReferences { EditorReferences = editor };
+            fallback.TestDataSources.Add(new KeyCollectionPair<string>("Group-1"));
+            return fallback;
+        }
+        return context.CreateDefaultProjectReferences(spec.Applications, spec.Namespace);
     }
 
     private void ValidateScaffoldModels()

@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
@@ -13,6 +14,9 @@ public sealed class AuthoringContext
     public string ApplicationsDirectory { get; set; } = "";
     public List<ApplicationResource> Applications { get; set; } = [];
     public List<ControlResource> Controls { get; set; } = [];
+    // Kept for source compatibility with callers that construct contexts in-process.
+    // New catalogs omit this property, and legacy cached values are never authoritative.
+    [JsonIgnore]
     public EditorReferences References { get; set; } = new();
 
     public ApplicationResource Application(string alias) => Applications.SingleOrDefault(a => a.Alias == alias)
@@ -73,67 +77,78 @@ public sealed class AuthoringContext
                 });
             }
         }
-        // Installation reference assemblies match the designer, not the CLI's current directory.
-        var settingsFile = Path.Combine(context.PixelHome, "appsettings.json");
+        return context;
+    }
+
+    /// <summary>Builds the defaults for a newly created project from the selected installation and only its selected applications.</summary>
+    public ProjectReferences CreateDefaultProjectReferences(IEnumerable<string> applicationAliases, string projectNamespace)
+    {
+        var settingsFile = Path.Combine(Path.GetFullPath(PixelHome), "appsettings.json");
         if (!File.Exists(settingsFile))
-            throw new AuthoringException("RUNTIME_SETTINGS", "Runtime appsettings.json is required to discover its configured framework references.");
+            throw new AuthoringException("RUNTIME_SETTINGS", "Runtime appsettings.json is required to create project references.");
         using var settings = JsonDocument.Parse(File.ReadAllText(settingsFile), new JsonDocumentOptions
             { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-        JsonElement configured;
-        // Designer settings nest reference lists under applicationSettings, while the
-        // runner keeps them at the root and has an applicationSettings object too.
-        var settingsScope = settings.RootElement;
-        if (settings.RootElement.TryGetProperty("applicationSettings", out var applicationSettings)
-            && applicationSettings.TryGetProperty("defaultEditorReferences", out configured))
-            settingsScope = applicationSettings;
-        else if (!settingsScope.TryGetProperty("defaultEditorReferences", out configured))
+        var scope = settings.RootElement;
+        if (scope.TryGetProperty("applicationSettings", out var applicationSettings)
+            && applicationSettings.TryGetProperty("defaultEditorReferences", out _)) scope = applicationSettings;
+        if (!scope.TryGetProperty("defaultEditorReferences", out var configured))
             throw new AuthoringException("RUNTIME_SETTINGS", "Runtime settings must declare defaultEditorReferences.");
-        context.References.CommonEditorReferences = ResolveConfiguredReferences(configured, context.PixelHome, "defaultEditorReferences");
-        if (settingsScope.TryGetProperty("defaultCodeReferences", out configured))
-            context.References.CodeEditorReferences = ResolveConfiguredReferences(configured, context.PixelHome, "defaultCodeReferences");
-        if (settingsScope.TryGetProperty("defaultScriptReferences", out configured))
+
+        var editor = new EditorReferences
         {
-            var defaults = ResolveConfiguredReferences(configured, context.PixelHome, "defaultScriptReferences");
-            context.References.ScriptEditorReferences = defaults.ToList();
-            context.References.ScriptEngineReferences = defaults.ToList();
+            CommonEditorReferences = ResolveConfiguredReferences(configured, PixelHome, "defaultEditorReferences")
+        };
+        if (scope.TryGetProperty("defaultCodeReferences", out configured))
+            editor.CodeEditorReferences = ResolveConfiguredReferences(configured, PixelHome, "defaultCodeReferences");
+        if (scope.TryGetProperty("defaultScriptReferences", out configured))
+        {
+            var defaults = ResolveConfiguredReferences(configured, PixelHome, "defaultScriptReferences");
+            editor.ScriptEditorReferences = defaults.ToList();
+            editor.ScriptEngineReferences = defaults.ToList();
         }
-        // Retain Pixel's shared IO and scripting references. Technology-specific references
-        // and imports come from each application's ImportReferencesFrom provider.
+
         foreach (var name in new[] { "Pixel.Automation.IO.Components.dll", "Pixel.Automation.Scripting.Components.dll" })
         {
-            var path = ResolveInstalledReference(context.PixelHome, name);
-            AddUnique(context.References.ScriptEditorReferences, path);
-            AddUnique(context.References.ScriptEngineReferences, path);
+            var path = ResolveInstalledReference(PixelHome, name);
+            AddUnique(editor.ScriptEditorReferences, path);
+            AddUnique(editor.ScriptEngineReferences, path);
         }
+
         var imports = new HashSet<string>(["System", "System.Collections.Generic", "System.Linq",
             "System.Text.RegularExpressions", "System.Threading.Tasks"], StringComparer.Ordinal);
-        if (settingsScope.TryGetProperty("defaultScriptImports", out configured))
+        if (scope.TryGetProperty("defaultScriptImports", out configured))
             foreach (var item in ReadStringArray(configured, "defaultScriptImports")) imports.Add(item);
-        // Resolve each selected application's native script provider. This keeps technology
-        // references and imports aligned with the runtime entities used by generated workflows.
-        var entityTypes = context.Applications.Select(a => a.Type.Contains("Pixel.Automation.UIA.Components.WinApplication,")
-                ? typeof(Pixel.Automation.UIA.Components.WinApplicationEntity)
-                : typeof(WebApplicationEntity))
-            .Distinct()
-            .DefaultIfEmpty(typeof(WebApplicationEntity));
-        foreach (var entityType in entityTypes)
+
+        foreach (var alias in applicationAliases.Distinct(StringComparer.Ordinal))
         {
+            var application = Application(alias);
+            var entityType = application.Type.Contains("Pixel.Automation.UIA.Components.WinApplication,")
+                ? typeof(Pixel.Automation.UIA.Components.WinApplicationEntity)
+                : typeof(WebApplicationEntity);
             var providerType = entityType.GetCustomAttribute<ImportReferencesFromAttribute>()?.ReferencesProvider
                 ?? throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", $"{entityType.Name} has no script references provider.");
             var provider = Activator.CreateInstance(providerType, nonPublic: true) as IScriptReferencesProvider
                 ?? throw new AuthoringException("SCRIPT_REFERENCES_PROVIDER", $"Could not create script references provider '{providerType.FullName}'.");
             foreach (var reference in provider.GetAssemblyReferences())
             {
-                var path = ResolveInstalledReference(context.PixelHome, Path.GetFileName(reference));
-                AddUnique(context.References.ScriptEditorReferences, path);
-                AddUnique(context.References.ScriptEngineReferences, path);
+                var path = ResolveInstalledReference(PixelHome, Path.GetFileName(reference));
+                AddUnique(editor.ScriptEditorReferences, path);
+                AddUnique(editor.ScriptEngineReferences, path);
             }
             foreach (var import in provider.GetImports()) imports.Add(import);
         }
-        context.References.ScriptImports = imports.ToList();
-        context.References.WhiteListedReferences = context.References.CommonEditorReferences
-            .Select(Path.GetFileNameWithoutExtension).Where(n => n != null).Cast<string>().ToArray();
-        return context;
+
+        editor.ScriptImports = imports.Append(projectNamespace).Distinct(StringComparer.Ordinal).ToArray();
+        // ReferenceManager.CreateDefault copies these configured values verbatim.
+        editor.WhiteListedReferences = scope.TryGetProperty("whiteListedReferences", out configured)
+            ? ReadStringArray(configured, "whiteListedReferences")
+            : [];
+        editor.CodeEditorReferences = editor.CodeEditorReferences.Concat(editor.ScriptEditorReferences)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        var references = new ProjectReferences { EditorReferences = editor };
+        references.TestDataSources.Add(new KeyCollectionPair<string>("Group-1"));
+        return references;
     }
 
     public static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
@@ -229,10 +244,16 @@ public sealed class AuthoringContext
         var values = ReadStringArray(configured, settingName);
         return values.Select(value =>
         {
-            var path = Path.GetFullPath(Path.Combine(pixelHome, value));
+            var root = Path.GetFullPath(pixelHome);
+            if (Path.IsPathRooted(value) && !Path.IsPathFullyQualified(value))
+                throw new AuthoringException("RUNTIME_REFERENCE_PATH", $"Configured {settingName} reference uses a rooted but not fully qualified path: '{value}'. Use a PixelHome-relative path or a fully qualified path inside PixelHome.");
+            var path = Path.GetFullPath(Path.IsPathRooted(value) ? value : Path.Combine(root, value));
+            var relative = Path.GetRelativePath(root, path);
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new AuthoringException("RUNTIME_REFERENCE_PATH", $"Configured {settingName} reference escapes PixelHome: '{value}'.");
             if (!File.Exists(path))
                 throw new AuthoringException("MISSING_RUNTIME_REFERENCE", $"Configured {settingName} reference is missing: {path}");
-            return Relative(pixelHome, path);
+            return Relative(root, path);
         }).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 

@@ -186,15 +186,72 @@ public class ContextDiscoveryTests
             Directory.CreateDirectory(Path.Combine(home, "Plugins", "Scraper"));
             File.WriteAllText(Path.Combine(home, "Plugins/Scraper/Microsoft.Playwright.dll"), "");
             File.WriteAllText(Path.Combine(home, "Plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll"), "");
+            var app = new Pixel.Automation.Web.Playwright.Components.WebApplication { ApplicationName = "selected" };
+            Directory.CreateDirectory(Path.Combine(home, "Applications", app.ApplicationId));
+            new Pixel.Automation.RunTime.Serialization.JsonSerializer().Serialize(
+                Path.Combine(home, "Applications", app.ApplicationId, app.ApplicationId + ".app"),
+                new Pixel.Automation.Core.Models.ApplicationDescription(app));
             var context = AuthoringContext.Discover(home, Path.Combine(home, "Applications"));
-            Assert.That(context.References.CommonEditorReferences, Is.EqualTo(new[] { "refs/System.Runtime.dll" }));
-            Assert.That(context.References.ScriptEngineReferences, Does.Contain("Plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll"));
-            Assert.That(context.References.ScriptEngineReferences, Does.Contain("Plugins/Pixel.Automation.IO.Components/Pixel.Automation.IO.Components.dll"));
+            var defaults = context.CreateDefaultProjectReferences(context.Applications.Select(application => application.Alias), "Pixel.Generated.Demo");
+            Assert.That(defaults.EditorReferences.CommonEditorReferences, Is.EqualTo(new[] { "refs/System.Runtime.dll" }));
+            Assert.That(defaults.EditorReferences.ScriptEngineReferences, Does.Contain("Plugins/Pixel.Automation.Web.Playwright.Components/Microsoft.Playwright.dll"));
+            Assert.That(defaults.EditorReferences.ScriptEngineReferences, Does.Contain("Plugins/Pixel.Automation.IO.Components/Pixel.Automation.IO.Components.dll"));
+            Assert.That(defaults.EditorReferences.ScriptImports, Does.Contain("Pixel.Generated.Demo"));
             File.Delete(Path.Combine(home, "refs/System.Runtime.dll"));
-            Assert.That(Assert.Throws<AuthoringException>(() => AuthoringContext.Discover(home, Path.Combine(home, "Applications")))!.Diagnostic.Code,
+            Assert.That(Assert.Throws<AuthoringException>(() => context.CreateDefaultProjectReferences(context.Applications.Select(application => application.Alias), "Pixel.Generated.Demo"))!.Diagnostic.Code,
                 Is.EqualTo("MISSING_RUNTIME_REFERENCE"));
         }
         finally { if (Directory.Exists(home)) Directory.Delete(home, true); }
+    }
+
+    [Test]
+    public void ConfiguredAbsoluteAssemblyPathsMustBeInsidePixelHomeAndAreStoredRelative()
+    {
+        var home = CreateDiscoveryWorkspace();
+        var outside = Path.Combine(Path.GetTempPath(), "pixel-reference-outside-" + Guid.NewGuid().ToString("N") + ".dll");
+        try
+        {
+            var insideAbsolute = Path.Combine(home, "refs", "System.Runtime.dll");
+            File.Copy(typeof(object).Assembly.Location, insideAbsolute, overwrite: true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Pixel.Automation.IO.Components.dll"),
+                Path.Combine(home, "Plugins/Pixel.Automation.IO.Components/Pixel.Automation.IO.Components.dll"), overwrite: true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Pixel.Automation.Scripting.Components.dll"),
+                Path.Combine(home, "Plugins/Pixel.Automation.Scripting.Components/Pixel.Automation.Scripting.Components.dll"), overwrite: true);
+            void WriteSettings(string reference) => File.WriteAllText(Path.Combine(home, "appsettings.json"),
+                System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    applicationSettings = new Dictionary<string, object>
+                    {
+                        ["applicationDirectory"] = "Applications",
+                        ["defaultEditorReferences"] = new[] { reference }
+                    }
+                }));
+
+            var context = AuthoringContext.Discover(home, Path.Combine(home, "Applications"));
+            WriteSettings(insideAbsolute);
+            var references = context.CreateDefaultProjectReferences([], "Pixel.Generated.AbsolutePath");
+            Assert.That(references.EditorReferences.CommonEditorReferences, Is.EqualTo(new[] { "refs/System.Runtime.dll" }));
+            NativeProjectVerifier.ValidateRuntimeReferences(references.EditorReferences, home);
+
+            File.WriteAllText(outside, "not used");
+            WriteSettings(outside);
+            var error = Assert.Throws<AuthoringException>(() => context.CreateDefaultProjectReferences([], "Pixel.Generated.AbsolutePath"));
+            Assert.That(error!.Diagnostic.Code, Is.EqualTo("RUNTIME_REFERENCE_PATH"));
+            Assert.That(error.Diagnostic.Message, Does.Contain(outside).And.Contain("escapes PixelHome"));
+
+            foreach (var partiallyQualified in new[] { @"E:refs\System.Runtime.dll", @"\refs\System.Runtime.dll" })
+            {
+                WriteSettings(partiallyQualified);
+                var partialError = Assert.Throws<AuthoringException>(() => context.CreateDefaultProjectReferences([], "Pixel.Generated.AbsolutePath"));
+                Assert.That(partialError!.Diagnostic.Code, Is.EqualTo("RUNTIME_REFERENCE_PATH"), partiallyQualified);
+                Assert.That(partialError.Diagnostic.Message, Does.Contain("not fully qualified"), partiallyQualified);
+            }
+        }
+        finally
+        {
+            if (File.Exists(outside)) File.Delete(outside);
+            if (Directory.Exists(home)) Directory.Delete(home, true);
+        }
     }
 }
 

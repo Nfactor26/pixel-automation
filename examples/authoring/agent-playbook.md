@@ -4,7 +4,216 @@ Use [the scenario](scenarios/pixel-identity-registration.json) as QA-owned inten
 
 ## Discover and bind
 
-Run the full CLI exercise from the repository root with `pwsh -NoProfile -File examples/authoring/quickstart.ps1`. Build outputs are local and are not checked into the repository. The quickstart expects the .NET 10 authoring CLI and runner at the paths listed in the README, plus the saved Pixel Identity app and captures in the .NET 10 Designer inventory. It stages those captures, runtime settings, and required references under `.builds/t13-verification` on E: and leaves source inventories untouched.
+Run the full CLI exercise from the repository root with `pwsh -NoProfile -File examples/authoring/quickstart.ps1`. Build outputs are local and are not checked into the repository. The quickstart is a fixed-path regression exercise: it expects the .NET 10 authoring CLI and runner at the paths listed in the README, plus the saved Pixel Identity app and captures in the .NET 10 Designer inventory, and stages them under `.builds/t13-verification` on E:. For normal authoring work, use the selected-Designer-relative scratch layout below; do not use the quickstart's fixed test staging path for user drafts or approvals. Before using `agent-temp`, verify its resolved catalog/operation paths are outside the selected native project, configured application inventory, and configured automation inventory. If a configured inventory overlaps this layout, stop and ask for a suitable location rather than writing into it.
+
+## Scratch paths and shared catalog
+
+Select the intended Designer installation first. Set `PixelHome` to the parent directory of its `pixel-design.exe`, and reuse that exact executable path across turns. If multiple installations could be intended, ask which one to use. Derive catalog and operation paths from that executable so they continue to work if the installation moves. This example starts outside `PixelHome`, uses a quoted executable path with spaces, and resolves both inventory settings from the selected runtime's `appsettings.json`.
+
+```powershell
+Set-Location $env:TEMP
+$designerExe = 'C:\Program Files\Pixel Automation\Designer\net10.0-windows\pixel-design.exe'
+$pixelHome = [System.IO.Path]::GetDirectoryName($designerExe)
+if ([string]::IsNullOrWhiteSpace($pixelHome)) { throw "Cannot derive PixelHome from '$designerExe'." }
+$settingsPath = Join-Path $pixelHome 'appsettings.json'
+$jsonOptions = [System.Text.Json.JsonDocumentOptions]::new()
+$jsonOptions.CommentHandling = [System.Text.Json.JsonCommentHandling]::Skip
+$jsonOptions.AllowTrailingCommas = $true
+$settingsDocument = [System.Text.Json.JsonDocument]::Parse([System.IO.File]::ReadAllText($settingsPath), $jsonOptions)
+try {
+    $applicationSettings = $settingsDocument.RootElement.GetProperty('applicationSettings')
+    $applicationDirectorySetting = $applicationSettings.GetProperty('applicationDirectory').GetString()
+    $automationDirectorySetting = $applicationSettings.GetProperty('automationDirectory').GetString()
+} finally {
+    $settingsDocument.Dispose()
+}
+function Resolve-DesignerDirectory([string]$Setting) {
+    if ([string]::IsNullOrWhiteSpace($Setting)) { throw 'Designer inventory setting is empty.' }
+    if ([System.IO.Path]::IsPathRooted($Setting)) { return [System.IO.Path]::GetFullPath($Setting) }
+    return [System.IO.Path]::GetFullPath((Join-Path $pixelHome $Setting))
+}
+$applicationInventory = Resolve-DesignerDirectory $applicationDirectorySetting
+$automationInventory = Resolve-DesignerDirectory $automationDirectorySetting
+$agentTemp = Join-Path $pixelHome 'agent-temp'
+$catalog = Join-Path $agentTemp 'catalog'
+$operations = Join-Path $agentTemp 'operations'
+$nativeProject = [System.IO.Path]::GetFullPath('<selected native project directory>')
+$cli = '<existing authoring CLI DLL/path>'
+
+# Example existing case; use the real IDs selected from the project.
+$projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+$version = '1.0.0.0'
+$fixtureId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+$caseId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+$operationId = 'attach-stock-search-2026-11-19-01' # choose a new unique ID per operation
+$operation = Join-Path $operations "$projectId\$version\$fixtureId\$caseId\$operationId"
+
+function Test-PathOverlap([string]$Left, [string]$Right) {
+    $leftPath = [System.IO.Path]::GetFullPath($Left).TrimEnd([char]'\')
+    $rightPath = [System.IO.Path]::GetFullPath($Right).TrimEnd([char]'\')
+    return $leftPath.Equals($rightPath, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $leftPath.StartsWith($rightPath + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
+        $rightPath.StartsWith($leftPath + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-ScratchPathsSafe([string[]]$ScratchPaths, [string[]]$ProtectedPaths) {
+    foreach ($scratchPath in $ScratchPaths) {
+        foreach ($protectedPath in $ProtectedPaths) {
+            if (Test-PathOverlap $scratchPath $protectedPath) { return $false }
+        }
+    }
+    return $true
+}
+
+function Assert-NoReparsePointInPath([string]$Path) {
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    $pathRoot = [System.IO.Path]::GetPathRoot($fullPath)
+    $currentPath = $pathRoot
+    foreach ($part in ($fullPath.Substring($pathRoot.Length) -split '[\\/]')) {
+        if ([string]::IsNullOrEmpty($part)) { continue }
+        $currentPath = Join-Path $currentPath $part
+        try {
+            $item = Get-Item -Force -LiteralPath $currentPath -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Scratch path contains a junction or symlink: '$currentPath'. Stop before writing or cleanup."
+        }
+    }
+}
+
+$protectedPaths = @($nativeProject, $applicationInventory, $automationInventory)
+$scratchPaths = @($catalog, $operation)
+if (-not (Test-ScratchPathsSafe $scratchPaths $protectedPaths)) {
+    throw 'A scratch path overlaps the native project or a configured inventory. Stop before writing.'
+}
+foreach ($scratchPath in $scratchPaths) {
+    Assert-NoReparsePointInPath $scratchPath
+}
+Write-Output "Shell=$([System.IO.Path]::GetFullPath((Get-Location).Path))"
+Write-Output "PixelHome=$pixelHome"
+Write-Output "Applications=$applicationInventory"
+Write-Output "Automations=$automationInventory"
+Write-Output "Catalog=$catalog"
+```
+
+The default relative `applicationDirectory: "Applications"` and `automationDirectory: "Automations"` resolve to `C:\Program Files\Pixel Automation\Designer\net10.0-windows\Applications` and `...\Automations`. Absolute settings remain absolute. The resolved application path is the value passed to `catalog --applications`.
+
+Expected output from a shell outside the selected Designer runtime:
+
+```text
+Shell=C:\Users\<user>\AppData\Local\Temp
+PixelHome=C:\Program Files\Pixel Automation\Designer\net10.0-windows
+Applications=C:\Program Files\Pixel Automation\Designer\net10.0-windows\Applications
+Automations=C:\Program Files\Pixel Automation\Designer\net10.0-windows\Automations
+Catalog=C:\Program Files\Pixel Automation\Designer\net10.0-windows\agent-temp\catalog
+```
+
+To demonstrate fail-closed overlap handling without writing anything, test a catalog probe placed under the resolved application inventory:
+
+```powershell
+$overlappingCatalogProbe = Join-Path $applicationInventory ('agent-temp\overlap-probe-' + [guid]::NewGuid().ToString('N') + '\catalog')
+if (Test-Path -LiteralPath $overlappingCatalogProbe) { throw 'Choose a new overlap probe path.' }
+if (Test-ScratchPathsSafe @($overlappingCatalogProbe) @($applicationInventory)) {
+    throw 'Expected the overlapping scratch path to be rejected.'
+}
+if (Test-Path -LiteralPath $overlappingCatalogProbe) { throw 'The overlap check unexpectedly wrote scratch files.' }
+Write-Output "Rejected before any write: '$overlappingCatalogProbe' overlaps '$applicationInventory'; the path remains absent."
+```
+
+### Catalog setup or refresh
+
+After the overlap and reparse-point checks pass, set up the catalog once or refresh it when needed. Normal operations reuse this shared catalog for the same Designer installation and application inventory. Repeat the reparse-point check immediately before writing the catalog.
+
+```powershell
+$catalogContext = Join-Path $catalog 'context.json'
+$catalogDescription = Join-Path $catalog 'catalog.json'
+Assert-NoReparsePointInPath $catalogContext
+Assert-NoReparsePointInPath $catalogDescription
+dotnet $cli catalog --pixel-home $pixelHome --applications $applicationInventory --out $catalog
+```
+
+Refresh when the inventory, captures, or relevant runtime settings change. Since `context.json` contains absolute paths, rebuild the catalog once after moving the installation and use the newly derived `PixelHome` and inventory paths.
+
+### One operation: plan, review, apply, read back
+
+Only after the overlap checks pass, create the unique operation folder. Keep the Markdown draft, workflow JSON, saved approval, apply report, and readback together. Use new output filenames required by the CLI.
+
+```powershell
+Assert-NoReparsePointInPath $operation
+New-Item -ItemType Directory -Path $operation | Out-Null
+Assert-NoReparsePointInPath $operation
+$draft = Join-Path $operation 'draft.md'
+$workflow = Join-Path $operation 'workflow.json'
+$approval = Join-Path $operation 'approved-plan.json'
+$applyReport = Join-Path $operation 'apply-report.json'
+$readback = Join-Path $operation 'readback.json'
+$approvedMarkdownSource = '<path to enriched case Markdown>'
+$workflowSource = '<path to native workflow JSON>'
+```
+
+Place both inputs at their operation paths before planning. Copy them without changing the supplied originals:
+
+```powershell
+Assert-NoReparsePointInPath $operation
+Copy-Item -LiteralPath $approvedMarkdownSource -Destination $draft
+Copy-Item -LiteralPath $workflowSource -Destination $workflow
+if (-not (Test-Path -LiteralPath $draft -PathType Leaf) -or -not (Test-Path -LiteralPath $workflow -PathType Leaf)) {
+    throw 'The enriched Markdown draft and workflow JSON must both exist before planning.'
+}
+```
+
+Run plan only after both inputs exist:
+
+```powershell
+if (-not (Test-Path -LiteralPath $draft -PathType Leaf) -or -not (Test-Path -LiteralPath $workflow -PathType Leaf)) {
+    throw 'Do not plan until both operation inputs exist.'
+}
+
+Assert-NoReparsePointInPath $catalog
+Assert-NoReparsePointInPath $operation
+dotnet $cli case-attach-plan --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $catalog --out $approval
+```
+
+**Stop after planning.** Inspect the saved plan, proposed writes, selected source, resolved pins, and diagnostics with the user. Wait for explicit user approval before running apply. If an input or project revision changes, create a new operation and plan.
+
+```powershell
+Assert-NoReparsePointInPath $catalog
+Assert-NoReparsePointInPath $operation
+dotnet $cli case-attach-apply --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $catalog --plan $approval --out $applyReport
+```
+
+Run readback only after apply exits successfully:
+
+```powershell
+Assert-NoReparsePointInPath $catalog
+Assert-NoReparsePointInPath $operation
+dotnet $cli spec-read --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --out $readback
+```
+
+For this example, all working files are under:
+
+```text
+<PixelHome>\agent-temp\operations\aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\1.0.0.0\bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\cccccccc-cccc-4ccc-8ccc-cccccccccccc\attach-stock-search-2026-11-19-01\
+```
+
+The corresponding shared catalog is `<PixelHome>\agent-temp\catalog\`. Omit fixture/case segments before those IDs exist, and omit the project segment before project creation. Keep each operation's draft, workflow JSON, approved plan, apply report, and readback together. Copy supplied QA inputs into the operation folder when needed without replacing the user's originals. Use the CLI's existing `--out` options for the catalog directory and new output files, for example `case-attach-plan --out $approval`, `case-attach-apply --plan $approval --out $applyReport`, and `spec-read --out $readback`. Reports and plans must remain outside the native project and outside the configured application and automation inventories.
+
+Reuse the shared catalog for the same installation and application inventory. Refresh it by rerunning `catalog` when the inventory, captures, or settings that affect catalog discovery change. Its `context.json` contains absolute inventory paths and no project reference defaults, so rebuild the catalog once after moving the Designer installation. A change to `defaultEditorReferences`, `defaultCodeReferences`, `defaultScriptReferences`, `defaultScriptImports`, or `whiteListedReferences` takes effect on the next new scaffold/export using the existing catalog; no refresh is needed. Scaffold reuse uses that same current reference calculation. Existing projects retain their saved `References.ref`; verification checks those saved paths against the selected runtime.
+
+After apply succeeds and `spec-read` confirms the result, offer scratch cleanup and wait for the user's confirmation. Resolve and verify that the target is exactly the operation folder built for the selected project, version, fixture, case, and operation beneath `agent-temp\operations`; do not target the operations parent. Run `Assert-NoReparsePointInPath` on the resolved target immediately before cleanup and stop if any component is a junction or symlink. Preserve a QA draft that has no other copy by leaving that file in place and removing only the other generated files. Never remove the shared catalog or native project.
+
+```powershell
+# Run only after successful readback and the user's cleanup confirmation.
+$expectedOperation = [System.IO.Path]::GetFullPath((Join-Path $operations "$projectId\$version\$fixtureId\$caseId\$operationId"))
+$cleanupTarget = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $operation).Path)
+if (-not $cleanupTarget.Equals($expectedOperation, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Cleanup target '$cleanupTarget' is not the selected operation folder '$expectedOperation'."
+}
+Assert-NoReparsePointInPath $cleanupTarget
+# Remove generated operation files only; retain draft.md if it has no other copy.
+```
 
 For a new local app, call `application-ensure` with `--pixel-home`, its configured `--applications` inventory, logical `--alias`, plugin, name, URL, browser, screen names, and a JSON `--out`. Read the returned application ID and screen ID map. Bind a newly created screen with the ID returned by that command. Do not infer a screen ID from its display name or capture one before the screen exists.
 
@@ -12,7 +221,9 @@ If `resolve-controls` returns `CONTROL_CAPTURE_REQUIRED`, send QA the named app,
 
 ## Build, run, and update
 
-For a project that should appear in Designer, read the Designer runtime's `automationDirectory` setting and resolve it relative to that runtime when it is a relative path. Give `scaffold --out` or `export --out` a separate staging directory outside the live automation inventory. These commands produce a package containing `Automations/<project-id>`. Verify the generated project, then, if the user requested installation in Designer, place the inner `<project-id>` directory directly under the configured automation directory. Check that the destination does not already exist and stop if it does. Use the installed native directory for subsequent commands and return that path to the user. For example, with the default setting, **Bing Demo** belongs at `<Designer runtime>/Automations/<project-id>`; the display name belongs in project metadata.
+For a project that should appear in Designer, read the selected runtime's `automationDirectory` setting and resolve relative values against `PixelHome`; preserve absolute values. Put the `scaffold --out` or `export --out` staging directory in the current operation folder, outside the resolved automation inventory. These commands produce a package containing `Automations/<project-id>`. Verify the generated project, then, if the user requested installation in Designer, place the inner `<project-id>` directory directly under the resolved automation directory. Check that the destination does not already exist and stop if it does. Use the installed native directory for subsequent commands and return that path to the user. For example, with the default setting, **Bing Demo** belongs at `<PixelHome>/Automations/<project-id>`; the display name belongs in project metadata.
+
+Project creation builds `References.ref` from the selected PixelHome's current reference settings and only the application types named by the project. Reference-default changes need no catalog refresh; the next new project reads them. Verification and existing-project operations use the project's saved references.
 
 Compile the plan with `compile-plan`, inspect the result with `validate`, write the native project with `export`, then check it with `verify`. Select the project version, fixture, and case explicitly in `run-local`. If captures are in a separate staged inventory, pass `--applications DIR`; the command still uses the selected runner's normal executable and copies only referenced apps into its isolated workspace.
 
@@ -22,7 +233,7 @@ For a scenario update, provide the full replacement case under its existing case
 
 ## Temporary authoring metadata
 
-Keep catalog output, draft plans, and reports in scratch outside the Designer inventories. Pass the catalog directory explicitly to `verify --context` when checking runtime references. The CLI caches application aliases under the system temporary directory in `PixelAutomation/Authoring`. If the cache is cleared, use a unique application name or the native application ID. Custom aliases may need to be supplied again.
+Use the `agent-temp\catalog` directory explicitly with `verify --context` when checking runtime references. Keep each plan, apply report, and readback under its operation directory. The CLI caches application aliases under the system temporary directory in `PixelAutomation/Authoring`. If the cache is cleared, use a unique application name or the native application ID. Custom aliases may need to be supplied again.
 
 Case bindings, assertion baselines, and provenance live in the native version’s `Temp` directory. Designer may clear it during compilation. Legacy metadata at the project or version root remains readable until a successful authoring update migrates it into `Temp`; that update removes the superseded legacy files in the same recoverable write transaction. If the transaction fails, the prior metadata is restored. Once migrated, clearing `Temp` cannot resurrect an older mapping or baseline. Native failures remain in `run-local` reports even when scenario mapping is unresolved.
 
