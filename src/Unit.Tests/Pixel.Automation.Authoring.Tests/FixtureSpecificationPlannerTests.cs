@@ -487,6 +487,56 @@ public sealed class FixtureSpecificationPlannerTests
             Assert.That(File.ReadAllText(originalEditable), Is.EqualTo("prior editable document"));
             Assert.That(File.ReadAllText(originalApplied), Is.EqualTo("prior applied document"));
 
+            // A newer version for an unpinned identity-only binding appearing after the
+            // initial apply validation must be detected at the publication boundary.
+            var identityWorkflow = JsonSerializer.Deserialize<AutomationSpec>(SpecJson.Serialize(nativeCaseInput), SpecJson.Options)!;
+            var identityBinding = $"{applicationId}/{controlIds[1]}";
+            void MakeIdentityOnly(IEnumerable<StepSpec> steps)
+            {
+                foreach (var step in steps)
+                {
+                    if (step.Control is not null && context.Control(step.Control).Id == controlIds[1])
+                    {
+                        step.Control = identityBinding;
+                        step.ControlVersion = null;
+                    }
+                    foreach (var controlPath in step.ControlPath)
+                    {
+                        if (context.Control(controlPath.Resource).Id == controlIds[1])
+                        {
+                            controlPath.Resource = identityBinding;
+                            controlPath.Version = null;
+                        }
+                    }
+                    MakeIdentityOnly(step.Slots.Values.SelectMany(slot => slot));
+                }
+            }
+            MakeIdentityOnly(identityWorkflow.Fixtures.SelectMany(fixture => fixture.Tests.SelectMany(test => test.Steps)));
+            var identityApproval = planner.PlanAttachCase(project, "1.0.0.0", firstFixturePlan.FixtureId,
+                emptyCaseId, caseMarkdown, identityWorkflow, context, caseMarkdownSource);
+            var identityEvidence = identityApproval.SelectedControlCaptures!.Single(item => item.ControlId == controlIds[1]);
+            Assert.That(identityEvidence.Disposition, Is.EqualTo("proposed pin"));
+            var identityEvidencePath = context.Controls.Single(item => item.ApplicationId == identityEvidence.ApplicationId &&
+                item.Id == identityEvidence.ControlId && item.Version == identityEvidence.Version).File;
+            var newerCaptureDirectory = Path.Combine(scratch, "Applications", applicationId, "Controls", controlIds[1], "9.8.8");
+            var newerCapturePath = Path.Combine(newerCaptureDirectory, controlIds[1] + ".dat");
+            var newerCaptureAdded = false;
+            var lateCaptureChange = Assert.Throws<AuthoringException>(() => planner.ApplyAttachCaseWithPublicationHook(project,
+                "1.0.0.0", firstFixturePlan.FixtureId, emptyCaseId, caseMarkdown, identityWorkflow, context,
+                identityApproval, _ => throw new AssertionException("Publication must not start after a late capture change."),
+                caseMarkdownSource, _ =>
+                {
+                    Directory.CreateDirectory(newerCaptureDirectory);
+                    var newerCapture = captureSerializer.Deserialize<Pixel.Automation.Core.Controls.ControlDescription>(identityEvidencePath);
+                    newerCapture.Version = Version.Parse("9.8.8");
+                    captureSerializer.Serialize(newerCapturePath, newerCapture);
+                    newerCaptureAdded = true;
+                }));
+            Assert.That(newerCaptureAdded, Is.True, "The newer selected capture must be introduced after initial apply validation and staging.");
+            Assert.That(lateCaptureChange!.Diagnostic.Code, Is.EqualTo("CONTROL_CAPTURE_CHANGED"), lateCaptureChange.Message);
+            Assert.That(Snapshot(project), Is.EqualTo(before), "A capture change at the publication boundary must leave every native project file byte-for-byte unchanged.");
+            if (Directory.Exists(newerCaptureDirectory)) Directory.Delete(newerCaptureDirectory, recursive: true);
+
             var invalidOwnershipPublishCalls = 0;
             var invalidOwnership = Assert.Throws<AuthoringException>(() => planner.ApplyAttachCaseWithPublicationHook(project,
                 "1.0.0.0", firstFixturePlan.FixtureId, emptyCaseId, caseMarkdown, nativeCaseInput, context, approved,
@@ -536,6 +586,17 @@ public sealed class FixtureSpecificationPlannerTests
                 .Single(step => step.Key == "implementation-z-action").Name = "Revised checker action";
             var editPlan = editPlanner.Plan(project, "1.0.0.0", firstFixturePlan.FixtureId, emptyCaseId,
                 revisedMarkdown, proposedEditWorkflow, context);
+            var selectedEditCapture = editPlan.SelectedControlCaptures!.First();
+            var selectedEditCapturePath = context.Controls.Single(control => control.ApplicationId == selectedEditCapture.ApplicationId &&
+                control.Id == selectedEditCapture.ControlId && control.Version == selectedEditCapture.Version).File;
+            var selectedEditCaptureBytes = File.ReadAllBytes(selectedEditCapturePath);
+            File.AppendAllText(selectedEditCapturePath, "\n ");
+            var changedEditCaptureSnapshot = Snapshot(project);
+            var changedEditCapture = Assert.Throws<AuthoringException>(() => editPlanner.Apply(project, "1.0.0.0",
+                firstFixturePlan.FixtureId, emptyCaseId, revisedMarkdown, proposedEditWorkflow, context, editPlan));
+            Assert.That(changedEditCapture!.Diagnostic.Code, Is.EqualTo("CONTROL_CAPTURE_CHANGED"));
+            Assert.That(Snapshot(project), Is.EqualTo(changedEditCaptureSnapshot), "A changed selected capture must reject scoped apply without native project writes.");
+            File.WriteAllBytes(selectedEditCapturePath, selectedEditCaptureBytes);
             Assert.That(editPlan.BaseRevision, Is.Not.Empty);
             Assert.That(editPlan.ChangedStepKey, Is.EqualTo("check-ticker"));
             Assert.That(editPlan.NativeTargetIds, Is.Not.Empty);
@@ -1101,6 +1162,17 @@ public sealed class FixtureSpecificationPlannerTests
             var legacySnapshot = Snapshot(project);
             var legacyPlan = regenerationPlanner.PlanRegeneration(project, "1.0.0.0", firstFixturePlan.FixtureId,
                 emptyCaseId, regeneratedMarkdown, regeneratedWorkflow, context);
+            var selectedRegenerationCapture = legacyPlan.SelectedControlCaptures!.First();
+            var selectedRegenerationCapturePath = context.Controls.Single(control => control.ApplicationId == selectedRegenerationCapture.ApplicationId &&
+                control.Id == selectedRegenerationCapture.ControlId && control.Version == selectedRegenerationCapture.Version).File;
+            var selectedRegenerationCaptureBytes = File.ReadAllBytes(selectedRegenerationCapturePath);
+            File.AppendAllText(selectedRegenerationCapturePath, "\n ");
+            var changedRegenerationCaptureSnapshot = Snapshot(project);
+            var changedRegenerationCapture = Assert.Throws<AuthoringException>(() => regenerationPlanner.ApplyRegeneration(project,
+                "1.0.0.0", firstFixturePlan.FixtureId, emptyCaseId, regeneratedMarkdown, regeneratedWorkflow, context, legacyPlan));
+            Assert.That(changedRegenerationCapture!.Diagnostic.Code, Is.EqualTo("CONTROL_CAPTURE_CHANGED"));
+            Assert.That(Snapshot(project), Is.EqualTo(changedRegenerationCaptureSnapshot), "A changed selected capture must reject regeneration without native project writes.");
+            File.WriteAllBytes(selectedRegenerationCapturePath, selectedRegenerationCaptureBytes);
             Assert.That(legacyPlan.Operation, Is.EqualTo("case-regeneration"));
             Assert.That(legacyPlan.ReplacementScope, Does.Contain("complete native workflow"));
             Assert.That(legacyPlan.BaselineMissing, Is.True);
@@ -1789,6 +1861,9 @@ public sealed class FixtureSpecificationPlannerTests
             var application = new ApplicationAuthoringService(Path.Combine(scratch, "Applications"))
                 .Ensure(new ApplicationEnsureRequest("stock-portal", "playwright", "Stock Portal", capture.Url,
                     "Chrome", ["Search"]));
+            var unrelatedApplication = new ApplicationAuthoringService(Path.Combine(scratch, "Applications"))
+                .Ensure(new ApplicationEnsureRequest("catalog-only-app", "playwright", "Catalog Only", capture.Url,
+                    "Chrome", ["Other"]));
             // Use the local runner's reference layout so the project's saved assembly paths resolve in the runner copy.
             var runnerSettings = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(runner, "appsettings.json")))!;
             File.Copy(Path.Combine(runner, "appsettings.json"), Path.Combine(scratch, "appsettings.json"), overwrite: true);
@@ -1819,21 +1894,32 @@ public sealed class FixtureSpecificationPlannerTests
                 var name = $"Stock Search Control {index}";
                 var identity = new WebControlIdentity
                     { ApplicationId = application.ApplicationId, Name = name, Identifier = $"#stock-search-{index}" };
+                var selectedVersion = index == 1 ? Version.Parse("1.2.0.0") : controlVersion;
                 var description = new Pixel.Automation.Core.Controls.ControlDescription(identity)
                 {
-                    ApplicationId = application.ApplicationId, ControlId = controlId, ControlName = name, Version = controlVersion
+                    ApplicationId = application.ApplicationId, ControlId = controlId, ControlName = name, Version = selectedVersion
                 };
                 var controlPath = Path.Combine(scratch, "Applications", application.ApplicationId, "Controls", controlId,
-                    controlVersion.ToString(), controlId + ".dat");
+                    selectedVersion.ToString(), controlId + ".dat");
                 Directory.CreateDirectory(Path.GetDirectoryName(controlPath)!);
                 nativeSerializer.Serialize(controlPath, description);
+                if (index == 1)
+                {
+                    var newerDescription = new Pixel.Automation.Core.Controls.ControlDescription(identity)
+                    {
+                        ApplicationId = application.ApplicationId, ControlId = controlId, ControlName = name,
+                        Version = Version.Parse("1.10.0.0")
+                    };
+                    var newerPath = Path.Combine(scratch, "Applications", application.ApplicationId, "Controls", controlId,
+                        newerDescription.Version.ToString(), controlId + ".dat");
+                    Directory.CreateDirectory(Path.GetDirectoryName(newerPath)!);
+                    nativeSerializer.Serialize(newerPath, newerDescription);
+                }
                 searchScreen.AvailableControls.Add(controlId);
                 controlDescriptions.Add(description);
             }
             nativeSerializer.Serialize(application.ApplicationFile, applicationDescription);
             context = AuthoringContext.Discover(scratch, Path.Combine(scratch, "Applications"));
-            var controlAliases = controlIds.ToDictionary(id => id,
-                id => context.Controls.Single(control => control.Id == id).Alias, StringComparer.OrdinalIgnoreCase);
 
             var scaffold = new ProjectExporter().Scaffold(new AutomationSpec
             {
@@ -1847,6 +1933,9 @@ public sealed class FixtureSpecificationPlannerTests
             var contextDirectory = Path.Combine(scratch, "catalog");
             var catalog = RunCli("catalog", ["--pixel-home", scratch, "--applications", Path.Combine(scratch, "Applications"), "--out", contextDirectory]);
             Assert.That(catalog.ExitCode, Is.Zero, catalog.Output);
+            var selectOperationApp = RunCli("catalog", ["--pixel-home", scratch, "--applications", Path.Combine(scratch, "Applications"),
+                "--out", contextDirectory, "--application-ids", application.ApplicationId]);
+            Assert.That(selectOperationApp.ExitCode, Is.Zero, selectOperationApp.Output);
             var fixtureMarkdown = BuildFixtureMarkdown("stock-search", application.ApplicationId,
                 ("setup once", "launch-portal", "Launch Stock Portal."),
                 ("teardown once", "close-portal", "Close Stock Portal."));
@@ -1920,7 +2009,7 @@ public sealed class FixtureSpecificationPlannerTests
                     $"| first-result-ticker | Ticker in the first result | check-ticker | `{controlIds[1]}` |\n" +
                     $"| first-result-link | First result link | open-result | `{controlIds[2]}` |\n";
             }
-            AutomationSpec MakeCaseInput(string caseKey, string expectedTicker = "ACME")
+            AutomationSpec MakeCaseInput(string caseKey, string expectedTicker = "ACME", bool explicitVersionConflict = false)
             {
                 using var expectedJson = JsonDocument.Parse(JsonSerializer.Serialize(expectedTicker));
                 var spec = WorkflowPlanCompiler.Compile(new WorkflowPlan
@@ -1934,15 +2023,20 @@ public sealed class FixtureSpecificationPlannerTests
                             Actions =
                             [
                                 new WorkflowActionPlan { Key = "click-submit", ScenarioStepKey = "submit-search",
-                                    Component = typeof(ClickActorComponent).FullName!, Control = controlAliases[controlIds[0]] },
+                                    Component = typeof(ClickActorComponent).FullName!, Control = application.ApplicationId + "/" + controlIds[0] },
                                 new WorkflowActionPlan { Key = "check-ticker", ScenarioStepKey = "check-ticker",
-                                    Component = typeof(ExpectToHaveTextActorComponent).FullName!, Control = controlAliases[controlIds[1]],
+                                    Component = typeof(ExpectToHaveTextActorComponent).FullName!,
+                                    ControlPath = [new ControlSpec
+                                    {
+                                        Resource = application.ApplicationId + "/" + controlIds[1],
+                                        Version = explicitVersionConflict ? "1.2.0.0" : null
+                                    }],
                                     Arguments = new Dictionary<string, ArgumentSpec> { [nameof(ExpectToHaveTextActorComponent.Text)] = new()
                                     {
                                         Type = typeof(string).FullName, Mode = "literal", Value = expectedJson.RootElement.Clone()
                                     } } },
                                 new WorkflowActionPlan { Key = "open-result", ScenarioStepKey = "open-result",
-                                    Component = typeof(ClickActorComponent).FullName!, Control = controlAliases[controlIds[2]] }
+                                    Component = typeof(ClickActorComponent).FullName!, Control = application.ApplicationId + "/" + controlIds[2] }
                             ] }]
                     }] }]
                 });
@@ -1999,23 +2093,219 @@ public sealed class FixtureSpecificationPlannerTests
             var sixCaseMarkdownPath = Path.Combine(scratch, "six-case-attachment.md");
             var sixCaseInputPath = Path.Combine(scratch, "six-case-attachment.json");
             var sixCasePlanPath = Path.Combine(scratch, "six-case-attachment-plan.json");
+            var explicitVersionConflictInputPath = Path.Combine(scratch, "six-case-explicit-version-conflict.json");
+            var explicitVersionConflictPlanPath = Path.Combine(scratch, "six-case-explicit-version-conflict-plan.json");
             var sixCaseReportPath = Path.Combine(scratch, "six-case-attachment-report.json");
+            var operationContextDirectory = Path.Combine(scratch, "six-case-operation-context");
+            Directory.CreateDirectory(operationContextDirectory);
+            File.Copy(Path.Combine(contextDirectory, "context.json"), Path.Combine(operationContextDirectory, "context.json"));
             File.WriteAllText(sixCaseMarkdownPath, sixCaseMarkdown);
             SpecJson.Write(sixCaseInputPath, MakeCaseInput(sixCaseAttachKey));
             var sixCaseAttachArgs = new[] { "--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
-                "--case-id", sixCaseTargetId, "--markdown", sixCaseMarkdownPath, "--spec", sixCaseInputPath, "--context", contextDirectory };
+                "--case-id", sixCaseTargetId, "--markdown", sixCaseMarkdownPath, "--spec", sixCaseInputPath, "--context", operationContextDirectory };
+            SpecJson.Write(explicitVersionConflictInputPath, MakeCaseInput(sixCaseAttachKey, explicitVersionConflict: true));
+            var explicitVersionConflictSnapshot = Snapshot(project);
+            var explicitVersionConflict = RunCli("case-attach-plan", ["--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
+                "--case-id", sixCaseTargetId, "--markdown", sixCaseMarkdownPath, "--spec", explicitVersionConflictInputPath,
+                "--context", operationContextDirectory, "--out", explicitVersionConflictPlanPath]);
+            Assert.That(explicitVersionConflict.ExitCode, Is.EqualTo(2), explicitVersionConflict.Output);
+            Assert.That(explicitVersionConflict.Output, Does.Contain("CONTROL_VERSION_CONFLICT"));
+            Assert.That(Snapshot(project), Is.EqualTo(explicitVersionConflictSnapshot), "An explicit version disagreement must not write the project.");
             var sixCasePlanResult = RunCli("case-attach-plan", [.. sixCaseAttachArgs, "--out", sixCasePlanPath]);
             Assert.That(sixCasePlanResult.ExitCode, Is.Zero, sixCasePlanResult.Output);
             var sixCasePlan = SpecJson.Read<CaseSpecificationAttachmentPlan>(sixCasePlanPath);
             Assert.That(sixCasePlan.CaseId, Is.EqualTo(sixCaseTargetId));
+            static IEnumerable<StepSpec> FlattenAttachmentSteps(IEnumerable<StepSpec> steps)
+            {
+                foreach (var step in steps)
+                {
+                    yield return step;
+                    foreach (var nested in FlattenAttachmentSteps(step.Slots.Values.SelectMany(slot => slot))) yield return nested;
+                }
+            }
+            var resolvedSteps = FlattenAttachmentSteps(sixCasePlan.ProposedWorkflow.Steps).ToArray();
+            var resolvedSubmit = resolvedSteps.Single(step => step.Key == "click-submit");
+            var resolvedTicker = resolvedSteps.Single(step => step.Key == "check-ticker");
+            Assert.That(resolvedSubmit.Control, Is.EqualTo(application.ApplicationId + "/" + controlIds[0] + "@9.8.7"),
+                "CLI attachment review returns the resolved direct identity-only binding.");
+            Assert.That(resolvedTicker.ControlPath.Single().Resource,
+                Is.EqualTo(application.ApplicationId + "/" + controlIds[1] + "@1.10.0.0"),
+                "CLI attachment review returns the resolved nested identity-only binding.");
+            var refreshUnrelatedApp = RunCli("catalog", ["--pixel-home", scratch, "--applications", Path.Combine(scratch, "Applications"),
+                "--out", contextDirectory, "--application-ids", unrelatedApplication.ApplicationId]);
+            Assert.That(refreshUnrelatedApp.ExitCode, Is.Zero, refreshUnrelatedApp.Output);
+
+            var selectedCapturePath = Path.Combine(scratch, "Applications", application.ApplicationId, "Controls", controlIds[1],
+                "1.10.0.0", controlIds[1] + ".dat");
+            var selectedCaptureEvidence = sixCasePlan.SelectedControlCaptures!;
+            Assert.That(selectedCaptureEvidence.Single(item => item.ControlId == controlIds[1]).Version, Is.EqualTo("1.10.0.0"),
+                "Unpinned selection uses native numeric version ordering: 1.10.0.0 is newer than 1.2.0.0.");
+            Assert.That(selectedCaptureEvidence.Single(item => item.ControlId == controlIds[1]).Disposition, Is.EqualTo("proposed pin"));
+            var approvedProjectSnapshot = Snapshot(project);
+
+            // A soft-deleted native app must invalidate the approved capture binding before publication.
+            var applicationFileBytes = File.ReadAllBytes(application.ApplicationFile);
+            var applicationFileTime = File.GetLastWriteTimeUtc(application.ApplicationFile);
+            try
+            {
+                var deletedApplication = System.Text.Json.Nodes.JsonNode.Parse(applicationFileBytes)!.AsObject();
+                deletedApplication["IsDeleted"] = true;
+                File.WriteAllText(application.ApplicationFile, deletedApplication.ToJsonString());
+                var deletedApplicationApply = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath,
+                    "--out", Path.Combine(scratch, "deleted-application-apply.json")]);
+                Assert.That(deletedApplicationApply.ExitCode, Is.Not.Zero, deletedApplicationApply.Output);
+                Assert.That(deletedApplicationApply.Output, Does.Contain("CONTROL_APPLICATION_UNAVAILABLE").And.Contain(application.ApplicationId));
+                Assert.That(Snapshot(project), Is.EqualTo(approvedProjectSnapshot), "A deleted application must reject apply without native project writes.");
+            }
+            finally
+            {
+                File.WriteAllBytes(application.ApplicationFile, applicationFileBytes);
+                File.SetLastWriteTimeUtc(application.ApplicationFile, applicationFileTime);
+            }
+
+            // Same-size and same-timestamp content changes are detected from the approved digest.
+            var originalCaptureBytes = File.ReadAllBytes(selectedCapturePath);
+            var originalCaptureTime = File.GetLastWriteTimeUtc(selectedCapturePath);
+            try
+            {
+                var captureText = Encoding.UTF8.GetString(originalCaptureBytes);
+                Assert.That(captureText, Does.Contain("Stock Search Control 1"));
+                File.WriteAllText(selectedCapturePath, captureText.Replace("Stock Search Control 1", "Stock Search Control X", StringComparison.Ordinal));
+                File.SetLastWriteTimeUtc(selectedCapturePath, originalCaptureTime);
+                Assert.That(new FileInfo(selectedCapturePath).Length, Is.EqualTo(originalCaptureBytes.Length));
+                Assert.That(File.GetLastWriteTimeUtc(selectedCapturePath), Is.EqualTo(originalCaptureTime));
+                var staleCaptureApply = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath,
+                    "--out", Path.Combine(scratch, "stale-capture-apply.json")]);
+                Assert.That(staleCaptureApply.ExitCode, Is.Not.Zero, staleCaptureApply.Output);
+                Assert.That(staleCaptureApply.Output, Does.Contain("CONTROL_CAPTURE_CHANGED"));
+                Assert.That(Snapshot(project), Is.EqualTo(approvedProjectSnapshot), "Stale capture rejection must not change native project files.");
+            }
+            finally
+            {
+                File.WriteAllBytes(selectedCapturePath, originalCaptureBytes);
+                File.SetLastWriteTimeUtc(selectedCapturePath, originalCaptureTime);
+            }
+
+            // A selected control moving to another screen invalidates its saved capture evidence.
+            var appFileBytes = File.ReadAllBytes(application.ApplicationFile);
+            var appFileTime = File.GetLastWriteTimeUtc(application.ApplicationFile);
+            try
+            {
+                var appJson = System.Text.Json.Nodes.JsonNode.Parse(appFileBytes)!.AsObject();
+                var screens = appJson["Screens"]!.AsArray();
+                var search = screens.Single(node => node!["ScreenName"]!.GetValue<string>() == "Search")!.AsObject();
+                var available = search["AvailableControls"]!.AsArray();
+                for (var index = available.Count - 1; index >= 0; index--)
+                    if (available[index]!.GetValue<string>() == controlIds[1]) available.RemoveAt(index);
+                screens.Add(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["ScreenName"] = "Moved Control Screen", ["ScreenId"] = Guid.NewGuid().ToString("D"),
+                    ["AvailableControls"] = new System.Text.Json.Nodes.JsonArray(System.Text.Json.Nodes.JsonValue.Create(controlIds[1]))
+                });
+                File.WriteAllText(application.ApplicationFile, appJson.ToJsonString());
+                File.SetLastWriteTimeUtc(application.ApplicationFile, appFileTime);
+                var movedApply = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath,
+                    "--out", Path.Combine(scratch, "moved-screen-apply.json")]);
+                Assert.That(movedApply.ExitCode, Is.Not.Zero, movedApply.Output);
+                Assert.That(movedApply.Output, Does.Contain("CONTROL_CAPTURE_CHANGED"));
+                Assert.That(Snapshot(project), Is.EqualTo(approvedProjectSnapshot), "Screen drift rejection must not change native project files.");
+            }
+            finally
+            {
+                File.WriteAllBytes(application.ApplicationFile, appFileBytes);
+                File.SetLastWriteTimeUtc(application.ApplicationFile, appFileTime);
+            }
+
+            // A newer capture changes unpinned selection and requires a new approval.
+            var newestCapturePath = Path.Combine(scratch, "Applications", application.ApplicationId, "Controls", controlIds[1],
+                "1.11.0.0", controlIds[1] + ".dat");
+            var newestJson = System.Text.Json.Nodes.JsonNode.Parse(originalCaptureBytes)!.AsObject();
+            newestJson["Version"] = "1.11.0.0";
+            Directory.CreateDirectory(Path.GetDirectoryName(newestCapturePath)!);
+            File.WriteAllText(newestCapturePath, newestJson.ToJsonString());
+            try
+            {
+                var newerApply = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath,
+                    "--out", Path.Combine(scratch, "newer-capture-apply.json")]);
+                Assert.That(newerApply.ExitCode, Is.Not.Zero, newerApply.Output);
+                Assert.That(newerApply.Output, Does.Contain("CONTROL_CAPTURE_CHANGED"));
+                Assert.That(Snapshot(project), Is.EqualTo(approvedProjectSnapshot), "Newer-version rejection must not change native project files.");
+            }
+            finally { File.Delete(newestCapturePath); }
+
             var sixCaseApplyResult = RunCli("case-attach-apply", [.. sixCaseAttachArgs, "--plan", sixCasePlanPath, "--out", sixCaseReportPath]);
             Assert.That(sixCaseApplyResult.ExitCode, Is.Zero, sixCaseApplyResult.Output);
             Assert.That(SpecJson.Read<CaseSpecificationAttachmentPlan>(sixCaseReportPath).CaseId, Is.EqualTo(sixCaseTargetId));
+            foreach (var (path, bytes) in sixCaseSiblingBytes)
+                Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes), $"The first attachment must not modify sibling file '{path}'.");
+            var restoreSharedAppContext = RunCli("catalog", ["--pixel-home", scratch, "--applications", Path.Combine(scratch, "Applications"),
+                "--out", contextDirectory, "--application-ids", application.ApplicationId]);
+            Assert.That(restoreSharedAppContext.ExitCode, Is.Zero, restoreSharedAppContext.Output);
+
+            var pinnedInspectionPath = Path.Combine(scratch, "post-attach-pins.json");
+            var pinnedInspectionResult = RunCli("project-inspect", ["--project", project, "--version", "1.0.0.0", "--out", pinnedInspectionPath]);
+            Assert.That(pinnedInspectionResult.ExitCode, Is.Zero, pinnedInspectionResult.Output);
+            Assert.That(SpecJson.Read<ProjectInspection>(pinnedInspectionPath).ControlPins.Single(item => item.ControlId == controlIds[1]).Version,
+                Is.EqualTo("1.10.0.0"));
+
+            // With a healthy pin, live validation reads only the exact pinned capture version.
+            var pinnedSecondKey = "verify-six-case-pinned-attachment";
+            var pinnedSecondMarkdown = MakeCaseMarkdown(pinnedSecondKey, sixCaseFixtureId);
+            var pinnedSecondMarkdownPath = Path.Combine(scratch, "pinned-second-case.md");
+            var pinnedSecondInputPath = Path.Combine(scratch, "pinned-second-case.json");
+            var pinnedSecondPlanPath = Path.Combine(scratch, "pinned-second-case-plan.json");
+            var pinnedSecondReportPath = Path.Combine(scratch, "pinned-second-case-report.json");
+            File.WriteAllText(pinnedSecondMarkdownPath, pinnedSecondMarkdown);
+            SpecJson.Write(pinnedSecondInputPath, MakeCaseInput(pinnedSecondKey));
+            var pinnedSecondCaseId = sixCaseIds[1];
+            var pinnedSecondArgs = new[] { "--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
+                "--case-id", pinnedSecondCaseId, "--markdown", pinnedSecondMarkdownPath, "--spec", pinnedSecondInputPath,
+                "--context", operationContextDirectory };
+            var pinnedSecondPlanResult = RunCli("case-attach-plan", [.. pinnedSecondArgs, "--out", pinnedSecondPlanPath]);
+            Assert.That(pinnedSecondPlanResult.ExitCode, Is.Zero, pinnedSecondPlanResult.Output);
+            var pinnedSecondPlan = SpecJson.Read<CaseSpecificationAttachmentPlan>(pinnedSecondPlanPath);
+            var selectedPinnedEvidence = pinnedSecondPlan.SelectedControlCaptures!.Single(item => item.ControlId == controlIds[1]);
+            Assert.That(selectedPinnedEvidence.Version, Is.EqualTo("1.10.0.0"));
+            Assert.That(selectedPinnedEvidence.Disposition, Is.EqualTo("existing pin"));
+            var pinnedCapturePath = selectedCapturePath;
+            var newerPinnedCapturePath = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(pinnedCapturePath)!)!, "1.11.0.0", controlIds[1] + ".dat");
+            Directory.CreateDirectory(Path.GetDirectoryName(newerPinnedCapturePath)!);
+            File.WriteAllText(newerPinnedCapturePath, "{ malformed newer capture that must not be read for a pinned control");
+            var pinnedApply = RunCli("case-attach-apply", [.. pinnedSecondArgs, "--plan", pinnedSecondPlanPath, "--out", pinnedSecondReportPath]);
+            Assert.That(pinnedApply.ExitCode, Is.Zero, pinnedApply.Output);
+            Assert.That(SpecJson.Read<CaseSpecificationAttachmentPlan>(pinnedSecondReportPath).SelectedControlCaptures!
+                .Single(item => item.ControlId == controlIds[1]).Version, Is.EqualTo("1.10.0.0"));
+            File.Delete(newerPinnedCapturePath);
+
+            // A deleted pinned file is never replaced by the available newer capture.
+            var referencesPathForDeletedPin = Path.Combine(project, "1.0.0.0", "References.ref");
+            var referencesBeforeDeletedPinCheck = File.ReadAllBytes(referencesPathForDeletedPin);
+            var projectBeforeDeletedPinCheck = Snapshot(project);
+            var deletedPinnedBytes = File.ReadAllBytes(pinnedCapturePath);
+            try
+            {
+                var deletedPinnedJson = System.Text.Json.Nodes.JsonNode.Parse(deletedPinnedBytes)!.AsObject();
+                deletedPinnedJson["IsDeleted"] = true;
+                File.WriteAllText(pinnedCapturePath, deletedPinnedJson.ToJsonString());
+                var deletedCaseKey = "verify-six-case-deleted-pin";
+                var deletedMarkdownPath = Path.Combine(scratch, "deleted-pin-case.md");
+                var deletedInputPath = Path.Combine(scratch, "deleted-pin-case.json");
+                File.WriteAllText(deletedMarkdownPath, MakeCaseMarkdown(deletedCaseKey, sixCaseFixtureId));
+                SpecJson.Write(deletedInputPath, MakeCaseInput(deletedCaseKey));
+                var deletedPinPlan = RunCli("case-attach-plan", ["--project", project, "--version", "1.0.0.0", "--fixture-id", sixCaseFixtureId,
+                    "--case-id", sixCaseIds[2], "--markdown", deletedMarkdownPath, "--spec", deletedInputPath,
+                    "--context", operationContextDirectory, "--out", Path.Combine(scratch, "deleted-pin-plan.json")]);
+                Assert.That(deletedPinPlan.ExitCode, Is.Not.Zero);
+                Assert.That(deletedPinPlan.Output, Does.Contain("CONTROL_PINNED_CAPTURE_UNAVAILABLE").And.Contain(application.ApplicationId)
+                    .And.Contain(controlIds[1]).And.Contain("1.10.0.0"));
+                Assert.That(File.ReadAllBytes(referencesPathForDeletedPin), Is.EqualTo(referencesBeforeDeletedPinCheck));
+                Assert.That(Snapshot(project), Is.EqualTo(projectBeforeDeletedPinCheck));
+            }
+            finally { File.WriteAllBytes(pinnedCapturePath, deletedPinnedBytes); }
+
             var sixCaseTargetMetadata = nativeSerializer.Deserialize<Pixel.Automation.Core.TestData.TestCase>(
                 Path.Combine(sixCaseFixtureDirectory, sixCaseTargetId, sixCaseTargetId + ".test"));
             Assert.That(sixCaseTargetMetadata.TestDataId, Is.EqualTo(source.Id));
-            foreach (var (path, bytes) in sixCaseSiblingBytes)
-                Assert.That(File.ReadAllBytes(path), Is.EqualTo(bytes), $"Attachment must not modify sibling file '{path}'.");
             var sixCaseVerifyDirectory = Path.Combine(scratch, "six-case-verify");
             var sixCaseVerify = RunCli("verify", ["--project", project, "--context", contextDirectory, "--out", sixCaseVerifyDirectory]);
             Assert.That(sixCaseVerify.ExitCode, Is.Zero, sixCaseVerify.Output);
@@ -2967,21 +3257,41 @@ public sealed class FixtureSpecificationPlannerTests
         {
             var context = CreateContext(scratch);
             const string fixtureKey = "lifecycle-apply-fixture";
-            const string appId = "33333333-3333-4333-8333-333333333333";
-            var appliedMarkdown = WithLifecycleExpectation(BuildFixtureMarkdown(fixtureKey, appId,
+            var application = new ApplicationAuthoringService(Path.Combine(scratch, "Applications"))
+                .Ensure(new ApplicationEnsureRequest("lifecycle-app", "playwright", "Lifecycle App", "https://example.test/", "Chrome", ["Main"]));
+            var appId = application.ApplicationId;
+            var controlId = Guid.NewGuid().ToString("D");
+            var appSerializer = new Pixel.Automation.RunTime.Serialization.JsonSerializer();
+            var appDescription = appSerializer.Deserialize<Pixel.Automation.Core.Models.ApplicationDescription>(application.ApplicationFile);
+            var screen = appDescription.Screens.Single();
+            screen.AvailableControls.Add(controlId);
+            appSerializer.Serialize(application.ApplicationFile, appDescription);
+            var controlIdentity = new WebControlIdentity { ApplicationId = appId, Name = "Lifecycle button", Identifier = "#lifecycle" };
+            var controlDescription = new Pixel.Automation.Core.Controls.ControlDescription(controlIdentity)
+            {
+                ApplicationId = appId, ControlId = controlId, ControlName = "Lifecycle button", Version = Version.Parse("1.2.0.0")
+            };
+            var capturePath = Path.Combine(scratch, "Applications", appId, "Controls", controlId, "1.2.0.0", controlId + ".dat");
+            Directory.CreateDirectory(Path.GetDirectoryName(capturePath)!);
+            appSerializer.Serialize(capturePath, controlDescription);
+            context = AuthoringContext.Discover(scratch, Path.Combine(scratch, "Applications"));
+            var controlAlias = context.Controls.Single(item => item.Id == controlId).Alias;
+            var appliedMarkdown = WithLifecycleExpectation(WithLifecycleControlBinding(BuildFixtureMarkdown(fixtureKey, appId,
                 ("setup once", "once-action", "Prepare the fixture."),
-                ("setup for each data row", "row-action", "Prepare the current row.")), "once-action", "ready");
+                ("setup for each data row", "row-action", "Prepare the current row.")), controlId, "once-action"), "once-action", "ready");
             var scaffold = new ProjectExporter().Scaffold(new AutomationSpec
             {
                 Name = "Fixture Lifecycle Apply", Namespace = "Pixel.Generated.FixtureLifecycleApply", Version = "1.0.0.0",
+                Applications = [appId],
                 DataModels = new() { ["ProcessDataModel.cs"] = "namespace Pixel.Generated.FixtureLifecycleApply; public class ProcessDataModel {}" }
             }, context, Path.Combine(scratch, "seed"));
             Assert.That(scaffold.Success, Is.True, string.Join(Environment.NewLine, scaffold.Diagnostics));
             var project = Path.GetDirectoryName(scaffold.ProjectFile!)!;
-            StepSpec Hook(string key, string script) => new()
+            StepSpec Hook(string key, string script, bool bindControl = false) => new()
             {
                 Key = key, Component = typeof(Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent).FullName!,
-                Scripts = new() { ["ScriptFile"] = script }
+                Scripts = new() { ["ScriptFile"] = script },
+                Control = bindControl ? controlAlias : null
             };
             var source = new DataSourceSpec
             {
@@ -2991,11 +3301,17 @@ public sealed class FixtureSpecificationPlannerTests
             AutomationSpec Native(string onceScript, bool includeRow = true) => new()
             {
                 Name = "Fixture Lifecycle Apply", Namespace = "Pixel.Generated.FixtureLifecycleApply", Version = "1.0.0.0",
+                Applications = [appId],
                 DataSources = [source],
                 Fixtures = [new FixtureSpec
                 {
                     Key = fixtureKey,
-                    OneTimeSetup = [Hook("once-action", onceScript)],
+                    OneTimeSetup = [new StepSpec
+                    {
+                        Key = "once-application", Name = "Lifecycle application",
+                        Component = typeof(Pixel.Automation.Core.Components.Sequences.SequenceEntity).FullName!, Application = appId,
+                        Slots = new() { ["Children"] = [Hook("once-action", onceScript, bindControl: true)] }
+                    }],
                     Setup = includeRow ? [Hook("row-action", "var rowReady = true;")] : [],
                     Tests = []
                 }]
@@ -3026,9 +3342,9 @@ public sealed class FixtureSpecificationPlannerTests
             }
             serializer.Serialize(fixtureMetadataPath, metadata);
 
-            var revisedMarkdown = WithLifecycleExpectation(BuildFixtureMarkdown(fixtureKey, appId,
+            var revisedMarkdown = WithLifecycleExpectation(WithLifecycleControlBinding(BuildFixtureMarkdown(fixtureKey, appId,
                 ("setup once", "once-action", "Prepare and validate the fixture."),
-                ("setup for each data row", "row-action", "Prepare the current row.")), "once-action", "ready");
+                ("setup for each data row", "row-action", "Prepare the current row.")), controlId, "once-action"), "once-action", "ready");
             var revisedWorkflow = Native("var fixtureReady = true; // approved lifecycle update", includeRow: false);
             var planner = new FixtureLifecyclePlanner();
             var priorBaseline = new SpecificationStore().ReadFixtureLifecycleBaseline(project, "1.0.0.0", fixtureId).Baseline!;
@@ -3056,6 +3372,17 @@ public sealed class FixtureSpecificationPlannerTests
             Assert.That(Snapshot(project), Is.EqualTo(staleSnapshot));
 
             var approval = planner.Plan(project, "1.0.0.0", fixtureId, "setup once", revisedMarkdown, revisedWorkflow, context);
+            var selectedLifecycleCapture = approval.SelectedControlCaptures!.Single();
+            var selectedLifecycleCapturePath = context.Controls.Single(control => control.ApplicationId == selectedLifecycleCapture.ApplicationId &&
+                control.Id == selectedLifecycleCapture.ControlId && control.Version == selectedLifecycleCapture.Version).File;
+            var selectedLifecycleCaptureBytes = File.ReadAllBytes(selectedLifecycleCapturePath);
+            File.AppendAllText(selectedLifecycleCapturePath, "\n ");
+            var changedLifecycleCaptureSnapshot = Snapshot(project);
+            var changedLifecycleCapture = Assert.Throws<AuthoringException>(() => planner.Apply(project, "1.0.0.0", fixtureId,
+                "setup once", revisedMarkdown, revisedWorkflow, context, approval));
+            Assert.That(changedLifecycleCapture!.Diagnostic.Code, Is.EqualTo("CONTROL_CAPTURE_CHANGED"));
+            Assert.That(Snapshot(project), Is.EqualTo(changedLifecycleCaptureSnapshot), "A changed selected capture must reject lifecycle apply without native project writes.");
+            File.WriteAllBytes(selectedLifecycleCapturePath, selectedLifecycleCaptureBytes);
             var alteredSnapshot = Snapshot(project);
             var altered = Assert.Throws<AuthoringException>(() => planner.Apply(project, "1.0.0.0", fixtureId, "setup once",
                 revisedMarkdown, revisedWorkflow, context, approval with { StagedNativeProcessJson = "altered approval" }));
@@ -3473,6 +3800,11 @@ public sealed class FixtureSpecificationPlannerTests
             "| Logical key | Label | Used by step keys | Native control ID |", "| --- | --- | --- | --- |"]);
         return string.Join("\n", lines);
     }
+
+    private static string WithLifecycleControlBinding(string markdown, string controlId, string stepKey) =>
+        markdown.Replace("| Logical key | Label | Used by step keys | Native control ID |\n| --- | --- | --- | --- |",
+            "| Logical key | Label | Used by step keys | Native control ID |\n| --- | --- | --- | --- |\n" +
+            $"| lifecycle-target | Lifecycle button | {stepKey} | `{controlId}` |", StringComparison.Ordinal);
 
     private static AuthoringContext CreateContext(string root)
     {

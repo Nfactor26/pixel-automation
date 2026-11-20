@@ -6,7 +6,7 @@ try
     {
         Console.WriteLine("""
 Pixel local authoring
- catalog --pixel-home DIR --applications DIR --out DIR
+ catalog --pixel-home DIR --applications DIR --out DIR [--application-ids ID[,ID...]] [--force-refresh true]
  application-ensure --pixel-home DIR --applications DIR --alias ALIAS --plugin playwright --name NAME --url URL --browser BROWSER --screens comma,separated,names --out FILE [--workspace-alias ALIAS] [--native-application-id ID]
  resolve-controls --request FILE --context DIR --out DIR [--top-k N]
  prepare-chat-turn --request FILE --context DIR --aliases FILE --out DIR [--top-k N]
@@ -52,7 +52,7 @@ run-local copies the selected project version and runner into an isolated worksp
     var command = args[0];
     var allowed = command switch
     {
-        "catalog" => new[] { "--pixel-home", "--applications", "--out" },
+        "catalog" => new[] { "--pixel-home", "--applications", "--out", "--application-ids", "--force-refresh" },
         "application-ensure" => new[] { "--pixel-home", "--applications", "--alias", "--plugin", "--name", "--url", "--browser", "--screens", "--out", "--workspace-alias", "--native-application-id" },
         "resolve-controls" => new[] { "--request", "--context", "--out", "--top-k", "--project" },
         "prepare-chat-turn" => new[] { "--request", "--context", "--aliases", "--out", "--top-k", "--project" },
@@ -125,10 +125,33 @@ run-local copies the selected project version and runner into an isolated worksp
     }
     if (command == "catalog")
     {
-        var context = AuthoringContext.Discover(Required("pixel-home"), Required("applications"));
-        SpecJson.Write(Path.Combine(output, "context.json"), context);
-        SpecJson.Write(Path.Combine(output, "catalog.json"), new ComponentCatalog().Describe());
-        Console.WriteLine($"Discovered {context.Applications.Count} applications and {context.Controls.Count} control versions.");
+        var pixelHome = Required("pixel-home");
+        var applications = Required("applications");
+        var ids = options.TryGetValue("--application-ids", out var selectedIds)
+            ? selectedIds.Split(',', StringSplitOptions.TrimEntries) : null;
+        ids = NormalizeCatalogApplicationIds(ids);
+        var forceRefresh = options.TryGetValue("--force-refresh", out var forceValue)
+            ? bool.TryParse(forceValue, out var parsedForce) ? parsedForce : throw new ArgumentException("--force-refresh must be true or false.")
+            : false;
+        var manifestPath = Path.Combine(output, "catalog-cache.json");
+        var appCacheDirectory = Path.Combine(output, "catalog-cache-apps");
+        var contextPath = Path.Combine(output, "context.json");
+        var componentCatalogPath = Path.Combine(output, "catalog.json");
+        EnsureNoCatalogOutputLinks(output, manifestPath, appCacheDirectory, contextPath, componentCatalogPath);
+        if (ids != null)
+            foreach (var id in ids)
+                EnsureNoCatalogOutputLinks(Path.Combine(appCacheDirectory, id + ".json"));
+        var result = CatalogDiscoveryService.Discover(pixelHome, applications,
+            manifestPath, ids, forceRefresh);
+        if (result.MissingApplicationIds.Count > 0)
+            throw new AuthoringException("CATALOG_APPLICATION_NOT_FOUND", "No native application file was found for requested ID(s): " + string.Join(", ", result.MissingApplicationIds));
+        var contextWritten = WriteCatalogOutputIfChanged(contextPath, result.Context);
+        var componentCatalogWritten = WriteCatalogOutputIfChanged(componentCatalogPath, new ComponentCatalog().Describe());
+        Console.WriteLine($"Catalog: {result.Context.Applications.Count} applications, {result.Context.Controls.Count} control versions; " +
+            $"captureFilesEnumerated={result.CaptureFilesEnumerated}, filesParsed={result.ApplicationsParsed + result.CaptureFilesParsed} " +
+            $"(applications={result.ApplicationsParsed}, captures={result.CaptureFilesParsed}), " +
+            $"cacheEntriesWritten={result.CacheEntriesWritten}, cacheFileWritten={result.CacheFileWritten}, " +
+            $"contextWritten={contextWritten}, componentCatalogWritten={componentCatalogWritten}, elapsedMs={result.ElapsedMilliseconds}.");
         return 0;
     }
     if (command == "resolve-controls")
@@ -320,6 +343,7 @@ run-local copies the selected project version and runner into an isolated worksp
                 : planner.Apply(projectRoot, Required("version"), markdown, nativeInput, context, approvedPlan!, Required("markdown"));
             JsonSerializer.Serialize(fixtureReport, result, SpecJson.Options);
             Console.WriteLine($"{(command == "fixture-spec-plan" ? "Planned" : "Applied")} fixture {result.FixtureId} in project {result.ProjectId} version {result.Version}.");
+            PrintControlCaptureReview(result.SelectedControlCaptures);
             return 0;
         }
         catch (MarkdownDraftException ex)
@@ -404,6 +428,7 @@ run-local copies the selected project version and runner into an isolated worksp
         }
         try
         {
+            PrintControlCaptureReview(result.SelectedControlCaptures);
             if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_FIXTURE_LIFECYCLE_STDOUT") == "1")
                 throw new IOException("Injected fixture lifecycle summary output failure.");
             Console.WriteLine($"{(applying ? "Applied" : "Planned")} fixture lifecycle scope '{scope}' for fixture {fixtureId}, project {result.ProjectId} version {version}.");
@@ -488,6 +513,7 @@ run-local copies the selected project version and runner into an isolated worksp
         }
         try
         {
+            PrintControlCaptureReview(result.SelectedControlCaptures);
             if (committedCase is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_CASE_STDOUT") == "1")
                 throw new IOException("Injected case summary output failure.");
             Console.WriteLine($"{(command == "case-spec-plan" ? "Planned" : "Applied")} case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
@@ -575,6 +601,7 @@ run-local copies the selected project version and runner into an isolated worksp
         }
         try
         {
+            PrintControlCaptureReview(result.SelectedControlCaptures);
             if (committed is not null && Environment.GetEnvironmentVariable("PIXEL_AUTHORING_TEST_FAIL_ATTACHMENT_STDOUT") == "1")
                 throw new IOException("Injected attachment summary output failure.");
             Console.WriteLine($"{(command == "case-attach-plan" ? "Planned" : "Applied")} attachment to case {result.CaseId} in fixture {result.FixtureId}, project {result.ProjectId} version {result.Version}.");
@@ -693,6 +720,12 @@ run-local copies the selected project version and runner into an isolated worksp
         }
         try
         {
+            PrintControlCaptureReview(result switch
+            {
+                CaseEditPlan edit => edit.SelectedControlCaptures,
+                CaseRegenerationPlan regeneration => regeneration.SelectedControlCaptures,
+                _ => null
+            });
             var summaryFailureSwitch = isRegeneration
                 ? "PIXEL_AUTHORING_TEST_FAIL_CASE_REGENERATION_STDOUT"
                 : "PIXEL_AUTHORING_TEST_FAIL_CASE_EDIT_STDOUT";
@@ -872,6 +905,43 @@ static void LoadProjectPins(StepRequest request, Dictionary<string, string> opti
     foreach (var reference in references.ControlReferences)
         if (reference.Version is not null)
             request.NativeControlVersionPins[$"{reference.ApplicationId}/{reference.ControlId}"] = reference.Version.ToString();
+}
+
+static string[]? NormalizeCatalogApplicationIds(string[]? ids)
+{
+    if (ids == null) return null;
+    var normalized = new List<string>(ids.Length);
+    foreach (var raw in ids)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || !Guid.TryParse(raw, out var parsed))
+            throw new AuthoringException("CATALOG_SCOPE_INVALID", $"Application ID '{raw}' is not a native GUID.");
+        normalized.Add(parsed.ToString("D"));
+    }
+    if (normalized.Count == 0 || normalized.Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalized.Count)
+        throw new AuthoringException("CATALOG_SCOPE_INVALID", "Specify one or more distinct native GUIDs in --application-ids.");
+    return normalized.ToArray();
+}
+
+static void PrintControlCaptureReview(IReadOnlyList<ControlCaptureEvidence>? captures)
+{
+    foreach (var capture in captures ?? [])
+        Console.WriteLine($"Control {capture.ApplicationId}/{capture.ControlId}@{capture.Version}; pin={capture.Disposition}; screen={capture.ScreenId ?? "<none>"}; sha256={capture.CaptureSha256}.");
+}
+
+static void EnsureNoCatalogOutputLinks(params string[] paths)
+{
+    foreach (var path in paths)
+        if (ReportPathGuard.HasLinkInPath(path))
+            throw new AuthoringException("CATALOG_OUTPUT_LINK_NOT_ALLOWED", $"Catalog output path '{Path.GetFullPath(path)}' contains a symbolic link or junction.");
+}
+
+static bool WriteCatalogOutputIfChanged<T>(string path, T value)
+{
+    EnsureNoCatalogOutputLinks(path);
+    var json = SpecJson.Serialize(value);
+    if (File.Exists(path) && string.Equals(File.ReadAllText(path), json, StringComparison.Ordinal)) return false;
+    SpecJson.Write(path, value);
+    return true;
 }
 
 static string? FindSavedContext(string projectDirectory)

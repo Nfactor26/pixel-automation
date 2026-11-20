@@ -15,7 +15,8 @@ public sealed record CaseEditPlan(int SchemaVersion, string ProjectDirectory, st
     IReadOnlyList<ResolvedAttachmentControlPin> ResolvedControlPins, string ConflictStatus, string? ConflictDetail,
     string StagedNativeProcessJson, CaseWorkflowBaseline StagedBaseline,
     string ApprovedMarkdownSha256 = "", string ProposedWorkflowSha256 = "",
-    IReadOnlyDictionary<string, string>? ProposedWriteContents = null) : ICaseOperationApproval
+    IReadOnlyDictionary<string, string>? ProposedWriteContents = null,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null) : ICaseOperationApproval
 {
     public string Operation => "scoped-edit";
 }
@@ -46,6 +47,9 @@ public sealed class CaseEditPlanner
 
         if (proposedWorkflow?.Fixtures is not { Count: 1 } || proposedWorkflow.Fixtures[0]?.Tests is not { Count: 1 })
             throw new AuthoringException("CASE_EDIT_WORKFLOW_INVALID", "A proposed workflow with one fixture and one case is required.");
+        var controlResolution = ControlCaptureBindingResolver.Resolve(root, version, proposedWorkflow, context);
+        proposedWorkflow = controlResolution.Specification;
+        context = controlResolution.Context;
         var fixtureInput = proposedWorkflow.Fixtures[0];
         var test = fixtureInput.Tests[0];
         var oldDraft = documents.AppliedSnapshot.Draft;
@@ -117,7 +121,7 @@ public sealed class CaseEditPlanner
                 liveGraph.ToDictionary(pair => pair.Key, pair => pair.Value.Json, StringComparer.Ordinal), [], oldChecks, newChecks,
                 registeredSource, ResolveCurrentPins(markdownBindings, revisedDraft, context, inspection), "conflict",
                 string.Join(Environment.NewLine, liveConflicts), Encoding.UTF8.GetString(liveProcessBytes), baseline,
-                markdownDigest, workflowDigest, new Dictionary<string, string>(StringComparer.Ordinal));
+                markdownDigest, workflowDigest, new Dictionary<string, string>(StringComparer.Ordinal), controlResolution.Evidence);
         }
 
         var previousRevision = inspection.Revision;
@@ -230,7 +234,7 @@ public sealed class CaseEditPlanner
                 writes, oldDraft.Checks?.Where(check => check.StepKey == changedKey).ToArray() ?? [],
                 revisedDraft.Checks?.Where(check => check.StepKey == changedKey).ToArray() ?? [], registeredSource, pins,
                 liveConflicts.Count == 0 ? "clear" : "conflict", liveConflicts.Count == 0 ? null : string.Join(Environment.NewLine, liveConflicts), mergedJson, stagedBaseline,
-                markdownDigest, workflowDigest, writeContents);
+                markdownDigest, workflowDigest, writeContents, controlResolution.Evidence);
         }
         finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
     }
@@ -271,6 +275,8 @@ public sealed class CaseEditPlanner
         // Rebuild the complete B1 proposal under the lock. This revalidates the baseline,
         // live ownership, registered source, staged bindings and pins, and exact write set.
         var actual = Plan(root, version, fixtureId, caseId, revisedEnrichedMarkdown, proposedWorkflow, context, fileName);
+        ControlCaptureBindingResolver.RequireSameApprovalEvidence(approved.SelectedControlCaptures,
+            actual.SelectedControlCaptures, "scoped case edit");
         if (actual.ConflictStatus != "clear")
             throw new AuthoringException("CASE_EDIT_CONFLICT", actual.ConflictDetail ?? "The approved step now overlaps a live edit.");
         ValidateApproval(approved, actual);
@@ -301,6 +307,8 @@ public sealed class CaseEditPlanner
             }
             if (!string.Equals(ProjectAppendService.CalculateRevision(root, version), approved.BaseRevision, StringComparison.Ordinal))
                 throw new AuthoringException("STALE_REVISION", "The project changed while the scoped edit was being staged. Create a new plan.");
+            ControlCaptureBindingResolver.RecheckApprovedEvidence(root, version, proposedWorkflow, context,
+                approved.SelectedControlCaptures, "scoped case edit");
             transaction.Publish(stage, version, writes, afterPublish);
             return actual;
         }
@@ -326,6 +334,7 @@ public sealed class CaseEditPlanner
             Json(approved.OldChecks) != Json(actual.OldChecks) || Json(approved.NewChecks) != Json(actual.NewChecks) ||
             Json(approved.SelectedDataSource) != Json(actual.SelectedDataSource) ||
             Json(approved.ResolvedControlPins) != Json(actual.ResolvedControlPins) ||
+            !ControlCaptureBindingResolver.SameEvidence(approved.SelectedControlCaptures, actual.SelectedControlCaptures) ||
             approved.StagedNativeProcessJson != actual.StagedNativeProcessJson ||
             Json(approved.StagedBaseline) != Json(actual.StagedBaseline))
             throw new AuthoringException("CASE_EDIT_PLAN_MISMATCH", "The approved scoped edit, bindings, baseline, or exact staged writes differ from the current proposal.");
@@ -456,8 +465,11 @@ public sealed class CaseEditPlanner
                 throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Staged workflow has no central version pin for control '{use.ControlId}' in application '{use.ApplicationId}'.");
             var livePin = live.ControlPins.SingleOrDefault(pin => pin.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
                 pin.ControlId.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase));
-            var resource = context.Controls.Single(control => control.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase) &&
-                control.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase));
+            var resource = context.Controls.SingleOrDefault(control => control.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase) &&
+                control.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                control.Version.Equals(stagedPin.Version, StringComparison.OrdinalIgnoreCase));
+            if (resource is null)
+                throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Staged control pin '{stagedPin.Version}' is not present in the catalog for application '{use.ApplicationId}', control '{use.ControlId}'.");
             if (!string.Equals(stagedPin.Version, resource.Version.ToString(), StringComparison.Ordinal))
                 throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Reviewed pin '{stagedPin.Version}' differs from staged workflow control version '{resource.Version}'.");
             foreach (var binding in (draft.Applications ?? []).SelectMany(app => app.Controls.Where(item =>
@@ -478,8 +490,11 @@ public sealed class CaseEditPlanner
         {
             var pin = inspection.ControlPins.SingleOrDefault(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
                 item.ControlId.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase));
-            var resource = context.Controls.SingleOrDefault(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
-                item.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase));
+            var resource = pin?.Version == null
+                ? context.Controls.Where(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                    item.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase)).OrderByDescending(item => ParseNativeVersion(item.Version)).FirstOrDefault()
+                : context.Controls.SingleOrDefault(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                    item.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase) && item.Version.Equals(pin.Version, StringComparison.OrdinalIgnoreCase));
             var version = pin?.Version ?? resource?.Version.ToString() ?? "";
             foreach (var binding in (draft.Applications ?? []).SelectMany(app => app.Controls.Where(item =>
                          app.NativeApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
@@ -657,6 +672,7 @@ public sealed class CaseEditPlanner
     { foreach (var step in steps) { yield return step; foreach (var child in Flatten(step.Slots.Values.SelectMany(items => items))) yield return child; } }
     private static bool IsSequence(StepSpec step) => string.Equals(step.Component, typeof(Pixel.Automation.Core.Components.Sequences.SequenceEntity).FullName, StringComparison.Ordinal);
     private static string StableKey(StepSpec step) => string.IsNullOrWhiteSpace(step.ScenarioStepKey) ? step.Key : step.ScenarioStepKey;
+    private static Version ParseNativeVersion(string value) => Version.TryParse(value, out var parsed) ? parsed : new Version(0, 0);
     private static string ProvenanceSuffix(string key, string caseId) => key.StartsWith(caseId + "/", StringComparison.Ordinal) ? key[(caseId.Length + 1)..] : key;
     private static string TypeOf(JsonElement node) => new[] { "$type", "Type", "ComponentType", "TypeName" }.Select(name => node.TryGetProperty(name, out var value) ? value.GetString() : null).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "";
 

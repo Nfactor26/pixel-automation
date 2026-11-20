@@ -26,58 +26,7 @@ public sealed class AuthoringContext
 
     public static AuthoringContext Discover(string pixelHome, string applicationsDirectory)
     {
-        var context = new AuthoringContext
-        {
-            PixelHome = Path.GetFullPath(pixelHome),
-            ApplicationsDirectory = Path.GetFullPath(applicationsDirectory)
-        };
-        if (!Directory.Exists(context.PixelHome) || !Directory.Exists(context.ApplicationsDirectory))
-            throw new AuthoringException("CONTEXT_DIRECTORY", "Pixel installation and application directories must exist.");
-        context.ValidateWorkspaceBoundary();
-        foreach (var file in EnumerateFilesWithoutLinks(context.ApplicationsDirectory, "*.app"))
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(file));
-            var root = doc.RootElement;
-            if (root.TryGetProperty("IsDeleted", out var deleted) && deleted.GetBoolean()) continue;
-            var app = root.GetProperty("ApplicationDetails");
-            var applicationType = app.GetProperty("$type").GetString()!;
-            if (!applicationType.Contains("Pixel.Automation.Web.Playwright.Components.WebApplication,") &&
-                !applicationType.Contains("Pixel.Automation.UIA.Components.WinApplication,")) continue;
-            var id = app.GetProperty("ApplicationId").GetString()!;
-            var screens = root.TryGetProperty("Screens", out var screenArray) && screenArray.ValueKind == JsonValueKind.Array
-                ? screenArray.EnumerateArray().Select(s => new ScreenResource(s.GetProperty("ScreenName").GetString()!, s.GetProperty("ScreenId").GetString()!)).ToList()
-                : [];
-            context.Applications.Add(new(id, id, app.GetProperty("ApplicationName").GetString()!, file)
-                { Screens = screens, Type = applicationType });
-            var controlsPath = Path.Combine(Path.GetDirectoryName(file)!, "Controls");
-            if (!Directory.Exists(controlsPath)) continue;
-            foreach (var controlFile in EnumerateFilesWithoutLinks(controlsPath, "*.dat"))
-            {
-                using var controlDoc = JsonDocument.Parse(File.ReadAllText(controlFile));
-                var control = controlDoc.RootElement;
-                if (control.TryGetProperty("IsDeleted", out var removed) && removed.GetBoolean()) continue;
-                var controlId = control.GetProperty("ControlId").GetString()!;
-                var version = control.GetProperty("Version").GetString()!;
-                ValidateCapturePath(context.ApplicationsDirectory, controlFile, id, controlId, version,
-                    id + "/" + controlId + "@" + version);
-                var nativeDetails = control.TryGetProperty("ControlDetails", out var details) ? details : default;
-                var nativeType = nativeDetails.ValueKind == JsonValueKind.Object && nativeDetails.TryGetProperty("$type", out var nativeTypeElement)
-                    ? nativeTypeElement.GetString() ?? "unknown" : "unknown";
-                var screen = screens.FirstOrDefault(s =>
-                {
-                    var nativeScreen = screenArray.EnumerateArray().FirstOrDefault(item => item.GetProperty("ScreenId").GetString() == s.Id);
-                    return nativeScreen.ValueKind == JsonValueKind.Object && nativeScreen.TryGetProperty("AvailableControls", out var available) &&
-                        available.EnumerateArray().Any(controlIdElement => controlIdElement.GetString() == controlId);
-                });
-                context.Controls.Add(new(id + "/" + controlId + "@" + version, id, controlId,
-                    control.GetProperty("ControlName").GetString()!, version, controlFile)
-                {
-                    ScreenId = screen?.Id,
-                    Type = nativeType
-                });
-            }
-        }
-        return context;
+        return CatalogDiscoveryService.Discover(pixelHome, applicationsDirectory).Context;
     }
 
     /// <summary>Builds the defaults for a newly created project from the selected installation and only its selected applications.</summary>
@@ -153,7 +102,7 @@ public sealed class AuthoringContext
 
     public static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
-    private static IEnumerable<string> EnumerateFilesWithoutLinks(string directory, string pattern)
+    internal static IEnumerable<string> EnumerateFilesWithoutLinks(string directory, string pattern)
     {
         if (!Directory.Exists(directory) || IsReparsePoint(directory)) yield break;
         var pending = new Stack<string>();
@@ -169,7 +118,7 @@ public sealed class AuthoringContext
         }
     }
 
-    private static bool IsReparsePoint(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+    internal static bool IsReparsePoint(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     /// <summary>Ensures every selected application and capture can be referenced portably from this workspace.</summary>
     public void ValidateWorkspaceBoundary()
@@ -196,14 +145,14 @@ public sealed class AuthoringContext
             ValidateCapturePath(inventory, control.File, control.ApplicationId, control.Id, control.Version, control.Alias);
     }
 
-    private static void ValidateCapturePath(string inventory, string file, string applicationId, string controlId, string version, string alias)
+    internal static void ValidateCapturePath(string inventory, string file, string applicationId, string controlId, string version, string alias)
     {
         var expected = Path.Combine(inventory, applicationId, "Controls", controlId, version, controlId + ".dat");
         if (!string.Equals(Path.GetFullPath(file), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
             throw new AuthoringException("CAPTURE_PATH_MISMATCH", $"Capture '{alias}' must be stored at runtime path '{expected}'.");
     }
 
-    private static bool IsWithin(string root, string path)
+    internal static bool IsWithin(string root, string path)
     {
         var fullRoot = Path.GetFullPath(root);
         var current = new DirectoryInfo(Path.GetFullPath(path));

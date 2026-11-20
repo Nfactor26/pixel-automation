@@ -91,6 +91,9 @@ public sealed class StepSpec
     public string? Name { get; set; }
     public string? Application { get; set; }
     public string? Control { get; set; }
+    /// <summary>Optional explicit native control version; normally version selection follows project pins or numeric latest.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ControlVersion { get; set; }
     /// <summary>
     /// Optional nested control chain for actions that need configured lookup behavior.
     /// The last control in the chain owns the action; each child control is resolved
@@ -108,6 +111,8 @@ public sealed class StepSpec
 public sealed class ControlSpec
 {
     public string Resource { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Version { get; set; }
     public string? Name { get; set; }
     public Dictionary<string, JsonElement> Properties { get; set; } = [];
     public Dictionary<string, ArgumentSpec> Arguments { get; set; } = [];

@@ -71,6 +71,7 @@ public sealed class WorkflowActionPlan
     public string Component { get; set; } = "";
     public string? Name { get; set; }
     public string? Control { get; set; }
+    public string? ControlVersion { get; set; }
     public List<ControlSpec> ControlPath { get; set; } = [];
     public Dictionary<string, System.Text.Json.JsonElement> Properties { get; set; } = [];
     public Dictionary<string, ArgumentSpec> Arguments { get; set; } = [];
@@ -234,6 +235,7 @@ public static class WorkflowPlanCompiler
             Component = action.Component,
             Name = action.Name,
             Control = action.Control,
+            ControlVersion = action.ControlVersion,
             ControlPath = [.. action.ControlPath],
             Properties = new(action.Properties),
             Arguments = arguments,

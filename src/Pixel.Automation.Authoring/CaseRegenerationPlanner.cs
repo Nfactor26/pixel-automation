@@ -43,7 +43,8 @@ public sealed record CaseRegenerationPlan(
     string StagedNativeProcessJson,
     CaseWorkflowBaseline StagedBaseline,
     IReadOnlyDictionary<string, string> ProposedWriteContents,
-    string ApprovalSha256 = "") : ICaseOperationApproval;
+    string ApprovalSha256 = "",
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null) : ICaseOperationApproval;
 
 /// <summary>Plans and transactionally applies an explicit full replacement of one existing native case.</summary>
 public sealed class CaseRegenerationPlanner
@@ -58,8 +59,12 @@ public sealed class CaseRegenerationPlanner
         ArgumentNullException.ThrowIfNull(context);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory));
         CaseEditPlanner.RequireActiveVersion(root, version);
+        var workflowDigest = CaseEditPlanner.DigestWorkflow(proposedWorkflow);
         if (proposedWorkflow?.Fixtures is not { Count: 1 } || proposedWorkflow.Fixtures[0]?.Tests is not { Count: 1 })
             throw new AuthoringException("CASE_REGENERATION_WORKFLOW_INVALID", "A replacement workflow with one fixture and one case is required.");
+        var controlResolution = ControlCaptureBindingResolver.Resolve(root, version, proposedWorkflow, context);
+        proposedWorkflow = controlResolution.Specification;
+        context = controlResolution.Context;
         var draft = MarkdownDraftReader.ReadEnriched(enrichedMarkdown, fileName);
         if (draft.Kind != DraftKind.Case)
             throw new AuthoringException("SPEC_CASE_REQUIRED", "Case regeneration requires an enriched case Markdown document.", property: "markdown");
@@ -164,8 +169,8 @@ public sealed class CaseRegenerationPlanner
             var plan = new CaseRegenerationPlan(1, OperationKind, root, inspection.ProjectId, version, beforeRevision, fixtureId, caseId,
                 ScopeDescription, baselineMissing, documents.EditableDocument?.SourceText, documents.AppliedSnapshot?.SourceText,
                 existingContent, Encoding.UTF8.GetString(processBytes), priorScripts, oldChecks, newChecks, source, pins, writes,
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))), CaseEditPlanner.DigestWorkflow(proposedWorkflow),
-                File.ReadAllText(stagedProcessPath), baseline, contents);
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))), workflowDigest,
+                File.ReadAllText(stagedProcessPath), baseline, contents, SelectedControlCaptures: controlResolution.Evidence);
             return plan with { ApprovalSha256 = ComputeApprovalDigest(plan) };
         }
         finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
@@ -215,6 +220,8 @@ public sealed class CaseRegenerationPlanner
         if (ProjectAppendService.CalculateRevision(root, version) != approved.BaseRevision)
             throw new AuthoringException("STALE_REVISION", "The project changed after replacement approval. Create a new plan.");
         var actual = PlanRegeneration(root, version, fixtureId, caseId, enrichedMarkdown, proposedWorkflow, context, fileName);
+        ControlCaptureBindingResolver.RequireSameApprovalEvidence(approved.SelectedControlCaptures,
+            actual.SelectedControlCaptures, "case regeneration");
         var changedApprovalFields = CompareApproval(approved, actual);
         if (changedApprovalFields.Count != 0)
             throw new AuthoringException("CASE_REGENERATION_PLAN_MISMATCH", $"The approved replacement fields changed: {string.Join(", ", changedApprovalFields)}. Create a new plan.");
@@ -241,6 +248,8 @@ public sealed class CaseRegenerationPlanner
             }
             if (ProjectAppendService.CalculateRevision(root, version) != approved.BaseRevision)
                 throw new AuthoringException("STALE_REVISION", "The project changed while replacement was staged. Create a new plan.");
+            ControlCaptureBindingResolver.RecheckApprovedEvidence(root, version, proposedWorkflow, context,
+                approved.SelectedControlCaptures, "case regeneration");
             transaction.Publish(stage, version, entries, afterPublish);
             return actual;
         }
@@ -276,6 +285,7 @@ public sealed class CaseRegenerationPlanner
         Check(nameof(approved.NewChecks), approved.NewChecks, actual.NewChecks);
         Check(nameof(approved.SelectedDataSource), approved.SelectedDataSource, actual.SelectedDataSource);
         Check(nameof(approved.ResolvedControlPins), approved.ResolvedControlPins, actual.ResolvedControlPins);
+        Check(nameof(approved.SelectedControlCaptures), approved.SelectedControlCaptures, actual.SelectedControlCaptures);
         Check(nameof(approved.ProposedWrites), approved.ProposedWrites, actual.ProposedWrites);
         Check(nameof(approved.MarkdownSha256), approved.MarkdownSha256, actual.MarkdownSha256);
         Check(nameof(approved.WorkflowSha256), approved.WorkflowSha256, actual.WorkflowSha256);
@@ -382,7 +392,9 @@ public sealed class CaseRegenerationPlanner
             if (string.IsNullOrWhiteSpace(stagedPin?.Version))
                 throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Replacement control '{use.ControlId}' has no central version pin.");
             var livePin = live.ControlPins.SingleOrDefault(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) && item.ControlId.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase));
-            var resource = context.Controls.Single(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) && item.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase));
+            var resource = context.Controls.SingleOrDefault(item => item.ApplicationId.Equals(use.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                item.Id.Equals(use.ControlId, StringComparison.OrdinalIgnoreCase) && item.Version.Equals(stagedPin.Version, StringComparison.OrdinalIgnoreCase));
+            if (resource is null) throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Staged control pin '{stagedPin.Version}' is not present in the catalog for application '{use.ApplicationId}', control '{use.ControlId}'.");
             if (!string.Equals(stagedPin.Version, resource.Version.ToString(), StringComparison.Ordinal))
                 throw new AuthoringException("CASE_EDIT_CONTROL_PIN_MISMATCH", $"Reviewed replacement pin '{stagedPin.Version}' differs from control version '{resource.Version}'.");
             foreach (var binding in (draft.Applications ?? []).SelectMany(app => app.Controls.Where(item =>

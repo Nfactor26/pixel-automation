@@ -149,8 +149,18 @@ public sealed class ControlCandidateResolver
                     {
                         Control = resource.Control,
                         Score = Math.Max(Score(queryTerms, resource.NameTerms), AliasScore(queryTerms, aliases, resource.Control))
-                    }).OrderByDescending(item => item.Score).ThenBy(item => item.Control.Version, StringComparer.OrdinalIgnoreCase).ToArray();
-                    return new { Key = group.Key, Capture = captures[0], Score = captures[0].Score, Captures = captures };
+                    }).ToArray();
+                    var appId = captures[0].Control.ApplicationId;
+                    var controlId = captures[0].Control.Id;
+                    var pin = request.NativeControlVersionPins.GetValueOrDefault($"{appId}/{controlId}");
+                    var selected = pin == null
+                        ? captures.OrderByDescending(item => ParseNativeVersion(item.Control.Version)).First()
+                        : captures.FirstOrDefault(item => item.Control.Version.Equals(pin, StringComparison.OrdinalIgnoreCase)) ?? captures.OrderByDescending(item => item.Score).First();
+                    return new
+                    {
+                        Key = group.Key, Capture = selected, Score = captures.Max(item => item.Score), Captures = captures,
+                        PinMissing = pin != null && !captures.Any(item => item.Control.Version.Equals(pin, StringComparison.OrdinalIgnoreCase))
+                    };
                 })
                 .Where(identity => identity.Score > 0)
                 .OrderByDescending(item => item.Score)
@@ -215,6 +225,16 @@ public sealed class ControlCandidateResolver
                     result.Clarification = "Several captured controls are plausible. Ask the user to choose; do not select one automatically.";
                     result.Candidates = rankedAll.Where(x => x.Score >= Math.Max(0.4, lead.Score - 0.3)).Take(topK)
                         .Select(x => ToCandidate(x.Capture.Control, x.Score)).ToList();
+                    report.Steps.Add(result);
+                    continue;
+                }
+                if (identity.PinMissing)
+                {
+                    var missingPin = request.NativeControlVersionPins[identity.Key];
+                    result.Status = "version-conflict";
+                    result.DiagnosticCode = "CONTROL_VERSION_CONFLICT";
+                    result.Clarification = $"Application '{identity.Capture.Control.ApplicationId}', control '{identity.Capture.Control.Id}' is pinned to version '{missingPin}', but that capture is missing or deleted. Restore it or explicitly revise the project pin.";
+                    result.Candidates = [ToCandidate(identity.Capture.Control, identity.Score)];
                     report.Steps.Add(result);
                     continue;
                 }
@@ -287,6 +307,8 @@ public sealed class ControlCandidateResolver
     }
 
     private static object ToApplicationChoice(ApplicationResource app) => new { app.Alias, app.Id, app.Name };
+
+    private static Version ParseNativeVersion(string value) => Version.TryParse(value, out var version) ? version : new Version(0, 0);
 
     private ResolvedControlCandidate ToCandidate(ControlResource control, double score)
     {

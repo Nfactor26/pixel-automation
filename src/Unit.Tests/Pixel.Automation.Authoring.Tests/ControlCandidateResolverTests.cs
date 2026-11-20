@@ -115,6 +115,21 @@ public sealed class ControlCandidateResolverTests
     }
 
     [Test]
+    public void UnpinnedIdentityUsesHighestNumericVersionRatherThanTextOrderOrMatchScore()
+    {
+        var context = Context();
+        context.Controls.Add(new("save-1-2", "app-one", "control-save", "Save button", "1.2.0.0", "v1.2.dat"));
+        context.Controls.Add(new("save-1-10", "app-one", "control-save", "Save button", "1.10.0.0", "v1.10.dat"));
+        var request = Request();
+        var latest = new ControlCandidateResolver(context).Resolve(request).Steps.Single().Candidates.Single();
+        Assert.That(latest.Version, Is.EqualTo("1.10.0.0"));
+
+        request.NativeControlVersionPins["app-one/control-save"] = "1.2.0.0";
+        var pinned = new ControlCandidateResolver(context).Resolve(request).Steps.Single().Candidates.Single();
+        Assert.That(pinned.Version, Is.EqualTo("1.2.0.0"));
+    }
+
+    [Test]
     public void WeakMatchRequestsCaptureAndCaseAmbiguousScreenRequiresClarification()
     {
         var context = Context();

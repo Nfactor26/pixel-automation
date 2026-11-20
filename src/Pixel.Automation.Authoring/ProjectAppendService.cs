@@ -14,7 +14,8 @@ public sealed record ProjectAppendPlan(
     IReadOnlyList<ScenarioEditSpec>? ScenarioEdits = null, bool ScenarioReviewRequired = false,
     bool ScenarioBaselineUnavailable = false, bool ScenarioBaselineAcknowledged = false,
     bool ScenarioBaselineEvidenceSupplied = false, IReadOnlyList<string>? RemovedScenarioCheckKeys = null,
-    IReadOnlyList<string>? AddedScenarioCheckKeys = null);
+    IReadOnlyList<string>? AddedScenarioCheckKeys = null,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null);
 
 internal sealed record AuthoringCaseBinding(string FixtureId, string TestId, string RequestHash, string AppliedBase,
     string NativeRevision, List<ScenarioCheck>? ScenarioChecks = null,
@@ -135,6 +136,8 @@ public sealed class ProjectAppendService
         Action<string, string>? captureBaseline = null,
         Action<string, string>? captureFixtureBaseline = null)
     {
+        var originalWorkflow = spec;
+        var originalContext = context;
         if (spec.ScenarioEdits.Any(edit => edit is null || string.IsNullOrWhiteSpace(edit.ScenarioCheckKey) ||
                 edit.Field is not ("expected" or "comparison") || edit.CurrentValue.ValueKind == JsonValueKind.Undefined ||
                 edit.ProposedValue.ValueKind == JsonValueKind.Undefined || string.IsNullOrWhiteSpace(edit.Reason)))
@@ -164,10 +167,13 @@ public sealed class ProjectAppendService
             throw new AuthoringException("VERSION_NOT_FOUND", $"Project '{metadata.ProjectId}' has no local version '{version}'.");
         if (!versionInfo.IsActive)
             throw new AuthoringException("VERSION_READ_ONLY", $"Project version '{version}' is published and cannot be edited.");
+        var controlResolution = ControlCaptureBindingResolver.Resolve(project, version, spec, context);
+        spec = controlResolution.Specification;
+        context = controlResolution.Context;
         var projectFileName = Path.GetFileName(projectFile);
         var before = Snapshot(project, version, projectFileName);
         var revision = Digest(before);
-        var requestHash = RequestDigest(spec, context);
+        var requestHash = RequestDigest(spec, context, controlResolution.Evidence);
         var caseStore = $"{version}/Temp/{CaseStore}";
         Dictionary<string, AuthoringCaseBinding>? bindings = null;
         AuthoringCaseBinding? current = null;
@@ -177,6 +183,13 @@ public sealed class ProjectAppendService
             bindings.TryGetValue(caseKey, out current);
             (existingFixtureId, testId) = ResolveCase(bindings, caseKey, current, existingFixtureId, testId);
         }
+        var replayingPriorApproval = approved != null && current != null && current.RequestHash == requestHash &&
+            current.NativeRevision == NativeRevision(before, caseStore);
+        if (approved != null && replayingPriorApproval)
+            RequireReplayCaptureEvidence(approved.SelectedControlCaptures, controlResolution.Evidence);
+        else if (approved != null)
+            ControlCaptureBindingResolver.RequireSameApprovalEvidence(approved.SelectedControlCaptures,
+                controlResolution.Evidence, "project update");
         if (approved != null && (approved.SchemaVersion != 1 || approved.ProjectId != metadata.ProjectId ||
             !string.Equals(approved.ProjectDirectory, project, StringComparison.OrdinalIgnoreCase) ||
             approved.Version != version || approved.ExistingFixtureId != existingFixtureId ||
@@ -263,7 +276,8 @@ public sealed class ProjectAppendService
         if (alreadyApplied)
             return new ProjectAppendPlan(1, project, metadata.ProjectId, version, existingFixtureId,
                 revision, requestHash, [], caseKey, testId, approvedScenarioEdits, approvedScenarioReviewRequired,
-                approvedBaselineUnavailable, approvedBaselineAcknowledged, approvedBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
+                approvedBaselineUnavailable, approvedBaselineAcknowledged, approvedBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys,
+                controlResolution.Evidence);
 
         // A sibling keeps staged files on the same volume for publication by rename.
         var parent = Path.GetDirectoryName(project) ??
@@ -423,7 +437,8 @@ public sealed class ProjectAppendService
             }
             var result = new ProjectAppendPlan(1, project, metadata.ProjectId, version,
                 existingFixtureId, revision, requestHash, changes, caseKey, testId, derivedScenarioEdits, scenarioReviewRequired,
-                scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys);
+                scenarioBaselineUnavailable, scenarioBaselineAcknowledged, scenarioBaselineEvidenceSupplied, removedCheckKeys, addedCheckKeys,
+                controlResolution.Evidence);
             validateApproval?.Invoke(result);
             if (capturedBaselineRelative != null)
             {
@@ -443,6 +458,8 @@ public sealed class ProjectAppendService
                     throw new AuthoringException("PROJECT_PLAN_MISMATCH", "The proposed files changed. Create a new plan.");
                 if (Digest(Snapshot(project, version, projectFileName)) != revision)
                     throw new AuthoringException("STALE_REVISION", "The native project changed while staging the edit. Create a new plan.");
+                ControlCaptureBindingResolver.RecheckApprovedEvidence(project, version, originalWorkflow,
+                    originalContext, approved.SelectedControlCaptures, "project update");
                 var writes = changes.OrderBy(change =>
                         change.Path == caseStore ? 3 :
                         change.Operation == "add" ? 0 :
@@ -746,7 +763,8 @@ public sealed class ProjectAppendService
         public bool AcknowledgeMissingScenarioBaseline { get; init; }
     }
 
-    private static string RequestDigest(AutomationSpec spec, AuthoringContext context)
+    private static string RequestDigest(AutomationSpec spec, AuthoringContext context,
+        IReadOnlyList<ControlCaptureEvidence>? selectedControlCaptures = null)
     {
         var hashSpec = new RequestHashSpec
         {
@@ -766,7 +784,23 @@ public sealed class ProjectAppendService
             PreviousScenarioChecks = spec.PreviousScenarioChecks,
             AcknowledgeMissingScenarioBaseline = spec.AcknowledgeMissingScenarioBaseline
         };
-        return Digest(new { spec = hashSpec, context });
+        return selectedControlCaptures is not { Count: > 0 }
+            ? Digest(new { spec = hashSpec, context })
+            : Digest(new { spec = hashSpec, context, selectedControlCaptures = selectedControlCaptures
+                .Select(item => item with { Disposition = "selected" }).ToArray() });
+    }
+
+    private static void RequireReplayCaptureEvidence(IReadOnlyList<ControlCaptureEvidence>? approved,
+        IReadOnlyList<ControlCaptureEvidence> current)
+    {
+        if (approved is null && current.Count > 0)
+            throw new AuthoringException("CONTROL_CAPTURE_EVIDENCE_REQUIRED", "This project update approval predates selected-capture evidence. Create a fresh plan before applying.");
+        static ControlCaptureEvidence Normalize(ControlCaptureEvidence item) => item with { Disposition = "selected" };
+        if (!(approved ?? []).Select(Normalize).OrderBy(item => item.ApplicationId, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(item => item.ControlId, StringComparer.OrdinalIgnoreCase)
+                .SequenceEqual(current.Select(Normalize).OrderBy(item => item.ApplicationId, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(item => item.ControlId, StringComparer.OrdinalIgnoreCase)))
+            throw new AuthoringException("CONTROL_CAPTURE_CHANGED", "A selected capture changed after the original project update, was deleted, moved screens, or is no longer available. The original approval cannot be replayed; create a fresh plan.");
     }
 
     private static bool HasOpaqueCheckChange(string project, string version, string caseId, IEnumerable<StepSpec> requestedSteps)

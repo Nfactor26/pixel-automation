@@ -28,13 +28,31 @@ public sealed class ProjectUpdateTests
             MaterializeRuntime(root);
             File.WriteAllText(Path.Combine(root, "appsettings.json"),
                 "{\"applicationSettings\":{\"applicationDirectory\":\"Applications\",\"defaultEditorReferences\":[\"refs/System.Runtime.dll\"],\"defaultCodeReferences\":[\"refs/Pixel.Automation.Core.dll\"],\"defaultScriptReferences\":[\"refs/System.Runtime.dll\"]}}");
+            var app = new ApplicationAuthoringService(applications).Ensure(new ApplicationEnsureRequest(
+                "update-app", "playwright", "Update App", "https://example.test/", "Chrome", ["Main"]));
+            var controlId = Guid.NewGuid().ToString("D");
+            var applicationSerializer = new NativeSerializer();
+            var appDescription = applicationSerializer.Deserialize<ApplicationDescription>(app.ApplicationFile);
+            appDescription.Screens.Single().AvailableControls.Add(controlId);
+            applicationSerializer.Serialize(app.ApplicationFile, appDescription);
+            var control = new Pixel.Automation.Core.Controls.ControlDescription(new WebControlIdentity
+            { ApplicationId = app.ApplicationId, Name = "Update button", Identifier = "#update" })
+            {
+                ApplicationId = app.ApplicationId, ControlId = controlId, ControlName = "Update button", Version = Version.Parse("1.2.0.0")
+            };
+            var captureFile = Path.Combine(applications, app.ApplicationId, "Controls", controlId, "1.2.0.0", controlId + ".dat");
+            Directory.CreateDirectory(Path.GetDirectoryName(captureFile)!);
+            applicationSerializer.Serialize(captureFile, control);
             var contextDirectory = Path.Combine(root, "catalog");
             var catalog = RunCli("catalog", ["--pixel-home", root, "--applications", applications, "--out", contextDirectory]);
             Assert.That(catalog.ExitCode, Is.Zero, catalog.Output);
+            var context = SpecJson.Read<AuthoringContext>(Path.Combine(contextDirectory, "context.json"));
+            var controlAlias = context.Controls.Single(item => item.Id == controlId).Alias;
 
             var scaffoldSpec = new AutomationSpec
             {
                 Name = "Update Verification", Namespace = "Pixel.Generated.UpdateVerification",
+                Applications = [app.ApplicationId],
                 DataModels = new()
                 {
                     ["ProcessDataModel.cs"] = "namespace Pixel.Generated.UpdateVerification; public class ProcessDataModel {}",
@@ -86,7 +104,7 @@ public sealed class ProjectUpdateTests
             Assert.That(selectedStepIds.Intersect(siblingStepIds), Is.Empty,
                 "Two appended cases may reuse a local step key while retaining test-scoped component IDs.");
 
-            var firstUpdate = UpdateRequest("shared-case", "int offset = 20; if (Amount + offset != 21) throw new System.Exception(\"updated first case\");");
+            var firstUpdate = UpdateRequest("shared-case", "int offset = 20; if (Amount + offset != 21) throw new System.Exception(\"updated first case\");", applicationId: app.ApplicationId, controlAlias: controlAlias);
             firstUpdate.AcknowledgeMissingScenarioBaseline = true;
             var updateSpecFile = Path.Combine(root, "update.json");
             var updatePlanFile = Path.Combine(root, "update-plan.json");
@@ -97,10 +115,13 @@ public sealed class ProjectUpdateTests
             Assert.That(updatePlanResult.ExitCode, Is.Zero, updatePlanResult.Output);
             var updatePlan = SpecJson.Read<ProjectAppendPlan>(updatePlanFile);
             Assert.That(updatePlan.CaseKey, Is.EqualTo("shared-case"));
+            var proposedCaptures = updatePlan.SelectedControlCaptures!;
+            Assert.That(proposedCaptures.Single().Disposition, Is.EqualTo("proposed pin"));
+            Assert.That(proposedCaptures.Single().Version, Is.EqualTo("1.2.0.0"));
             Assert.That(updatePlan.TestId, Is.EqualTo(selectedId));
             Assert.That(updatePlan.Changes.Select(change => change.Path), Does.Contain($"{version}/TestCases/{fixtureId}/{selectedId}/{selectedId}.test"));
-            Assert.That(updatePlan.Changes.Select(change => change.Path), Does.Not.Contain($"{version}/References.ref"),
-                "A case-only edit must not publish an unchanged reference manifest.");
+            Assert.That(updatePlan.Changes.Select(change => change.Path), Does.Contain($"{version}/References.ref"),
+                "The first case update must publish its newly proposed control pin.");
 
             string[] applyArgs = ["--project", project, "--version", version, "--spec", updateSpecFile,
                 "--context", contextDirectory];
@@ -111,9 +132,11 @@ public sealed class ProjectUpdateTests
             Assert.That(selectedAfter.TestCaseId, Is.EqualTo(selectedId));
             Assert.That(selectedAfter.TestDataId, Is.EqualTo(selectedBefore.TestDataId),
                 "A blank update dataSource must keep the existing test data association.");
-            Assert.That(Hash(referencesFile), Is.EqualTo(referencesBeforeCaseOnlyUpdate),
-                "A case-only update must preserve the original reference manifest bytes.");
+            Assert.That(Hash(referencesFile), Is.Not.EqualTo(referencesBeforeCaseOnlyUpdate),
+                "The approved case update adds its selected control pin to References.ref.");
             Assert.That(Snapshot(siblingDirectory), Is.EqualTo(siblingBefore), "The sibling test's files must remain byte-for-byte unchanged.");
+            Assert.That(new ProjectInspectionService().Inspect(project, version).ControlPins.Single(pin => pin.ControlId == controlId).Version,
+                Is.EqualTo("1.2.0.0"), "The update must publish the reviewed capture pin.");
 
             // Once adopted, the same logical case cannot be rebound to its sibling's native ID.
             var mismatch = RunCli("project-update-plan", [.. adoptionArgs.Take(adoptionArgs.Length - 1), siblingId,
@@ -126,6 +149,17 @@ public sealed class ProjectUpdateTests
                 "--out", Path.Combine(root, "update-replayed.json")]);
             Assert.That(replay.ExitCode, Is.Zero, replay.Output);
             Assert.That(SpecJson.Read<ProjectAppendPlan>(Path.Combine(root, "update-replayed.json")).Changes, Is.Empty);
+            Assert.That(SpecJson.Read<ProjectAppendPlan>(Path.Combine(root, "update-replayed.json")).SelectedControlCaptures!.Single().Disposition,
+                Is.EqualTo("existing pin"), "Replay readback reflects the proposed-to-existing pin transition.");
+            var selectedCaptureBytes = File.ReadAllBytes(captureFile);
+            File.AppendAllText(captureFile, "\n ");
+            var changedCaptureProjectSnapshot = Snapshot(project);
+            var changedCaptureReplay = RunCli("project-update-apply", [.. applyArgs, "--plan", updatePlanFile,
+                "--out", Path.Combine(root, "update-replay-after-capture-change.json")]);
+            Assert.That(changedCaptureReplay.ExitCode, Is.EqualTo(2), changedCaptureReplay.Output);
+            Assert.That(changedCaptureReplay.Output, Does.Contain("CONTROL_CAPTURE_CHANGED"));
+            Assert.That(Snapshot(project), Is.EqualTo(changedCaptureProjectSnapshot), "A later selected capture change must reject replay without project writes.");
+            File.WriteAllBytes(captureFile, selectedCaptureBytes);
             var freshPlan = RunCli("project-update-plan", [.. applyArgs, "--out", Path.Combine(root, "update-fresh-plan.json")]);
             Assert.That(freshPlan.ExitCode, Is.Zero, freshPlan.Output);
             var freshPlanPath = Path.Combine(root, "update-fresh-plan.json");
@@ -159,7 +193,7 @@ public sealed class ProjectUpdateTests
             var oldDataScript = Path.Combine(versionDirectory, "TestData", oldDataId + ".csx");
             var oldDataHashes = new[] { Hash(oldDataFile), Hash(oldDataScript) };
             var changedSourceRequest = UpdateRequest("shared-case",
-                "if (Amount != 5) throw new System.Exception(\"replacement data\");", "replacement-rows");
+                "if (Amount != 5) throw new System.Exception(\"replacement data\");", "replacement-rows", app.ApplicationId, controlAlias);
             changedSourceRequest.AcknowledgeMissingScenarioBaseline = true;
             SpecJson.Write(updateSpecFile, changedSourceRequest);
             var changedSourcePlanPath = Path.Combine(root, "changed-source-plan.json");
@@ -180,7 +214,7 @@ public sealed class ProjectUpdateTests
             Assert.That(Snapshot(siblingDirectory), Is.EqualTo(siblingBefore));
 
             // A Designer-style edit after planning must invalidate the base revision.
-            var changedUpdate = UpdateRequest("shared-case", "if (Amount != 5) throw new System.Exception(\"second update\");", "replacement-rows");
+            var changedUpdate = UpdateRequest("shared-case", "if (Amount != 5) throw new System.Exception(\"second update\");", "replacement-rows", app.ApplicationId, controlAlias);
             changedUpdate.AcknowledgeMissingScenarioBaseline = true;
             SpecJson.Write(updateSpecFile, changedUpdate);
             var stalePlanPath = Path.Combine(root, "stale-plan.json");
@@ -227,8 +261,10 @@ public sealed class ProjectUpdateTests
             Scripts = new() { ["ScriptFile"] = script } }]
     };
 
-    private static AutomationSpec UpdateRequest(string caseKey, string script, string? dataSource = null) => new()
+    private static AutomationSpec UpdateRequest(string caseKey, string script, string? dataSource = null,
+        string? applicationId = null, string? controlAlias = null) => new()
     {
+        Applications = applicationId is null ? [] : [applicationId],
         // No explicit source: the update must preserve the selected test's existing data source.
         DataSources = dataSource == null ? [] : [new()
         {
@@ -238,8 +274,13 @@ public sealed class ProjectUpdateTests
         Fixtures = [new() { Key = "update-fixture", Name = "Updated fixture",
             Tests = [new() { Key = caseKey, Name = "Updated first", DataSource = dataSource ?? "", Steps = [new()
             {
-                Key = "same-local-step", Component = "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent",
-                Scripts = new() { ["ScriptFile"] = script }
+                Key = "application-sequence", Component = typeof(Pixel.Automation.Core.Components.Sequences.SequenceEntity).FullName!,
+                Application = applicationId,
+                Slots = new() { ["Children"] = [new StepSpec
+                {
+                    Key = "same-local-step", Component = "Pixel.Automation.Scripting.Components.ExecuteInlineScriptActorComponent",
+                    Scripts = new() { ["ScriptFile"] = script }, Control = controlAlias
+                }] }
             }] }] }]
     };
 

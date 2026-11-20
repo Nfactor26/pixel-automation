@@ -18,7 +18,8 @@ public sealed record FixtureLifecycleEditPlan(int SchemaVersion, string ProjectD
     IReadOnlyList<DraftCheck> NewChecks, IReadOnlyList<ResolvedAttachmentControlPin> ResolvedControlPins,
     string ConflictStatus, string? ConflictDetail, string StagedNativeProcessJson,
     FixtureLifecycleBaseline StagedBaseline, string ApprovedMarkdownSha256, string ProposedWorkflowSha256,
-    IReadOnlyDictionary<string, string> ProposedWriteContents);
+    IReadOnlyDictionary<string, string> ProposedWriteContents,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null);
 
 /// <summary>Read-only proposal for replacing one native fixture lifecycle scope.</summary>
 public sealed class FixtureLifecyclePlanner
@@ -40,6 +41,10 @@ public sealed class FixtureLifecyclePlanner
                 "Select exactly one lifecycle scope: 'setup once', 'setup for each data row', 'teardown for each data row', or 'teardown once'.", property: "scope");
         ArgumentNullException.ThrowIfNull(context);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory));
+        var workflowDigest = DigestWorkflow(proposedWorkflow);
+        var controlResolution = ControlCaptureBindingResolver.Resolve(root, version, proposedWorkflow, context);
+        proposedWorkflow = controlResolution.Specification;
+        context = controlResolution.Context;
         CaseEditPlanner.RequireActiveVersion(root, version);
         var inspection = new ProjectInspectionService().Inspect(root, version);
         var fixture = inspection.Fixtures.SingleOrDefault(item => item.Id.Equals(fixtureId, StringComparison.OrdinalIgnoreCase))
@@ -132,7 +137,8 @@ public sealed class FixtureLifecyclePlanner
             fixture.Cases.Select(item => new FixtureLifecycleCaseImpact(item.Id, item.Name)).ToArray(), oldChecks, newChecks, pins,
             conflicts.Count == 0 ? "clear" : "conflict", conflicts.Count == 0 ? null : string.Join(Environment.NewLine, conflicts),
             stagedProcessJson, stagedBaseline,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revisedEnrichedMarkdown))), DigestWorkflow(proposedWorkflow), writeContents);
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revisedEnrichedMarkdown))), workflowDigest, writeContents,
+            controlResolution.Evidence);
     }
 
     public FixtureLifecycleEditPlan Apply(string projectDirectory, string version, string fixtureId, string scope,
@@ -174,6 +180,8 @@ public sealed class FixtureLifecyclePlanner
         // Rebuild the complete read-only proposal under the write lock. This rechecks the
         // baseline, selected scope topology, Markdown/workflow associations, pins, and case impact.
         var actual = Plan(root, version, fixtureId, scope, revisedEnrichedMarkdown, proposedWorkflow, context, fileName);
+        ControlCaptureBindingResolver.RequireSameApprovalEvidence(approved.SelectedControlCaptures,
+            actual.SelectedControlCaptures, "fixture lifecycle edit");
         if (actual.ConflictStatus != "clear")
             throw new AuthoringException("FIXTURE_LIFECYCLE_CONFLICT", actual.ConflictDetail ?? "The selected lifecycle scope now overlaps a live edit.");
         ValidateApproval(approved, actual);
@@ -200,6 +208,8 @@ public sealed class FixtureLifecyclePlanner
                 throw new AuthoringException("FIXTURE_LIFECYCLE_NO_WRITES", "The approved fixture lifecycle edit contains no publishable writes.");
             if (!string.Equals(ProjectAppendService.CalculateRevision(root, version), approved.BaseRevision, StringComparison.Ordinal))
                 throw new AuthoringException("STALE_REVISION", "The project changed while the lifecycle edit was staged. Create a new plan.");
+            ControlCaptureBindingResolver.RecheckApprovedEvidence(root, version, proposedWorkflow, context,
+                approved.SelectedControlCaptures, "fixture lifecycle edit");
             transaction.Publish(stage, version, entries, afterPublish);
             return actual;
         }
@@ -221,6 +231,7 @@ public sealed class FixtureLifecyclePlanner
             Json(approved.ProposedChanges) != Json(actual.ProposedChanges) || Json(approved.AffectedCases) != Json(actual.AffectedCases) ||
             Json(approved.OldChecks) != Json(actual.OldChecks) || Json(approved.NewChecks) != Json(actual.NewChecks) ||
             Json(approved.ResolvedControlPins) != Json(actual.ResolvedControlPins) || approved.ConflictStatus != actual.ConflictStatus ||
+            !ControlCaptureBindingResolver.SameEvidence(approved.SelectedControlCaptures, actual.SelectedControlCaptures) ||
             approved.ConflictDetail != actual.ConflictDetail || approved.StagedNativeProcessJson != actual.StagedNativeProcessJson ||
             Json(approved.StagedBaseline) != Json(actual.StagedBaseline))
             throw new AuthoringException("FIXTURE_LIFECYCLE_PLAN_MISMATCH", "The approved lifecycle plan, affected cases, pins, baseline, or exact proposed writes differ from the current proposal.");
@@ -562,12 +573,12 @@ public sealed class FixtureLifecyclePlanner
         var result = new List<ResolvedAttachmentControlPin>();
         foreach (var binding in bindings.OrderBy(item => item.ApplicationId, StringComparer.Ordinal).ThenBy(item => item.ControlId, StringComparer.Ordinal))
         {
-            var contextControl = context.Controls.SingleOrDefault(item => item.ApplicationId.Equals(binding.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
-                item.Id.Equals(binding.ControlId, StringComparison.OrdinalIgnoreCase));
-            if (contextControl is null) throw new AuthoringException("FIXTURE_LIFECYCLE_BINDING_MISMATCH", $"No catalog control matches '{binding.ControlId}'.");
             var existing = live.ControlPins.SingleOrDefault(pin => pin.ApplicationId.Equals(binding.ApplicationId, StringComparison.OrdinalIgnoreCase) && pin.ControlId.Equals(binding.ControlId, StringComparison.OrdinalIgnoreCase))?.Version;
             var proposed = staged.ControlPins.SingleOrDefault(pin => pin.ApplicationId.Equals(binding.ApplicationId, StringComparison.OrdinalIgnoreCase) && pin.ControlId.Equals(binding.ControlId, StringComparison.OrdinalIgnoreCase))?.Version;
             if (proposed is null) throw new AuthoringException("FIXTURE_LIFECYCLE_PIN_MISSING", $"Staged workflow has no central pin for control '{binding.ControlId}'.");
+            var contextControl = context.Controls.SingleOrDefault(item => item.ApplicationId.Equals(binding.ApplicationId, StringComparison.OrdinalIgnoreCase) &&
+                item.Id.Equals(binding.ControlId, StringComparison.OrdinalIgnoreCase) && item.Version.Equals(proposed, StringComparison.OrdinalIgnoreCase));
+            if (contextControl is null) throw new AuthoringException("FIXTURE_LIFECYCLE_BINDING_MISMATCH", $"No catalog control matches '{binding.ControlId}' at proposed pin '{proposed}'.");
             result.Add(new(contextControl.Alias, contextControl.Name, binding.ApplicationId, binding.ControlId, existing, proposed,
                 existing == proposed ? "existing" : existing is null ? "add" : "update"));
         }

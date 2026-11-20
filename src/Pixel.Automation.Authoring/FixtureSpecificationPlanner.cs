@@ -18,12 +18,14 @@ public sealed record FixtureSpecificationPlan(
     string MarkdownDigest,
     IReadOnlyList<AppendFileChange> NativeChanges,
     string EditableMarkdownPath,
-    string AppliedSnapshotPath);
+    string AppliedSnapshotPath,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null);
 
 public sealed record CaseSpecificationPlan(
     int SchemaVersion, string ProjectDirectory, string ProjectId, string Version, string BaseRevision,
     string NativeRequestHash, string FixtureId, string CaseId, string CaseName, string MarkdownDigest,
-    IReadOnlyList<AppendFileChange> NativeChanges, string EditableMarkdownPath, string AppliedSnapshotPath);
+    IReadOnlyList<AppendFileChange> NativeChanges, string EditableMarkdownPath, string AppliedSnapshotPath,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null);
 
 public sealed record ResolvedAttachmentControlPin(string LogicalKey, string Label, string ApplicationId,
     string ControlId, string? ExistingVersion, string ProposedVersion, string Disposition);
@@ -34,7 +36,8 @@ public sealed record CaseSpecificationAttachmentPlan(int SchemaVersion, string P
     string MarkdownDigest, TestSpec ProposedWorkflow, InspectedDataSource SelectedDataSource,
     IReadOnlyList<ResolvedAttachmentControlPin> ResolvedControlPins,
     IReadOnlyList<AppendFileChange> ProposedNativeWrites, IReadOnlyList<AppendFileChange> ProposedMarkdownWrites,
-    string EditableMarkdownPath, string AppliedSnapshotPath, ProjectAppendPlan NativePlan);
+    string EditableMarkdownPath, string AppliedSnapshotPath, ProjectAppendPlan NativePlan,
+    IReadOnlyList<ControlCaptureEvidence>? SelectedControlCaptures = null);
 
 /// <summary>Plans creation of an empty native fixture without publishing native or Markdown files.</summary>
 public sealed class FixtureSpecificationPlanner
@@ -95,7 +98,8 @@ public sealed class FixtureSpecificationPlanner
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))),
             proposedWrites,
             durableRoot + "/editable.md",
-            durableRoot + "/applied.md");
+            durableRoot + "/applied.md",
+            nativePlan.SelectedControlCaptures);
     }
 
     public CaseSpecificationPlan PlanCase(string projectDirectory, string version, string fixtureId,
@@ -180,6 +184,9 @@ public sealed class FixtureSpecificationPlanner
         var proposedName = string.IsNullOrWhiteSpace(requestedName) ? existingName : requestedName;
         var proposed = NormalizeAttachmentInput(nativeInput, nativeInput.Fixtures[0], draft.Title,
             registeredSource.Id, proposedName);
+        var bindingResolution = ControlCaptureBindingResolver.Resolve(projectDirectory, version, proposed, context);
+        proposed = bindingResolution.Specification;
+        context = bindingResolution.Context;
         var stagedInspection = (ProjectInspection?)null;
         var nativePlan = appendPlanner.PlanAttachCase(projectDirectory, version, fixtureId, caseId,
             draft.SpecificationKey!, proposed, context,
@@ -276,7 +283,7 @@ public sealed class FixtureSpecificationPlanner
             !string.IsNullOrWhiteSpace(requestedName) && !string.Equals(existingName, proposedName, StringComparison.Ordinal),
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(enrichedMarkdown))), proposed.Fixtures[0].Tests[0],
             registeredSource, pins, attachmentNativePlan.Changes.ToArray(), [MarkdownChange(editablePath), MarkdownChange(appliedPath)],
-            editablePath, appliedPath, attachmentNativePlan);
+            editablePath, appliedPath, attachmentNativePlan, attachmentNativePlan.SelectedControlCaptures);
     }
 
     /// <summary>Applies an approved attachment to its existing empty native case in one recoverable transaction.</summary>
@@ -301,6 +308,10 @@ public sealed class FixtureSpecificationPlanner
         if (approved is null)
             throw new AuthoringException("CASE_ATTACHMENT_PLAN_REQUIRED", "An approved attachment plan is required.", property: "plan");
         var current = PlanAttachCase(projectDirectory, version, fixtureId, caseId, enrichedMarkdown, nativeInput, context, fileName);
+        if (current.SelectedControlCaptures is { Count: > 0 } && approved.SelectedControlCaptures is null)
+            throw new AuthoringException("CONTROL_CAPTURE_EVIDENCE_REQUIRED", "This attachment approval predates selected-capture evidence. Create a fresh plan before applying.");
+        if (!SameControlCaptureEvidence(approved.SelectedControlCaptures, current.SelectedControlCaptures))
+            throw new AuthoringException("CONTROL_CAPTURE_CHANGED", "A selected capture changed, disappeared, moved screens, or is no longer the selected unpinned version. Create a fresh plan.");
         if (!string.Equals(SpecJson.Serialize(current), SpecJson.Serialize(approved), StringComparison.Ordinal))
             throw new AuthoringException("CASE_ATTACHMENT_PLAN_MISMATCH", "The approved attachment differs from the current proposal. Create a new plan.");
         var markdownWrites = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -434,7 +445,7 @@ public sealed class FixtureSpecificationPlanner
                 new AppendFileChange(root + "/applied.md", "add"),
                 new AppendFileChange(baselinePath, "add")
             }).ToArray(),
-            root + "/editable.md", root + "/applied.md");
+            root + "/editable.md", root + "/applied.md", nativePlan.SelectedControlCaptures);
     }
 
     public CaseSpecificationPlan ApplyCase(string projectDirectory, string version, string fixtureId,
@@ -472,7 +483,8 @@ public sealed class FixtureSpecificationPlanner
         var nativeApproval = new ProjectAppendPlan(1, approved.ProjectDirectory, approved.ProjectId, approved.Version,
             approved.FixtureId, approved.BaseRevision, approved.NativeRequestHash,
             approved.NativeChanges.Where(change => change.Path != current.EditableMarkdownPath &&
-                change.Path != current.AppliedSnapshotPath).ToArray());
+                change.Path != current.AppliedSnapshotPath).ToArray(),
+            SelectedControlCaptures: approved.SelectedControlCaptures);
         var markdownWrites = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [current.EditableMarkdownPath] = enrichedMarkdown,
@@ -510,7 +522,8 @@ public sealed class FixtureSpecificationPlanner
             throw new AuthoringException("CASE_PLAN_INVALID", "The staged append did not include both Markdown documents and the baseline destination as new files.");
         return new CaseSpecificationPlan(1, nativePlan.ProjectDirectory, nativePlan.ProjectId, nativePlan.Version,
             nativePlan.BaseRevision, nativePlan.RequestHash, fixtureId, caseId, caseName,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(markdown))), changes, editablePath, appliedPath);
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(markdown))), changes, editablePath, appliedPath,
+            nativePlan.SelectedControlCaptures);
     }
 
     private static void ValidateCaseApproval(CaseSpecificationPlan approved, CaseSpecificationPlan actual)
@@ -520,6 +533,10 @@ public sealed class FixtureSpecificationPlanner
             left.OrderBy(change => change.Path, StringComparer.Ordinal).ThenBy(change => change.Operation, StringComparer.Ordinal)
                 .SequenceEqual(right.OrderBy(change => change.Path, StringComparer.Ordinal).ThenBy(change => change.Operation, StringComparer.Ordinal));
 
+        if (actual.SelectedControlCaptures is { Count: > 0 } && approved.SelectedControlCaptures is null)
+            throw new AuthoringException("CONTROL_CAPTURE_EVIDENCE_REQUIRED", "This case approval predates selected-capture evidence. Create a fresh plan before applying.");
+        if (!SameControlCaptureEvidence(approved.SelectedControlCaptures, actual.SelectedControlCaptures))
+            throw new AuthoringException("CONTROL_CAPTURE_CHANGED", "A selected capture changed, disappeared, moved screens, or is no longer the selected unpinned version. Create a fresh plan.");
         if (approved.SchemaVersion != actual.SchemaVersion ||
             !string.Equals(approved.ProjectDirectory, actual.ProjectDirectory, StringComparison.OrdinalIgnoreCase) ||
             approved.ProjectId != actual.ProjectId || approved.Version != actual.Version ||
@@ -550,6 +567,10 @@ public sealed class FixtureSpecificationPlanner
         if (approved is null)
             throw new AuthoringException("FIXTURE_PLAN_REQUIRED", "An approved fixture plan is required.", property: "plan");
         var current = Plan(projectDirectory, version, enrichedMarkdown, nativeInput, context, fileName);
+        if (current.SelectedControlCaptures is { Count: > 0 } && approved.SelectedControlCaptures is null)
+            throw new AuthoringException("CONTROL_CAPTURE_EVIDENCE_REQUIRED", "This fixture approval predates selected-capture evidence. Create a fresh plan before applying.");
+        if (!SameControlCaptureEvidence(approved.SelectedControlCaptures, current.SelectedControlCaptures))
+            throw new AuthoringException("CONTROL_CAPTURE_CHANGED", "A selected capture changed, disappeared, moved screens, or is no longer the selected unpinned version. Create a fresh plan.");
         if (approved.SchemaVersion != current.SchemaVersion ||
             !string.Equals(approved.ProjectDirectory, current.ProjectDirectory, StringComparison.OrdinalIgnoreCase) ||
             approved.ProjectId != current.ProjectId || approved.Version != current.Version ||
@@ -562,7 +583,8 @@ public sealed class FixtureSpecificationPlanner
             throw new AuthoringException("FIXTURE_PLAN_MISMATCH", "The approved fixture plan no longer matches the project, Markdown, native input, or proposed paths.");
 
         var expected = new ProjectAppendPlan(1, current.ProjectDirectory, current.ProjectId, current.Version,
-            null, current.BaseRevision, current.NativeRequestHash, current.NativeChanges);
+            null, current.BaseRevision, current.NativeRequestHash, current.NativeChanges,
+            SelectedControlCaptures: current.SelectedControlCaptures);
         appendPlanner.ApplyEmptyFixture(current.ProjectDirectory, current.Version,
             CopyForPlanning(nativeInput, nativeInput.Fixtures![0], MarkdownDraftReader.ReadEnriched(enrichedMarkdown, fileName).Title),
             context, expected, new Dictionary<string, string>(StringComparer.Ordinal)
@@ -573,6 +595,9 @@ public sealed class FixtureSpecificationPlanner
                 current.Version, fixtureId, current.AppliedSnapshotPath));
         return current;
     }
+
+    private static bool SameControlCaptureEvidence(IReadOnlyList<ControlCaptureEvidence>? left,
+        IReadOnlyList<ControlCaptureEvidence>? right) => (left ?? []).SequenceEqual(right ?? []);
 
     private static AutomationSpec CopyForPlanning(AutomationSpec source, FixtureSpec fixture, string markdownTitle)
     {

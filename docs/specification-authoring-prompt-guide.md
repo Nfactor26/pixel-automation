@@ -152,7 +152,27 @@ Assert-NoReparsePointInPath $catalogDescription
 dotnet $cli catalog --pixel-home $pixelHome --applications $applicationInventory --out $catalog
 ```
 
-`context.json` contains absolute inventory paths and no project reference defaults. Refresh after application/capture changes or settings changes that affect catalog discovery. Project creation reads the selected installation's current `defaultEditorReferences`, `defaultCodeReferences`, `defaultScriptReferences`, `defaultScriptImports`, and `whiteListedReferences`; changing these defaults affects a new scaffold/export without a catalog refresh. Scaffold reuse checks against the same current defaults. Existing projects keep their saved `References.ref`, which verification checks against the selected runtime. Rebuild the catalog once after moving the Designer installation, and use the newly derived `PixelHome` and inventory paths.
+The shared discovery cache uses `<PixelHome>\agent-temp\catalog\catalog-cache.json` as its inventory/format manifest and stores parsed metadata in separate files under `catalog-cache-apps\<native-app-guid>.json`. Paths in those files are relative to PixelHome. A scoped refresh opens only the selected apps' cache files and capture trees; it does not read another app's cache. The default command scans the full inventory. To assemble context for one or more project apps, pass their native GUIDs as a comma-separated value; use registered app IDs from the selected project's references when available. If the target app is unclear, narrow to that project's registered apps rather than parsing every installed app's captures. When multiple apps participate, include all their IDs in one scope. Force parsing selected entries when a change may have preserved size and last-write time:
+
+```powershell
+$registeredAppIds = @('<native-application-id-1>', '<native-application-id-2>')
+Assert-NoReparsePointInPath $catalogContext
+Assert-NoReparsePointInPath $catalogDescription
+dotnet $cli catalog --pixel-home $pixelHome --applications $applicationInventory --out $catalog --application-ids ($registeredAppIds -join ',')
+
+# Use this form only when a forced parse is needed:
+Assert-NoReparsePointInPath $catalogContext
+Assert-NoReparsePointInPath $catalogDescription
+dotnet $cli catalog --pixel-home $pixelHome --applications $applicationInventory --out $catalog --application-ids ($registeredAppIds -join ',') --force-refresh true
+```
+
+Scoped runs retain cache files for unselected apps, and shared `context.json` contains all apps in the requested scope. Keep the discovery cache shared. For each plan/apply operation, snapshot the shared context into that operation folder and use that same operation-local context path for both plan and apply; a later refresh must not change the approved operation's context. Reuse a prior context for operations that need no new discovery; do not run `catalog` before every plan. Refresh after application/capture changes or settings changes that affect catalog discovery. `context.json` contains absolute inventory paths, so rebuild the catalog once after moving the Designer installation. Project creation reads the selected installation's current reference defaults; changing `defaultEditorReferences`, `defaultCodeReferences`, `defaultScriptReferences`, `defaultScriptImports`, or `whiteListedReferences` does not require a catalog refresh. Existing projects keep their saved `References.ref`, which verification checks against the selected runtime.
+
+### Control version selection and approval
+
+Resolve a control by its native application ID and control ID before choosing a capture version. The selected project version's `References.ref` pin wins exactly. If that pinned capture is missing or deleted, stop with the app, control, and pinned version; do not substitute a newer capture or change the pin automatically. With no pin, choose the highest available non-deleted version using numeric version ordering (`1.10.0.0` is newer than `1.2.0.0`); match score and text order do not select versions. A binding written as `<app-id>/<control-id>@<version>` names an explicit capture and must agree with the project pin or unpinned latest policy. Use `<app-id>/<control-id>` for identity-only binding that follows the pin/latest policy. Do not pair a versioned binding with a conflicting explicit `controlVersion` or nested `ControlPath[].Version`; correct the proposal instead of silently changing it. If the binding could refer to multiple native identities, ask which app/control the user means.
+
+Plans for Markdown fixture/case creation and attachment, scoped case edit, case regeneration, and fixture lifecycle edit review every selected binding: native app ID, control ID, exact version, whether the pin exists or is proposed, screen association, and capture SHA-256. Apply rechecks those selected captures in the live inventory, even when using an operation-local saved catalog context. Get a fresh plan if a selected capture disappears, is deleted, its bytes or screen association change, or an unpinned control would now select a newer version. Unrelated app or control changes do not require replanning. If an older approval has no capture evidence, create a fresh plan.
 
 ### One operation: plan, review, apply, read back
 
@@ -167,6 +187,7 @@ $workflow = Join-Path $operation 'workflow.json'
 $approval = Join-Path $operation 'approved-plan.json'
 $applyReport = Join-Path $operation 'apply-report.json'
 $readback = Join-Path $operation 'readback.json'
+$operationContext = Join-Path $operation 'context'
 $approvedMarkdownSource = '<path to enriched case Markdown>'
 $workflowSource = '<path to native workflow JSON>'
 ```
@@ -180,6 +201,11 @@ Copy-Item -LiteralPath $workflowSource -Destination $workflow
 if (-not (Test-Path -LiteralPath $draft -PathType Leaf) -or -not (Test-Path -LiteralPath $workflow -PathType Leaf)) {
     throw 'The enriched Markdown draft and workflow JSON must both exist before planning.'
 }
+Assert-NoReparsePointInPath $operationContext
+New-Item -ItemType Directory -Path $operationContext | Out-Null
+Assert-NoReparsePointInPath (Join-Path $catalog 'context.json')
+Assert-NoReparsePointInPath (Join-Path $operationContext 'context.json')
+Copy-Item -LiteralPath (Join-Path $catalog 'context.json') -Destination (Join-Path $operationContext 'context.json')
 ```
 
 Run plan only after both inputs exist:
@@ -192,7 +218,7 @@ if (-not (Test-Path -LiteralPath $draft -PathType Leaf) -or -not (Test-Path -Lit
 
 Assert-NoReparsePointInPath $catalog
 Assert-NoReparsePointInPath $operation
-dotnet $cli case-attach-plan --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $catalog --out $approval
+dotnet $cli case-attach-plan --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $operationContext --out $approval
 ```
 
 **Stop after planning.** Inspect the saved plan, proposed writes, source, bindings, and diagnostics with the user. Wait for explicit user approval before running apply. If anything changed after planning, create a fresh operation/approval.
@@ -200,7 +226,7 @@ dotnet $cli case-attach-plan --project $nativeProject --version $version --fixtu
 ```powershell
 Assert-NoReparsePointInPath $catalog
 Assert-NoReparsePointInPath $operation
-dotnet $cli case-attach-apply --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $catalog --plan $approval --out $applyReport
+dotnet $cli case-attach-apply --project $nativeProject --version $version --fixture-id $fixtureId --case-id $caseId --markdown $draft --spec $workflow --context $operationContext --plan $approval --out $applyReport
 ```
 
 Run readback only after apply exits successfully:
