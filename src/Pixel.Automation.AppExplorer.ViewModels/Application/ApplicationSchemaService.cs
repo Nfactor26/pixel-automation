@@ -9,6 +9,7 @@ using Pixel.Automation.Core.Interfaces;
 using System.Collections;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Security.Cryptography;
@@ -112,8 +113,7 @@ public sealed class ApplicationSchemaService
     public IReadOnlyList<ControlIdentitySchema> GetControlIdentitySchemas(string applicationTypeKey, bool includeDefaults = false)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
-        var identityTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
-            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        var identityTypes = GetRegisteredIdentityTypes(applicationType);
         foreach (var identityType in identityTypes)
         {
             if (!typeof(IControlIdentity).IsAssignableFrom(identityType) || identityType.IsAbstract || identityType.IsInterface
@@ -136,6 +136,43 @@ public sealed class ApplicationSchemaService
                 throw new ApplicationSchemaException(identityType, Unwrap(exception));
             }
         }).ToArray();
+    }
+
+    /// <summary>Projects committed application settings into a detached JSON object without runtime fields.</summary>
+    public JObject GetApplicationSettingsValues(string typeKey, IApplication application)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
+        if (!applicationType.IsInstanceOfType(application))
+            throw new ArgumentException($"Application instance '{application.GetType().FullName}' does not match type key '{typeKey}'.", nameof(application));
+
+        var settings = new JObject();
+        var context = new SchemaContext(Array.Empty<Type>(), includeDefaults: false);
+        foreach (var property in GetObjectContract(applicationType).Properties.Where(IsWritablePersistedProperty)
+            .OrderBy(property => property.Order ?? int.MaxValue).ThenBy(property => property.PropertyName, StringComparer.Ordinal))
+        {
+            if (property.UnderlyingName == nameof(IApplication.ApplicationName)) continue;
+            var value = property.ValueProvider?.GetValue(application);
+            settings[property.PropertyName!] = BuildDefaultToken(value, property.PropertyType!, context,
+                new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false,
+                GetPropertyConverter(property), GetPropertyItemConverter(property));
+        }
+        return settings;
+    }
+
+    /// <summary>Projects a registered native identity into a detached JSON object.</summary>
+    public JObject GetControlIdentityValues(string applicationTypeKey, IControlIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        var identityTypes = GetRegisteredIdentityTypes(applicationType);
+        if (!identityTypes.Contains(identity.GetType()))
+            throw new ArgumentException($"Identity type '{identity.GetType().FullName}' is not registered for '{applicationType.FullName}'.", nameof(identity));
+        ValidateIdentityChain(identity, identityTypes, new HashSet<object>(ReferenceEqualityComparer.Instance));
+
+        var context = new SchemaContext(identityTypes, includeDefaults: false);
+        return (JObject)BuildDefaultToken(identity, identity.GetType(), context,
+            new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false);
     }
 
     /// <summary>Validates settings and creates an application with the supplied values.</summary>
@@ -161,8 +198,7 @@ public sealed class ApplicationSchemaService
     public IControlIdentity CreateControlIdentity(string applicationTypeKey, JObject values)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
-        var identityTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
-            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        var identityTypes = GetRegisteredIdentityTypes(applicationType);
         var discriminator = (values[IdentityKindProperty] as JValue)?.Value as string;
         var identityType = discriminator == null && identityTypes.Length == 1 ? identityTypes[0]
             : identityTypes.SingleOrDefault(type => ApplicationTypeRegistry.GetTypeKey(type) == discriminator);
@@ -178,8 +214,7 @@ public sealed class ApplicationSchemaService
     public IControlIdentity CreateControlIdentity(string applicationTypeKey, Type identityType, JObject values)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
-        var registeredTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
-            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        var registeredTypes = GetRegisteredIdentityTypes(applicationType);
         if (!registeredTypes.Contains(identityType))
         {
             throw new ArgumentException($"'{identityType.FullName}' is not registered for application '{applicationType.FullName}'.", nameof(identityType));
@@ -358,14 +393,25 @@ public sealed class ApplicationSchemaService
     {
         if (value == null) return JValue.CreateNull();
         var type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+        if (value is IControlIdentity identityNode)
+        {
+            if (!context.IdentityTypes.Contains(identityNode.GetType()))
+                throw new JsonSerializationException($"Identity type '{identityNode.GetType().FullName}' is not registered for this application.");
+            if (type.IsInterface || type.IsAbstract)
+            {
+                if (!type.IsInstanceOfType(identityNode))
+                    throw new JsonSerializationException($"Identity type '{identityNode.GetType().FullName}' cannot be assigned to '{type.FullName}'.");
+                type = identityNode.GetType();
+            }
+        }
         converter ??= GetTypeConverter(type);
         if (converter != null)
         {
             var writer = new JTokenWriter();
             converter.WriteJson(writer, value, JsonSerializer.Create(jsonSettings));
-            return writer.Token ?? JValue.CreateNull();
+            return NormalizeJsonToken(writer.Token ?? JValue.CreateNull());
         }
-        if (IsScalar(type)) return JToken.FromObject(value, JsonSerializer.Create(jsonSettings));
+        if (IsScalar(type)) return NormalizeJsonToken(JToken.FromObject(value, JsonSerializer.Create(jsonSettings)));
         if (TryGetDictionaryTypes(type, out _, out var valueType) && value is IDictionary dictionary)
         {
             var result = new JObject();
@@ -449,6 +495,24 @@ public sealed class ApplicationSchemaService
         return copy;
     }
 
+    private static void ValidateIdentityChain(IControlIdentity identity, IReadOnlyList<Type> registeredTypes, HashSet<object> ancestors)
+    {
+        if (!registeredTypes.Contains(identity.GetType()))
+            throw new JsonSerializationException($"Identity type '{identity.GetType().FullName}' is not registered for this application.");
+        if (!ancestors.Add(identity))
+            throw new JsonSerializationException("The control identity chain contains a cycle.");
+
+        try
+        {
+            if (identity.Next != null)
+                ValidateIdentityChain(identity.Next, registeredTypes, ancestors);
+        }
+        finally
+        {
+            ancestors.Remove(identity);
+        }
+    }
+
     private static bool AllowsNull(Type type, NullabilityInfo? nullability, JsonProperty? property = null)
     {
         var nullableValueType = Nullable.GetUnderlyingType(type) != null;
@@ -526,6 +590,15 @@ public sealed class ApplicationSchemaService
         return copy;
     }
 
+    private static JToken NormalizeJsonToken(JToken token)
+    {
+        using var reader = new JsonTextReader(new StringReader(token.ToString(Formatting.None)))
+        {
+            DateParseHandling = DateParseHandling.None
+        };
+        return JToken.Load(reader);
+    }
+
     private static void ValidateInput(JObject schema, JObject values)
     {
         var validator = JsonSchema.FromJsonAsync(schema.ToString(Formatting.None)).GetAwaiter().GetResult();
@@ -537,6 +610,10 @@ public sealed class ApplicationSchemaService
 
     private JsonConverter? GetPropertyConverter(JsonProperty property) => property.Converter ??
         (property.PropertyType == null ? null : GetTypeConverter(property.PropertyType));
+
+    private static Type[] GetRegisteredIdentityTypes(Type applicationType) => applicationType
+        .GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
+        .Select(attribute => attribute.IdentityType).Distinct().ToArray();
 
     private static JsonConverter? GetPropertyItemConverter(JsonProperty property) => property.ItemConverter;
 

@@ -5,6 +5,7 @@ using Ninject.Modules;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.AppExplorer.ViewModels.Control;
+using Pixel.Automation.AppExplorer.ViewModels.Repository;
 using Pixel.Automation.AppExplorer.ViewModels.Prefab;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Editor.Core;
@@ -21,6 +22,7 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
         {
             Kernel.Bind<ApplicationTypeRegistry>().ToMethod(ctx => new ApplicationTypeRegistry(ctx.Kernel.Get<ITypeProvider>())).InSingletonScope();
             Kernel.Bind<ApplicationSchemaService>().ToSelf().InSingletonScope();
+            Kernel.Bind<ApplicationRepositoryQueryService>().ToSelf().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<PropertyGridViewModel>().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<ComponentToolBoxViewModel>().InSingletonScope();        
             Kernel.Bind<IAnchorable>().To<TestExplorerHostViewModel>().InSingletonScope();

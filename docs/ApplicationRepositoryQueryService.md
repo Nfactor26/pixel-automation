@@ -1,0 +1,66 @@
+# Application repository query service
+
+`ApplicationRepositoryQueryService` reads committed applications, screens, control memberships and control revisions through the configured `IApplicationDataManager`. It does not cache the application inventory: each call loads the current saved application descriptions, so a saved rename, screen change, deletion or control move is visible on the next query. Application and control details are projected to detached results; runtime application objects are not returned.
+
+## Queries
+
+- `ListApplications(nameFilter, page, pageSize)` returns compact summaries of non-deleted applications, ordered by name and then ID. The optional name filter is a case-insensitive substring.
+- `GetApplication(applicationId)` returns application metadata, detached persisted settings, and each screen with its active control count.
+- `ListControls(applicationId, screenId, nameFilter, page, pageSize)` returns compact summaries for an application or one of its screens. The optional name filter is a case-insensitive substring. Each control result includes its single owning `ScreenId` and `ScreenName`.
+- `GetControl(applicationId, controlId, exactVersion)` returns one control revision and a detached identity projection. Omit `exactVersion` to read the latest active revision; supply a `Version` to select that exact revision.
+
+## Ownership and memberships
+
+A control belongs to one screen at a time. Repeating a control ID inside one screen's membership list is treated as one membership. If the same ID appears on two distinct screens, the repository is inconsistent; `ListControls` and `GetControl` throw `RepositoryQueryException` with code `InconsistentControlMembership`. The message includes the application ID, control ID and all conflicting screen IDs and names. The service does not choose an owner. A committed move removes the ID from the source screen and adds it to the destination, after which the next query reports only the destination.
+
+## Revisions, deleted controls and counts
+
+Control revisions are selected by numeric `Version` ordering, so `1.10` follows `1.9`. A requested exact version is matched against that version; a missing version produces `VersionNotFound`. A deleted latest revision makes the control inactive, so the control is omitted from listings and its detail query returns `UnknownControl`. Memberships with no saved revisions are also omitted. Application screen counts use the same active-control rule and count distinct IDs once.
+
+Revision reads are cached within one query only. Multiple parts of a single query reuse the same loaded revisions, including versioned controls and screen counts. The next query reloads them so newly saved changes are visible.
+
+## Filtering and paging
+
+List methods use zero-based pages. `page` must be zero or greater; `pageSize` must be from one through `ApplicationRepositoryQueryService.MaximumPageSize` (100). Ordering is deterministic, and the result reports total count and whether another page exists. Invalid values produce `InvalidPage` or `InvalidPageSize`.
+
+## Errors
+
+Queries report failures as `RepositoryQueryException`, with a stable `RepositoryQueryErrorCode` and a `TargetId`:
+
+- `UnknownApplication` for a missing or deleted application.
+- `UnsupportedApplicationType` when the saved type is not installed or the requested control has no supported identity.
+- `UnknownScreen` for a missing screen; `ScreenBelongsToAnotherApplication` for a screen ID owned elsewhere.
+- `UnknownControl` for an absent membership, missing revision, or deleted latest control.
+- `VersionNotFound` when an explicitly requested revision is unavailable.
+- `InconsistentControlMembership` when one control ID has multiple distinct screen owners.
+- `InvalidPage` and `InvalidPageSize` for invalid paging arguments.
+
+## Examples
+
+```csharp
+RepositoryPage<ApplicationSummary> applications = queries.ListApplications(
+    nameFilter: "Store", page: 0, pageSize: 20);
+
+ApplicationDetail application = queries.GetApplication(applicationId);
+
+RepositoryPage<ControlSummary> controls = queries.ListControls(
+    applicationId, screenId: checkoutScreenId, page: 0, pageSize: 50);
+
+ControlDetail savedRevision = queries.GetControl(
+    applicationId, controlId, exactVersion: new Version(1, 9));
+```
+
+A `ControlSummary` has one screen owner:
+
+```json
+{
+  "applicationId": "app-123",
+  "controlId": "control-456",
+  "name": "Submit",
+  "groupName": "Default",
+  "version": "1.10",
+  "identityTypeKey": "Pixel.Automation.Web.Playwright.Components:Pixel.Automation.Web.Playwright.Components.WebControlIdentity",
+  "screenId": "screen-789",
+  "screenName": "Checkout"
+}
+```
