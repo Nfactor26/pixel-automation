@@ -12,7 +12,7 @@ using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Components.TestCase;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 
 namespace Pixel.Automation.Authoring;
 
@@ -40,6 +40,7 @@ public static class NativeProjectVerifier
                     .ToDictionary(p => Path.GetFileName(p), File.ReadAllText)
             };
             using var compiler = new CompilationSession(modelSpec);
+            var verifiedScriptSources = new List<string>();
             T Load<T>(string relative) where T : new()
             {
                 var content = File.ReadAllText(SafePath(root, relative));
@@ -47,7 +48,12 @@ public static class NativeProjectVerifier
                     compiler.ModelAssembly.GetName().Name!);
                 return serializer.DeserializeContent<T>(content);
             }
-            string ReadScript(string relative) => File.ReadAllText(SafePath(root, relative));
+            string ReadScript(string relative)
+            {
+                var source = File.ReadAllText(SafePath(root, relative));
+                verifiedScriptSources.Add(source);
+                return source;
+            }
             var refs = Load<ProjectReferences>("References.ref");
             if (refs.TestDataSources == null || refs.TestDataSources.Count == 0)
                 throw new AuthoringException("TEST_DATA_GROUP_REQUIRED", "References.ref must contain at least one test-data group; Pixel's native default is 'Group-1'.");
@@ -72,7 +78,7 @@ public static class NativeProjectVerifier
                     "return GetDataRows(default(Pixel.Automation.Core.TestData.TestDataSource), default(Pixel.Automation.Core.Interfaces.IDataReader));",
                     typeof(IEnumerable<>).MakeGenericType(type));
                 if (data.MetaData is CsvDataSourceConfiguration csv)
-                    _ = ReadScript("TestData/" + csv.TargetFile);
+                    _ = File.ReadAllText(SafePath(root, "TestData/" + csv.TargetFile));
                 sources.Add(sourceId, (data, type));
             }
             foreach (var fixtureId in refs.Fixtures)
@@ -117,6 +123,10 @@ public static class NativeProjectVerifier
                     }
                 }
             }
+
+            if (runtimeContext != null)
+                PluginScriptDependencies.ValidateNativeProject(refs, runtimeContext.PixelHome,
+                    modelSpec.DataModels.Values, verifiedScriptSources);
 
             Script CheckGraph(Component component, Script script, string? applicationId = null)
             {

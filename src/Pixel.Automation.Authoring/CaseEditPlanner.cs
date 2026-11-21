@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 
 namespace Pixel.Automation.Authoring;
 
@@ -72,7 +72,7 @@ public sealed class CaseEditPlanner
         var registeredSource = inspection.DataSources.SingleOrDefault(source => source.Id.Equals(sourceId, StringComparison.OrdinalIgnoreCase))
             ?? throw new AuthoringException("CASE_EDIT_DATA_SOURCE_MISMATCH", $"Data source '{sourceId}' is not registered in the selected project version.");
         var liveTestPath = Path.Combine(root, version, "TestCases", fixtureId, caseId, caseId + ".test");
-        var liveTestMetadata = new Pixel.Automation.RunTime.Serialization.JsonSerializer().Deserialize<Pixel.Automation.Core.TestData.TestCase>(liveTestPath);
+        var liveTestMetadata = new InstallationAwareNativeSerializer().Deserialize<Pixel.Automation.Core.TestData.TestCase>(liveTestPath);
         if (!string.IsNullOrWhiteSpace(test.Name) && !string.Equals(test.Name, nativeCase.Name, StringComparison.Ordinal) ||
             !string.Equals(test.Initialization, ReadInitialization(root, version, liveTestMetadata.ScriptFile), StringComparison.Ordinal))
             throw new AuthoringException("CASE_EDIT_OUTSIDE_STEP_CHANGE", "The proposed workflow changes case display name or initialization outside the selected step.");

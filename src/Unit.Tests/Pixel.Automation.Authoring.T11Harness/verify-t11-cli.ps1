@@ -3,6 +3,10 @@ param([string]$Runner = ".builds/Debug/Runner/net10.0-windows", [switch]$SkipPat
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $cli = Join-Path $repo "src/Pixel.Automation.Authoring.Cli/bin/Debug/net10.0-windows/Pixel.Automation.Authoring.Cli.dll"
+if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+    $cliProject = Join-Path $repo "src/Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj"
+    throw "Authoring CLI prerequisite is missing: '$cli'. Build it first with: dotnet build '$cliProject' -c Debug"
+}
 $scratchParent = Join-Path $repo ".builds/t11-verification"
 $scratchParentExisted = $false
 

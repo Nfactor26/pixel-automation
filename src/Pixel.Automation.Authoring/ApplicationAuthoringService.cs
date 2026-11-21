@@ -1,7 +1,7 @@
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.RunTime.Serialization;
 using Pixel.Automation.Web.Playwright.Components;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 
 namespace Pixel.Automation.Authoring;
 

@@ -26,7 +26,7 @@ public sealed class T12RepairLoopTests
             var runner = Path.Combine(repo, ".builds", "Debug", "Runner", "net10.0-windows");
             var sourceRunnerSettings = Path.Combine(runner, "appsettings.json");
             var sourceRunnerSettingsHash = Hash(sourceRunnerSettings);
-            var cli = Path.Combine(repo, "src", "Pixel.Automation.Authoring.Cli", "bin", "Debug", "net10.0-windows", "Pixel.Automation.Authoring.Cli.dll");
+            var cli = Path.Combine(AppContext.BaseDirectory, "Pixel.Automation.Authoring.Cli.dll");
             var context = Path.Combine(root, "context");
             var applicationDirectory = Path.Combine(runner, "Applications");
             Assert.That(Directory.Exists(applicationDirectory), Is.True, $"Expected the existing runner inventory at {applicationDirectory}");
@@ -1191,7 +1191,7 @@ public sealed class T12RepairLoopTests
         var workspace = Path.Combine(root, name);
         var reportPath = Path.Combine(workspace, "result.json");
         var repo = FindRepoRoot();
-        var cli = Path.Combine(repo, "src", "Pixel.Automation.Authoring.Cli", "bin", "Debug", "net10.0-windows", "Pixel.Automation.Authoring.Cli.dll");
+        var cli = Path.Combine(AppContext.BaseDirectory, "Pixel.Automation.Authoring.Cli.dll");
         var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = repo };
         var arguments = new List<string> { cli, "run-local", "--project", project, "--version", version, "--fixture", fixtureId };
         if (!string.IsNullOrWhiteSpace(caseId)) arguments.AddRange(["--case", caseId]);

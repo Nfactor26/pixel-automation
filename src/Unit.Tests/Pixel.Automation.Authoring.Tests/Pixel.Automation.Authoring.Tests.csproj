@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><TargetFramework>$(WindowsTargetFramework)</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><IsPackable>false</IsPackable></PropertyGroup>
+<PropertyGroup><TargetFramework>$(WindowsSdkTargetFramework)</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><IsPackable>false</IsPackable></PropertyGroup>
 <ItemGroup>
 <ProjectReference Include="../../Pixel.Automation.Authoring/Pixel.Automation.Authoring.csproj" />
 <ProjectReference Include="../../Pixel.Automation.Authoring.Cli/Pixel.Automation.Authoring.Cli.csproj" />

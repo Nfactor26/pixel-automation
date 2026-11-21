@@ -22,6 +22,8 @@ public sealed class CompilationSession : IDisposable
     public CompilationSession(AutomationSpec spec)
     {
         Directory.CreateDirectory(directory);
+        loadContext.Resolving += (_, requested) => ComponentCatalog.Assemblies.FirstOrDefault(assembly =>
+            string.Equals(assembly.GetName().Name, requested.Name, StringComparison.OrdinalIgnoreCase));
         var paths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!.Split(Path.PathSeparator)
             .Where(p => Path.GetDirectoryName(p) == Path.GetDirectoryName(typeof(object).Assembly.Location))
             .Concat(ComponentCatalog.Assemblies.Select(a => a.Location))

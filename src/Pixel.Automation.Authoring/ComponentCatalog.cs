@@ -15,7 +15,7 @@ namespace Pixel.Automation.Authoring;
 
 public sealed class ComponentCatalog
 {
-    public static readonly Assembly[] Assemblies =
+    private static readonly Assembly[] BuiltInAssemblies =
     [
         typeof(Component).Assembly, typeof(IfEntity).Assembly, typeof(ClickActorComponent).Assembly,
         typeof(FindControlActorComponent).Assembly,
@@ -23,13 +23,93 @@ public sealed class ComponentCatalog
         typeof(Pixel.Automation.UIA.Components.WinApplicationEntity).Assembly,
         typeof(Microsoft.Playwright.ILocator).Assembly
     ];
-    private readonly Dictionary<string, Type> components = Assemblies.SelectMany(a => a.GetExportedTypes())
-        .Where(t => typeof(Component).IsAssignableFrom(t) && !t.IsAbstract &&
-            t.GetConstructor(Type.EmptyTypes) != null && t.GetCustomAttribute<ToolBoxItemAttribute>() != null)
-        .Append(typeof(Pixel.Automation.Core.Components.Sequences.SequenceEntity)).Distinct().ToDictionary(t => t.FullName!, StringComparer.Ordinal);
+    private static readonly object PluginLoadGate = new();
+    private static ComponentPluginLoadResult? installationPlugins;
+    private static readonly HashSet<string> DynamicPluginNames = ComponentPluginLoader.SupportedPlugins.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private static readonly Assembly[] CoreAssemblies = BuiltInAssemblies
+        .Where(assembly => !DynamicPluginNames.Contains(assembly.GetName().Name ?? "")).ToArray();
 
-    public Type Resolve(string key) => components.TryGetValue(key, out var type) ? type
-        : throw new AuthoringException("UNKNOWN_COMPONENT", $"Component is not in the enabled catalogue: {key}");
+    /// <summary>Assembly set shared by component discovery and workflow/script compilation.</summary>
+    public static Assembly[] Assemblies = CoreAssemblies;
+
+    /// <summary>Use plugins from the selected Designer installation for this process.</summary>
+    public static ComponentPluginLoadResult LoadInstallationPlugins(string pixelHome)
+    {
+        var fullHome = Path.TrimEndingDirectorySeparator(Path.GetFullPath(pixelHome));
+        lock (PluginLoadGate)
+        {
+            if (installationPlugins != null && string.Equals(installationPlugins.PixelHome, fullHome, StringComparison.OrdinalIgnoreCase))
+                return installationPlugins;
+            installationPlugins = ComponentPluginLoader.Load(fullHome);
+            Assemblies = CoreAssemblies.Concat(installationPlugins.Assemblies).Distinct().ToArray();
+            return installationPlugins;
+        }
+    }
+
+    internal static Assembly ResolveNativeAssembly(AssemblyName requested)
+    {
+        var name = requested.Name ?? "";
+        lock (PluginLoadGate)
+        {
+            if (!DynamicPluginNames.Contains(name)) return Assembly.Load(requested);
+            var installed = installationPlugins?.Assemblies.FirstOrDefault(assembly =>
+                string.Equals(assembly.GetName().Name, name, StringComparison.OrdinalIgnoreCase));
+            if (installed != null) return installed;
+            var failure = installationPlugins?.Diagnostics.FirstOrDefault(item =>
+                string.Equals(item.Plugin, name, StringComparison.OrdinalIgnoreCase));
+            throw new FileNotFoundException(failure?.Message ??
+                $"Plugin assembly '{name}' is unavailable. Select a PixelHome with a compatible installation of this optional plugin.", failure?.Path);
+        }
+    }
+
+    internal static Assembly InstallationPluginAssembly(string pluginName)
+    {
+        lock (PluginLoadGate)
+        {
+            var assembly = installationPlugins?.Assemblies.FirstOrDefault(item =>
+                string.Equals(item.GetName().Name, pluginName, StringComparison.OrdinalIgnoreCase));
+            if (assembly != null) return assembly;
+            var diagnostic = installationPlugins?.Diagnostics.FirstOrDefault(item =>
+                string.Equals(item.Plugin, pluginName, StringComparison.OrdinalIgnoreCase));
+            if (diagnostic != null)
+                throw new AuthoringException("COMPONENT_PLUGIN_UNAVAILABLE",
+                    $"Workflow requires plugin '{pluginName}'. {diagnostic.Message} Select an installation that provides this plugin before authoring.");
+            throw new AuthoringException("COMPONENT_PLUGIN_INSTALLATION_REQUIRED",
+                $"Plugin '{pluginName}' is not loaded from the selected PixelHome. Select a compatible installation before authoring.");
+        }
+    }
+
+    private readonly Dictionary<string, Type> components;
+
+    public ComponentCatalog() : this(Assemblies) { }
+
+    internal ComponentCatalog(IEnumerable<Assembly> assemblies)
+    {
+        components = assemblies.SelectMany(assembly => assembly.GetExportedTypes())
+            .Where(type => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
+                type.GetConstructor(Type.EmptyTypes) != null && type.GetCustomAttribute<ToolBoxItemAttribute>() != null)
+            .Append(typeof(Pixel.Automation.Core.Components.Sequences.SequenceEntity)).Distinct()
+            .ToDictionary(type => type.FullName!, StringComparer.Ordinal);
+    }
+
+    public Type Resolve(string key)
+    {
+        if (components.TryGetValue(key, out var type)) return type;
+        var plugin = ComponentPluginLoader.SupportedPlugins.FirstOrDefault(name =>
+            key.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase));
+        if (plugin != null)
+        {
+            var diagnostic = installationPlugins?.Diagnostics.FirstOrDefault(item =>
+                string.Equals(item.Plugin, plugin, StringComparison.OrdinalIgnoreCase));
+            if (diagnostic != null)
+                throw new AuthoringException("COMPONENT_PLUGIN_UNAVAILABLE",
+                    $"Workflow component '{key}' requires plugin '{plugin}'. {diagnostic.Message} Select an installation that provides this plugin before authoring.");
+            if (installationPlugins == null)
+                throw new AuthoringException("COMPONENT_PLUGIN_INSTALLATION_REQUIRED",
+                    $"Workflow component '{key}' requires optional plugin '{plugin}'. Run catalog for the selected Designer installation and pass its context (or provide --pixel-home to compile-plan).");
+        }
+        throw new AuthoringException("UNKNOWN_COMPONENT", $"Component is not in the enabled catalogue: {key}");
+    }
 
     public static IEnumerable<PropertyInfo> Properties(Type type) => type.GetProperties()
         .Where(p => p.CanWrite && p.GetCustomAttribute<DataMemberAttribute>() != null);
@@ -112,7 +192,9 @@ public sealed class ComponentCatalog
             type = valueType.FullName ?? valueType.ToString(),
             nullable = underlying != null || !type.IsValueType,
             enumValues = valueType.IsEnum ? Enum.GetNames(valueType) : null,
-            properties = depth < 2 && valueType.Namespace == "Microsoft.Playwright" && !valueType.IsEnum
+            properties = depth < 2 && !valueType.IsEnum && (valueType.Namespace == "Microsoft.Playwright" ||
+                valueType == typeof(Pixel.Automation.Core.Devices.Dimension) ||
+                valueType == typeof(Pixel.Automation.Core.Devices.ScreenCoordinate))
                 ? valueType.GetProperties().Where(p => p.CanWrite && p.GetIndexParameters().Length == 0)
                     .ToDictionary(p => p.Name, p => DescribeValue(p.PropertyType, depth + 1)) : null
         };

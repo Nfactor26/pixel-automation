@@ -143,6 +143,8 @@ Catalog=C:\Program Files\Pixel Automation\Designer\net10.0-windows\agent-temp\ca
 
 After the overlap and reparse-point checks pass, create or refresh the shared catalog only when needed. Reuse it for normal operations with the same installation and application inventory; do not rebuild it before every plan. Repeat the reparse-point check immediately before writing the catalog.
 
+The supported optional component plugins are `Pixel.Automation.Window.Management.Components`, `Pixel.Automation.Windows.Shell`, `Pixel.Automation.CloudFile`, and `Pixel.Automation.Assertions.Components`. Select the intended Designer installation first; plugin availability and component schemas come from its `Plugins.json` and `Plugins` folder. Pass that installation's PixelHome to `catalog` and `compile-plan`, or use a context created from it for commands that accept `--context`. Refresh catalog after changing installations, plugin builds, or the application/capture inventory. Otherwise reuse the shared catalog. Data model and script types from a plugin still require the corresponding project references, as described in the project-reference rules below.
+
 ```powershell
 # $cli is the existing authoring CLI DLL/path; use the resolved absolute inventory path.
 $catalogContext = Join-Path $catalog 'context.json'

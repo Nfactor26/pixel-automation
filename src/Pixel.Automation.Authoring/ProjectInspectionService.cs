@@ -3,7 +3,7 @@ using Pixel.Automation.Core.Components;
 using Pixel.Automation.Core.Components.TestCase;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 
 namespace Pixel.Automation.Authoring;
 

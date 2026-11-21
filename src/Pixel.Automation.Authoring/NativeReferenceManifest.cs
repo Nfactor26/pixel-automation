@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Pixel.Automation.Core.Models;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 
 namespace Pixel.Automation.Authoring;
 

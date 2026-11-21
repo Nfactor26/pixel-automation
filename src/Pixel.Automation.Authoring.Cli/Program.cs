@@ -10,7 +10,7 @@ Pixel local authoring
  application-ensure --pixel-home DIR --applications DIR --alias ALIAS --plugin playwright --name NAME --url URL --browser BROWSER --screens comma,separated,names --out FILE [--workspace-alias ALIAS] [--native-application-id ID]
  resolve-controls --request FILE --context DIR --out DIR [--top-k N]
  prepare-chat-turn --request FILE --context DIR --aliases FILE --out DIR [--top-k N]
- compile-plan --plan FILE --out SPEC.json
+ compile-plan --plan FILE [--pixel-home DIR] --out SPEC.json
  set-authoring-alias --kind application|control --name ALIAS --target CAPTURED_ID --context DIR --aliases FILE
  remove-authoring-alias --kind application|control --name ALIAS --aliases FILE
  validate --spec FILE --context DIR --out DIR
@@ -21,7 +21,7 @@ Pixel local authoring
  project-update-plan --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --out NEW_FILE
  project-update-apply --project DIR --version VERSION --spec FILE --context DIR [--fixture ID --test ID] --plan FILE --out NEW_FILE
  project-recover --project DIR
- project-inspect --project DIR --version VERSION --out FILE
+ project-inspect --project DIR --version VERSION [--context DIR | --pixel-home DIR] --out FILE
  spec-read --project DIR --version VERSION --fixture-id ID [--case-id ID] --out FILE
  fixture-spec-plan --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --out FILE
  fixture-spec-apply --project DIR --version VERSION --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
@@ -35,7 +35,7 @@ Pixel local authoring
  case-edit-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
  case-regenerate-plan --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --out FILE
  case-regenerate-apply --project DIR --version VERSION --fixture-id ID --case-id ID --markdown FILE --spec FILE --context DIR --plan FILE --out FILE
- verify --project DIR [--context DIR] --out DIR
+ verify --project DIR [--context DIR | --pixel-home DIR] --out DIR
 run-local --project DIR --version VERSION [--fixture ID_OR_NAME] [--case ID_OR_NAME] --runner DIR [--applications INVENTORY] --workspace NEW_DIR --out RESULT.json
 Context DIR contains context.json created by catalog. scaffold creates a valid native project root and application pool with no fixtures; it is not a runnable suite.
 resolve-controls returns a bounded candidate set per ordered user step; read resolution.json status and ask for clarification when required.
@@ -56,7 +56,7 @@ run-local copies the selected project version and runner into an isolated worksp
         "application-ensure" => new[] { "--pixel-home", "--applications", "--alias", "--plugin", "--name", "--url", "--browser", "--screens", "--out", "--workspace-alias", "--native-application-id" },
         "resolve-controls" => new[] { "--request", "--context", "--out", "--top-k", "--project" },
         "prepare-chat-turn" => new[] { "--request", "--context", "--aliases", "--out", "--top-k", "--project" },
-        "compile-plan" => new[] { "--plan", "--out" },
+        "compile-plan" => new[] { "--plan", "--pixel-home", "--out" },
         "set-authoring-alias" => new[] { "--kind", "--name", "--target", "--context", "--aliases" },
         "remove-authoring-alias" => new[] { "--kind", "--name", "--aliases" },
         "validate" or "export" => new[] { "--spec", "--context", "--out" },
@@ -66,7 +66,7 @@ run-local copies the selected project version and runner into an isolated worksp
         "project-update-plan" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--out" },
         "project-update-apply" => new[] { "--project", "--version", "--spec", "--context", "--fixture", "--test", "--plan", "--out" },
         "project-recover" => new[] { "--project" },
-        "project-inspect" => new[] { "--project", "--version", "--out" },
+        "project-inspect" => new[] { "--project", "--version", "--context", "--pixel-home", "--out" },
         "spec-read" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--out" },
         "fixture-spec-plan" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--out" },
         "fixture-spec-apply" => new[] { "--project", "--version", "--markdown", "--spec", "--context", "--plan", "--out" },
@@ -78,13 +78,78 @@ run-local copies the selected project version and runner into an isolated worksp
         "case-attach-apply" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--plan", "--out" },
         "case-edit-plan" or "case-regenerate-plan" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--out" },
         "case-edit-apply" or "case-regenerate-apply" => new[] { "--project", "--version", "--fixture-id", "--case-id", "--markdown", "--spec", "--context", "--plan", "--out" },
-        "verify" => new[] { "--project", "--context", "--out" },
+        "verify" => new[] { "--project", "--context", "--pixel-home", "--out" },
         "run-local" => new[] { "--project", "--version", "--fixture", "--case", "--runner", "--applications", "--workspace", "--out" },
         _ => throw new ArgumentException("Unknown command: " + command)
     };
     if (options.Keys.Except(allowed).Any()) throw new ArgumentException("Unrecognized option.");
     if (command is not ("set-authoring-alias" or "remove-authoring-alias" or "project-recover") && !options.ContainsKey("--out"))
         throw new ArgumentException("Missing --out");
+    AuthoringContext? verifyRuntimeContext = null;
+    string? verifyContextFile = null;
+    var verifyContextWasExplicit = false;
+    if (command == "verify")
+    {
+        verifyContextWasExplicit = options.TryGetValue("--context", out var verifyContextDirectory);
+        if (verifyContextWasExplicit && options.ContainsKey("--pixel-home"))
+            throw new AuthoringException("VERIFY_CONTEXT_INVALID", "Choose either --context or --pixel-home for verification; --context supplies its own PixelHome.");
+        if (verifyContextWasExplicit)
+        {
+            verifyContextFile = new[] { Path.Combine(verifyContextDirectory!, "context.json"),
+                Path.Combine(verifyContextDirectory!, "authoring-context.json") }.FirstOrDefault(File.Exists);
+            if (verifyContextFile == null || !Directory.Exists(verifyContextDirectory))
+                throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Explicit verification context '{verifyContextDirectory}' must be an existing directory containing context.json or authoring-context.json.");
+        }
+        else if (options.TryGetValue("--pixel-home", out var explicitVerifyHome))
+        {
+            var fullPixelHome = Path.GetFullPath(explicitVerifyHome);
+            if (!Directory.Exists(fullPixelHome))
+                throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Selected PixelHome '{fullPixelHome}' does not exist.", property: "pixelHome");
+            verifyRuntimeContext = new AuthoringContext { PixelHome = fullPixelHome };
+        }
+        else
+        {
+            verifyContextFile = FindSavedContext(Path.GetFullPath(Required("project")));
+        }
+
+        if (verifyContextFile != null)
+        {
+            try
+            {
+                verifyRuntimeContext = SpecJson.Read<AuthoringContext>(verifyContextFile);
+                if (string.IsNullOrWhiteSpace(verifyRuntimeContext.PixelHome) || !Directory.Exists(verifyRuntimeContext.PixelHome))
+                    throw new InvalidDataException($"PixelHome '{verifyRuntimeContext.PixelHome}' does not exist.");
+                verifyRuntimeContext.ValidateWorkspaceBoundary();
+            }
+            catch (Exception ex) when (ex is not AuthoringException)
+            {
+                throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Could not load a valid verification context '{verifyContextFile}': {ex.GetBaseException().Message}", property: verifyContextFile);
+            }
+        }
+    }
+    var usesComponentCatalog = command is "catalog" or "compile-plan" or "validate" or "export" or "scaffold" or
+        "project-plan" or "project-apply" or "project-update-plan" or "project-update-apply" or "fixture-spec-plan" or
+        "fixture-spec-apply" or "fixture-lifecycle-plan" or "fixture-lifecycle-apply" or "case-spec-plan" or
+        "case-spec-apply" or "case-attach-plan" or "case-attach-apply" or "case-edit-plan" or "case-edit-apply" or
+        "case-regenerate-plan" or "case-regenerate-apply" or "project-inspect" or "verify";
+    if (usesComponentCatalog)
+    {
+        string? selectedPixelHome = command == "verify" ? verifyRuntimeContext?.PixelHome : null;
+        if (selectedPixelHome == null && options.TryGetValue("--context", out var contextDirectory))
+        {
+            var contextPath = new[] { Path.Combine(contextDirectory, "context.json"),
+                Path.Combine(contextDirectory, "authoring-context.json") }.FirstOrDefault(File.Exists);
+            if (contextPath != null)
+                selectedPixelHome = command == "verify" ? verifyRuntimeContext?.PixelHome : SpecJson.Read<AuthoringContext>(contextPath).PixelHome;
+        }
+        else if (selectedPixelHome == null && options.TryGetValue("--pixel-home", out var selectedHome)) selectedPixelHome = selectedHome;
+        if (!string.IsNullOrWhiteSpace(selectedPixelHome))
+        {
+            var pluginResult = ComponentCatalog.LoadInstallationPlugins(selectedPixelHome);
+            foreach (var diagnostic in pluginResult.Diagnostics)
+                Console.Error.WriteLine($"Warning [{diagnostic.Code}] {diagnostic.Message}");
+        }
+    }
     var output = options.TryGetValue("--out", out var outDirectory) ? NormalizeOutputDirectory(outDirectory) : "";
     if (command == "application-ensure")
     {
@@ -774,29 +839,7 @@ run-local copies the selected project version and runner into an isolated worksp
     if (command == "verify")
     {
         var projectDirectory = Path.GetFullPath(Required("project"));
-        var contextWasExplicit = options.TryGetValue("--context", out var selectedContext);
-        var contextFile = contextWasExplicit
-            ? new[] { Path.Combine(selectedContext!, "context.json"), Path.Combine(selectedContext!, "authoring-context.json") }.FirstOrDefault(File.Exists)
-            : FindSavedContext(projectDirectory);
-        var contextDirectory = contextWasExplicit ? selectedContext : contextFile == null ? null : Path.GetDirectoryName(contextFile);
-        AuthoringContext? runtimeContext = null;
-        if (contextWasExplicit && (contextFile == null || !Directory.Exists(contextDirectory)))
-            throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Explicit verification context '{contextDirectory}' must be an existing directory containing context.json or authoring-context.json.");
-        if (contextFile != null)
-        {
-            try
-            {
-                runtimeContext = SpecJson.Read<AuthoringContext>(contextFile);
-                if (string.IsNullOrWhiteSpace(runtimeContext.PixelHome) || !Directory.Exists(runtimeContext.PixelHome))
-                    throw new InvalidDataException($"PixelHome '{runtimeContext.PixelHome}' does not exist.");
-                runtimeContext.ValidateWorkspaceBoundary();
-            }
-            catch (Exception ex) when (contextWasExplicit && ex is not AuthoringException)
-            {
-                throw new AuthoringException("VERIFY_CONTEXT_INVALID", $"Could not load a valid explicit verification context '{contextFile}': {ex.GetBaseException().Message}", property: contextFile);
-            }
-        }
-        ProjectExporter.VerifyNative(projectDirectory, runtimeContext);
+        ProjectExporter.VerifyNative(projectDirectory, verifyRuntimeContext);
         var serializer = new Pixel.Automation.RunTime.Serialization.JsonSerializer();
         var projectPath = Directory.GetFiles(projectDirectory, "*.atm").Single();
         var project = serializer.Deserialize<Pixel.Automation.Core.Models.AutomationProject>(projectPath);

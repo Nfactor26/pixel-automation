@@ -18,7 +18,7 @@ using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Web.Playwright.Components;
 using Pixel.Automation.UIA.Components;
-using NativeSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using NativeSerializer = Pixel.Automation.Authoring.InstallationAwareNativeSerializer;
 using IComponent = Pixel.Automation.Core.Interfaces.IComponent;
 
 namespace Pixel.Automation.Authoring;
@@ -96,6 +96,7 @@ public sealed class ProjectExporter
         working = versionDirectory;
         var manifest = new NativeReferenceManifest(Path.Combine(versionDirectory, "References.ref"), serializer);
         references = manifest.References;
+        PluginScriptDependencies.ValidateExistingProject(spec, context, references);
         var procFile = Path.Combine(versionDirectory, "Automation.proc");
         var root = serializer.Deserialize<Entity>(procFile);
         filesystem = new ProjectFileSystem(serializer, new ApplicationSettings { AutomationDirectory = Path.GetDirectoryName(nativeProjectRoot)! });
@@ -191,6 +192,7 @@ public sealed class ProjectExporter
         working = versionDirectory;
         var manifest = new NativeReferenceManifest(Path.Combine(versionDirectory, "References.ref"), serializer);
         references = manifest.References;
+        PluginScriptDependencies.ValidateExistingProject(spec, context, references);
         var root = serializer.Deserialize<Entity>(Path.Combine(versionDirectory, "Automation.proc"));
         filesystem = new ProjectFileSystem(serializer, new ApplicationSettings { AutomationDirectory = Path.GetDirectoryName(nativeProjectRoot)! });
         filesystem.Initialize(project, versionInfo);
@@ -623,7 +625,9 @@ public sealed class ProjectExporter
             fallback.TestDataSources.Add(new KeyCollectionPair<string>("Group-1"));
             return fallback;
         }
-        return context.CreateDefaultProjectReferences(spec.Applications, spec.Namespace);
+        var references = context.CreateDefaultProjectReferences(spec.Applications, spec.Namespace);
+        if (!scaffold) PluginScriptDependencies.AddForNewProject(spec, context, references);
+        return references;
     }
 
     private void ValidateScaffoldModels()
