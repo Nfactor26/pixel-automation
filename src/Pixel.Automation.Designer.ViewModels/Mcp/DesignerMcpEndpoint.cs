@@ -33,15 +33,20 @@ public sealed class DesignerMcpEndpoint : IAsyncDisposable
     private readonly ApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
+    private readonly ApplicationCreationService creationService;
+    private readonly IApplicationExplorerUpdater explorerUpdater;
     private WebApplication? application;
 
     private DesignerMcpEndpoint(DesignerMcpEndpointOptions options, ApplicationTypeRegistry typeRegistry,
-        ApplicationSchemaService schemaService, ApplicationRepositoryQueryService queryService)
+        ApplicationSchemaService schemaService, ApplicationRepositoryQueryService queryService,
+        ApplicationCreationService creationService, IApplicationExplorerUpdater explorerUpdater)
     {
         this.options = options;
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
+        this.creationService = creationService;
+        this.explorerUpdater = explorerUpdater;
     }
 
     /// <summary>The actual loopback MCP URI after the server starts.</summary>
@@ -50,7 +55,8 @@ public sealed class DesignerMcpEndpoint : IAsyncDisposable
     /// <summary>Starts an endpoint only when explicitly enabled; disabled mode opens no listener.</summary>
     public static async Task<DesignerMcpEndpoint?> StartIfEnabledAsync(DesignerMcpEndpointOptions options,
         ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
-        ApplicationRepositoryQueryService queryService, CancellationToken cancellationToken = default)
+        ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
+        IApplicationExplorerUpdater explorerUpdater, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!options.Enabled) return null;
@@ -61,8 +67,10 @@ public sealed class DesignerMcpEndpoint : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(typeRegistry);
         ArgumentNullException.ThrowIfNull(schemaService);
         ArgumentNullException.ThrowIfNull(queryService);
+        ArgumentNullException.ThrowIfNull(creationService);
+        ArgumentNullException.ThrowIfNull(explorerUpdater);
 
-        var endpoint = new DesignerMcpEndpoint(options, typeRegistry, schemaService, queryService);
+        var endpoint = new DesignerMcpEndpoint(options, typeRegistry, schemaService, queryService, creationService, explorerUpdater);
         await endpoint.StartAsync(cancellationToken).ConfigureAwait(false);
         return endpoint;
     }
@@ -98,6 +106,8 @@ public sealed class DesignerMcpEndpoint : IAsyncDisposable
         builder.Services.AddSingleton(typeRegistry);
         builder.Services.AddSingleton(schemaService);
         builder.Services.AddSingleton(queryService);
+        builder.Services.AddSingleton(creationService);
+        builder.Services.AddSingleton(explorerUpdater);
         builder.Services.AddSingleton<McpToolRunner>();
         builder.Services.AddMcpServer()
             .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless)

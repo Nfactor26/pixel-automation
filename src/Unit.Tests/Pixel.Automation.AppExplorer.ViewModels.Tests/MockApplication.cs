@@ -6,7 +6,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 {
     [DisplayName("Windows App")]
     [Description("WPF or Win32 based applications using UIA")]
-    class MockApplication : BaseApplication
+    public class MockApplication : BaseApplication
     {
         string executablePath;
         /// <summary>

@@ -20,7 +20,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
     /// <summary>
     /// Application explorer view is used to manage the applications that are used in an automation project.
     /// </summary>
-    public class ApplicationExplorerViewModel : AnchorableHost
+    public class ApplicationExplorerViewModel : AnchorableHost, IApplicationExplorerUpdater
     {
         #region data members
 
@@ -28,6 +28,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
 
         private readonly IEventAggregator eventAggregator;
         private readonly ApplicationTypeRegistry applicationTypeRegistry;
+        private readonly ApplicationCreationService applicationCreationService;
         private readonly IApplicationDataManager applicationDataManager;
         private readonly IWindowManager windowManager;
         private readonly INotificationManager notificationManager;
@@ -95,11 +96,13 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// <param name="applicationTypeRegistry"></param>
         /// <param name="childView"></param>
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
-            ApplicationTypeRegistry applicationTypeRegistry, IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
+            ApplicationTypeRegistry applicationTypeRegistry, ApplicationCreationService applicationCreationService,
+            IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
         {
             this.DisplayName = "Application Explorer";
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value; ;
             this.applicationTypeRegistry = Guard.Argument(applicationTypeRegistry, nameof(applicationTypeRegistry)).NotNull().Value;
+            this.applicationCreationService = Guard.Argument(applicationCreationService, nameof(applicationCreationService)).NotNull().Value;
             this.applicationDataManager = Guard.Argument(applicationDataManager, nameof(applicationDataManager)).NotNull().Value;
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).NotNull().Value;
             this.notificationManager = Guard.Argument(notificationManager, nameof(notificationManager)).NotNull().Value;
@@ -198,32 +201,20 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                 {
                     Guard.Argument(knownApplication).NotNull();
 
-                    IApplication application = (IApplication)Activator.CreateInstance(knownApplication.UnderlyingApplicationType);
-
-                    ApplicationDescription newApplication = new ApplicationDescription(application)
-                    {
-                        SupportedPlatforms = knownApplication.SupportedPlatforms.ToArray()
-                    };
-                    var applicationDescriptionViewModel = new ApplicationDescriptionViewModel(newApplication);
-                    applicationDescriptionViewModel.AddScreen(new ApplicationScreen("Home"));
-                    applicationDescriptionViewModel.ScreenCollection.SetActiveScreen("Home");
-                    if (string.IsNullOrEmpty(applicationDescriptionViewModel.ApplicationName))
-                    {
-                        applicationDescriptionViewModel.ApplicationName = $"{this.Applications.Count() + 1}";
-                        applicationDescriptionViewModel.ApplicationType = knownApplication.UnderlyingApplicationType.Name;
-                    }
+                    var typeKey = ApplicationTypeRegistry.GetTypeKey(knownApplication.UnderlyingApplicationType);
+                    var result = await applicationCreationService.CreateAsync(typeKey, applicationName: null);
+                    await AddCreatedApplicationAsync(result.Application, selectApplication: true);
+                    var applicationDescriptionViewModel = Applications.Single(application =>
+                        application.ApplicationId == result.Application.ApplicationId);
                     activity?.SetTag("ApplicationName", applicationDescriptionViewModel.ApplicationName);
                     activity?.SetTag("ApplicationType", applicationDescriptionViewModel.ApplicationType);
-                                     
-                    await this.applicationDataManager.AddApplicationAsync(applicationDescriptionViewModel.Model);
-                    this.Applications.Add(applicationDescriptionViewModel);
-                    this.SelectedApplication = applicationDescriptionViewModel;
-                  
+
+                    // The UI command keeps its historical behavior of selecting the new application and opening its grid.
                     await EditApplicationAsync(applicationDescriptionViewModel);
                     NotifyOfPropertyChange(() => Applications);
-                    logger.Information("New application of type {0} has been added to the application repository", application.ToString());
+                    logger.Information("New application of type {0} has been added to the application repository", result.Application.ApplicationDetails.ToString());
                   
-                    await notificationManager.ShowSuccessNotificationAsync($"New application of type : '{application.ToString()}' was added");
+                    await notificationManager.ShowSuccessNotificationAsync($"New application of type : '{result.Application.ApplicationDetails}' was added");
                 }
                 catch (Exception ex)
                 {
@@ -232,6 +223,36 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }
             }            
+        }
+
+        /// <summary>Adds an already persisted application to the explorer without changing selection unless requested.</summary>
+        public Task AddCreatedApplicationAsync(ApplicationDescription application, bool selectApplication)
+        {
+            Guard.Argument(application, nameof(application)).NotNull();
+
+            void AddToExplorer()
+            {
+                var applicationViewModel = Applications.SingleOrDefault(existing =>
+                    existing.ApplicationId == application.ApplicationId);
+                if (applicationViewModel == null)
+                {
+                    applicationViewModel = new ApplicationDescriptionViewModel(application);
+                    applicationViewModel.ScreenCollection.SetActiveScreen("Home");
+                    Applications.Add(applicationViewModel);
+                }
+
+                if (selectApplication)
+                    SelectedApplication = applicationViewModel;
+
+                NotifyOfPropertyChange(() => Applications);
+            }
+
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher != null && !dispatcher.CheckAccess())
+                return dispatcher.InvokeAsync(AddToExplorer).Task;
+
+            AddToExplorer();
+            return Task.CompletedTask;
         }
 
         public async Task EditApplicationAsync(ApplicationDescriptionViewModel applicationDescriptionViewModel)

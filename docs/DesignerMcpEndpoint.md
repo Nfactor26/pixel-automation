@@ -32,6 +32,7 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `get_application`: reads an application by ID, with saved settings and screens.
 - `list_controls`: lists active controls by application or screen, with one owner screen per control.
 - `get_control`: reads a control by ID, optionally for an exact version.
+- `create_application`: validates settings against the selected installed type, saves the application and its Home screen, then refreshes the explorer without changing selection.
 
 Successful calls return ordinary structured JSON with stable camel-case fields. Query failures return an MCP tool error whose text is JSON containing `code`, `message` and `targetId`. A malformed exact version returns `InvalidVersion`. Unexpected exceptions are logged with details in Designer; the client receives a generic `InternalError` response.
 
@@ -45,14 +46,9 @@ Successful calls also include the same JSON in a text content block so clients c
 
 ## Verification
 
-DesignerMcpEndpointFixture connects an SDK client to a real HTTP endpoint backed by test repository services. It covers tool discovery, reads, changed data, JSON output, query errors, authentication, host and origin checks, disabled mode and port release. Starting the full Designer, saving through its UI and confirming shutdown through the application remain manual acceptance checks.
+`DesignerMcpEndpointFixture` connects an official SDK client to the HTTP endpoint backed by test repository services. It covers tool discovery, reads, creation, JSON output, query and persistence errors, authentication, host and origin checks, disabled mode and port release. The task 4 checkpoint passed all 71 AppExplorer tests, and the Designer build succeeded with seven package warnings.
 
-The implementation checkpoint passed all 55 AppExplorer tests and the Designer build. The build reported seven package warnings. Full Designer acceptance is pending. Use a disposable inventory to complete these checks.
-
-1. Enable MCP, start Designer without opening a project and connect an MCP client.
-2. Read an existing application and control.
-3. Rename the application in Designer and save it. Confirm the next MCP read returns the saved name.
-4. Close Designer and confirm the configured port is released.
+A live Designer smoke run used a disposable offline data directory. It opened with no automation project, connected an SDK client, discovered all six tools, created Playwright and Windows applications, queried each saved application, showed both in the explorer, saved a UI rename and read the new name through MCP. Closing the window released the configured port. The process remained alive without a window after graceful close and required explicit termination; investigate that process lifetime separately if a fully clean process exit is required.
 
 ## Example C# client
 
@@ -77,6 +73,31 @@ var transport = new HttpClientTransport(new HttpClientTransportOptions
 await using var client = await McpClient.CreateAsync(transport);
 var tools = await client.ListToolsAsync();
 ```
+
+## Create an application
+
+`create_application` takes the stable `typeKey`, a first-class `applicationName`, and an optional `settings` object. The settings object must match the schema returned by `list_application_types` for that type. Do not put `ApplicationName` inside `settings`.
+
+Example MCP tool request for Playwright:
+
+```json
+{
+  "typeKey": "Pixel.Automation.Web.Playwright.Components:Pixel.Automation.Web.Playwright.Components.WebApplication",
+  "applicationName": "Storefront",
+  "settings": {
+    "TargetUri": "https://example.com",
+    "PreferredBrowser": "Chrome"
+  }
+}
+```
+
+The response includes the assigned `applicationId`, `homeScreenId`, effective application name, type key and saved editable settings. It also includes `explorerUpdated` and an optional `warning`. Exactly one `Home` screen is created. Use `get_application` with the returned ID to read the saved result immediately.
+
+Creation settings are projected and serialized before persistence. If the save succeeds but the explorer refresh fails, `create_application` still returns the saved IDs and settings with `explorerUpdated: false`. The warning directs the client to retrieve the application by ID and not repeat creation. Designer logs the refresh exception with the application and Home screen IDs. A settings projection failure occurs before persistence and therefore cannot create an application without returning its ID.
+
+If persistence reports a failure, the tool returns an error with the assigned application ID. Reconciliation reads only that application's configured local file, then consults the remote repository in online mode if the local file is absent or unreadable. A remote result is checked against the requested ID and repairs the local copy where possible. A damaged unrelated application file cannot block reconciliation. If reconciliation cannot establish the result, the error identifies the ID and says its state is unknown; check that ID before issuing another create request. Creation is never replayed during reconciliation.
+
+Application listings skip directories without an `.app` file, including empty directories left by a failed save.
 
 ## Example client configuration
 

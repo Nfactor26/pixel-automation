@@ -3,29 +3,76 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Repository;
+using Newtonsoft.Json.Linq;
+using System.Text.Json;
 using System.ComponentModel;
+using Serilog;
 
 using static Pixel.Automation.Designer.ViewModels.Mcp.McpToolRunner;
 
 namespace Pixel.Automation.Designer.ViewModels.Mcp;
 
-/// <summary>Application and control read tools backed by the Designer repository.</summary>
+/// <summary>Application and control tools backed by the Designer repository and shared creation operation.</summary>
 [McpServerToolType]
 public sealed class ApplicationMcpTools
 {
     private readonly ApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
+    private readonly ApplicationCreationService creationService;
+    private readonly IApplicationExplorerUpdater explorerUpdater;
     private readonly McpToolRunner toolRunner;
 
     public ApplicationMcpTools(ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
-        ApplicationRepositoryQueryService queryService, McpToolRunner toolRunner)
+        ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
+        IApplicationExplorerUpdater explorerUpdater, McpToolRunner toolRunner)
     {
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
+        this.creationService = creationService;
+        this.explorerUpdater = explorerUpdater;
         this.toolRunner = toolRunner;
     }
+
+    [McpServerTool(Name = "create_application", UseStructuredContent = true),
+        Description("Create and persist an installed application with optional validated settings and one Home screen.")]
+    public Task<CallToolResult> CreateApplication(
+        [Description("Stable key of an installed application type.")] string typeKey,
+        [Description("Name for the new application.")] string applicationName,
+        [Description("Optional settings object matching the selected type's settings schema. ApplicationName is supplied separately.")] JsonElement? settings = null) =>
+        toolRunner.RunAsync("create_application", typeKey, async () =>
+        {
+            if (string.IsNullOrWhiteSpace(applicationName))
+                throw McpToolRunner.CreateToolError("InvalidApplicationName", "Application name must not be empty or whitespace.", typeKey);
+
+            JObject? settingsObject = null;
+            if (settings.HasValue)
+            {
+                if (settings.Value.ValueKind != JsonValueKind.Object)
+                    throw McpToolRunner.CreateToolError("InvalidApplicationSettings", "Settings must be a JSON object.", typeKey);
+                settingsObject = JObject.Parse(settings.Value.GetRawText());
+            }
+
+            var created = await creationService.CreateAsync(typeKey, applicationName, settingsObject).ConfigureAwait(false);
+            var explorerUpdated = true;
+            string? warning = null;
+            try
+            {
+                // MCP creation refreshes the explorer without changing the user's selection.
+                await explorerUpdater.AddCreatedApplicationAsync(created.Application, selectApplication: false).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                explorerUpdated = false;
+                warning = $"The application was saved, but the Designer explorer could not refresh. Retrieve application '{created.Application.ApplicationId}' by ID; do not repeat creation.";
+                Log.Error(exception, "Explorer refresh failed after application {ApplicationId} and Home screen {HomeScreenId} were saved.",
+                    created.Application.ApplicationId, created.HomeScreenId);
+            }
+
+            return new CreatedApplicationResult(created.Application.ApplicationId, created.Application.ApplicationName,
+                typeKey, created.HomeScreenId, created.SettingsJson, explorerUpdated, warning);
+        });
 
     [McpServerTool(Name = "list_application_types", UseStructuredContent = true),
         Description("List installed application types, or return settings and control identity schemas for one type.")]
@@ -111,3 +158,12 @@ public sealed class ApplicationMcpTools
     private static PageResult<TResult> ToPage<TSource, TResult>(RepositoryPage<TSource> page, Func<TSource, TResult> convert) =>
         new(page.Items.Select(convert).ToArray(), page.Page, page.PageSize, page.TotalCount, page.HasMore);
 }
+
+public sealed record CreatedApplicationResult(
+    [property: System.Text.Json.Serialization.JsonPropertyName("applicationId")] string ApplicationId,
+    [property: System.Text.Json.Serialization.JsonPropertyName("applicationName")] string ApplicationName,
+    [property: System.Text.Json.Serialization.JsonPropertyName("typeKey")] string TypeKey,
+    [property: System.Text.Json.Serialization.JsonPropertyName("homeScreenId")] string HomeScreenId,
+    [property: System.Text.Json.Serialization.JsonPropertyName("settings")] JsonElement Settings,
+    [property: System.Text.Json.Serialization.JsonPropertyName("explorerUpdated")] bool ExplorerUpdated,
+    [property: System.Text.Json.Serialization.JsonPropertyName("warning")] string? Warning);

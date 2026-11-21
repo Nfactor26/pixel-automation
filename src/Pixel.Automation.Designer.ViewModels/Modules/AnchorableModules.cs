@@ -22,12 +22,15 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
         {
             Kernel.Bind<ApplicationTypeRegistry>().ToMethod(ctx => new ApplicationTypeRegistry(ctx.Kernel.Get<ITypeProvider>())).InSingletonScope();
             Kernel.Bind<ApplicationSchemaService>().ToSelf().InSingletonScope();
+            Kernel.Bind<ApplicationCreationService>().ToSelf().InSingletonScope();
             Kernel.Bind<ApplicationRepositoryQueryService>().ToSelf().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<PropertyGridViewModel>().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<ComponentToolBoxViewModel>().InSingletonScope();        
             Kernel.Bind<IAnchorable>().To<TestExplorerHostViewModel>().InSingletonScope();
 
-            Kernel.Bind<IAnchorable>().To<ApplicationExplorerViewModel>().InSingletonScope();
+            Kernel.Bind<ApplicationExplorerViewModel>().ToSelf().InSingletonScope();
+            Kernel.Bind<IAnchorable>().ToMethod(ctx => ctx.Kernel.Get<ApplicationExplorerViewModel>()).InSingletonScope();
+            Kernel.Bind<IApplicationExplorerUpdater>().ToMethod(ctx => ctx.Kernel.Get<ApplicationExplorerViewModel>()).InSingletonScope();
             Kernel.Bind<IAnchorable>().To<TestDataExplorerHostViewModel>().InSingletonScope();
 
             //Kernel.Bind(x => x.FromAssembliesInPath(".", a => a.GetAssemblyName()

@@ -48,6 +48,15 @@ namespace Pixel.Persistence.Services.Client
         Task AddApplicationAsync(ApplicationDescription applicationDescription);
 
         /// <summary>
+        /// Reconcile an application after a failed write by checking configured persistence and refreshing local cache if needed.
+        /// </summary>
+        /// <param name="applicationId">The ID assigned before the write began.</param>
+        /// <returns>The saved application, or null when it is not present.</returns>
+#nullable enable
+        Task<ApplicationDescription?> GetApplicationForReconciliationAsync(string applicationId);
+#nullable disable
+
+        /// <summary>
         /// Update an existing application
         /// </summary>
         /// <param name="applicationDescription"></param>

@@ -27,24 +27,47 @@ public sealed class McpToolRunner
         {
             return SuccessResult(action());
         }
-        catch (McpToolException exception)
+        catch (Exception exception)
         {
-            return ErrorResult(exception.Error);
+            return HandleFailure(toolName, targetId, exception);
         }
-        catch (RepositoryQueryException exception)
+    }
+
+    /// <summary>Executes an asynchronous MCP operation and maps expected failures consistently.</summary>
+    public async Task<CallToolResult> RunAsync<T>(string toolName, string? targetId, Func<Task<T>> action)
+    {
+        try
         {
-            return ErrorResult(new ToolErrorResult(exception.Code.ToString(), exception.Message, exception.TargetId));
-        }
-        catch (ApplicationSchemaException exception)
-        {
-            logger.LogError(exception, "Schema generation failed in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
-            return ErrorResult(new ToolErrorResult("SchemaGenerationFailed", exception.Message, targetId));
+            return SuccessResult(await action().ConfigureAwait(false));
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "Unexpected failure in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
-            return ErrorResult(new ToolErrorResult("InternalError", "An unexpected error occurred while reading Designer data.", targetId));
+            return HandleFailure(toolName, targetId, exception);
         }
+    }
+
+    private CallToolResult HandleFailure(string toolName, string? targetId, Exception exception)
+    {
+        if (exception is McpToolException toolException)
+            return ErrorResult(toolException.Error);
+        if (exception is RepositoryQueryException queryException)
+            return ErrorResult(new ToolErrorResult(queryException.Code.ToString(), queryException.Message, queryException.TargetId));
+        if (exception is ApplicationCreationException creationException)
+        {
+            if (creationException.InnerException != null)
+                logger.LogError(creationException.InnerException,
+                    "Application creation failed for target {TargetId} with code {ErrorCode}.",
+                    creationException.TargetId, creationException.Code);
+            return ErrorResult(new ToolErrorResult(creationException.Code, creationException.Message, creationException.TargetId));
+        }
+        if (exception is ApplicationSchemaException schemaException)
+        {
+            logger.LogError(schemaException, "Schema generation failed in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
+            return ErrorResult(new ToolErrorResult("SchemaGenerationFailed", schemaException.Message, targetId));
+        }
+
+        logger.LogError(exception, "Unexpected failure in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
+        return ErrorResult(new ToolErrorResult("InternalError", "An unexpected error occurred while reading Designer data.", targetId));
     }
 
     private static CallToolResult SuccessResult<T>(T value) => new()

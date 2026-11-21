@@ -10,6 +10,7 @@ using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Designer.ViewModels.Mcp;
 using Pixel.Automation.Web.Playwright.Components;
+using Pixel.Automation.UIA.Components;
 using Pixel.Persistence.Services.Client;
 using System;
 using System.Collections.Generic;
@@ -33,7 +34,8 @@ public sealed class DesignerMcpEndpointFixture
         var setup = CreateServices();
         var port = GetAvailablePort();
         await using var endpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(
-            new DesignerMcpEndpointOptions(true, port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService);
+            new DesignerMcpEndpointOptions(true, port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
+            setup.CreationService, setup.ExplorerUpdater);
         Assert.That(endpoint, Is.Not.Null);
 
         using var unauthenticatedClient = new HttpClient();
@@ -76,7 +78,7 @@ public sealed class DesignerMcpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application"
         }));
 
         var typeList = await client.CallToolAsync("list_application_types");
@@ -150,6 +152,123 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(malformedVersion.IsError, Is.True);
         Assert.That(GetToolError(malformedVersion).GetProperty("code").GetString(), Is.EqualTo("InvalidVersion"));
 
+        var playwrightKey = ApplicationTypeRegistry.GetTypeKey(typeof(WebApplication));
+        var playwrightCreated = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = playwrightKey,
+            ["applicationName"] = "Created Playwright",
+            ["settings"] = new Dictionary<string, object?>
+            {
+                ["TargetUri"] = "https://example.com/store",
+                ["PreferredBrowser"] = "Chrome"
+            }
+        });
+        Assert.That(playwrightCreated.IsError, Is.Not.True);
+        var playwrightResult = GetStructuredJson(playwrightCreated);
+        var playwrightId = playwrightResult.GetProperty("applicationId").GetString();
+        Assert.That(playwrightId, Is.Not.EqualTo(setup.Application.ApplicationId));
+        Assert.That(playwrightResult.GetProperty("settings").GetProperty("TargetUri").GetString(), Is.EqualTo("https://example.com/store"));
+        var playwrightRead = await client.CallToolAsync("get_application", new Dictionary<string, object?> { ["applicationId"] = playwrightId });
+        var playwrightDetail = GetStructuredJson(playwrightRead);
+        Assert.That(playwrightDetail.GetProperty("application").GetProperty("supportedPlatforms").GetArrayLength(), Is.EqualTo(3));
+        Assert.That(playwrightDetail.GetProperty("screens").GetArrayLength(), Is.EqualTo(1));
+        Assert.That(playwrightDetail.GetProperty("screens")[0].GetProperty("name").GetString(), Is.EqualTo("Home"));
+        Assert.That(playwrightDetail.GetProperty("screens")[0].GetProperty("screenId").GetString(), Is.EqualTo(playwrightResult.GetProperty("homeScreenId").GetString()));
+
+        var windowsKey = ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication));
+        var windowsCreated = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = windowsKey,
+            ["applicationName"] = "Created Windows",
+            ["settings"] = new Dictionary<string, object?>
+            {
+                ["ExecutablePath"] = "C:\\Program Files\\Demo\\demo.exe",
+                ["WorkingDirectory"] = "C:\\Program Files\\Demo",
+                ["WindowStyle"] = "Normal",
+                ["UseShellExecute"] = false,
+                ["LaunchArguments"] = "--safe"
+            }
+        });
+        Assert.That(windowsCreated.IsError, Is.Not.True);
+        var windowsResult = GetStructuredJson(windowsCreated);
+        Assert.That(windowsResult.GetProperty("applicationId").GetString(), Is.Not.EqualTo(playwrightId));
+        var windowsRead = await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = windowsResult.GetProperty("applicationId").GetString()
+        });
+        var windowsDetail = GetStructuredJson(windowsRead);
+        Assert.That(windowsDetail.GetProperty("application").GetProperty("supportedPlatforms").EnumerateArray().Select(value => value.GetString()),
+            Is.EquivalentTo(new[] { "WINDOWS" }));
+        Assert.That(windowsDetail.GetProperty("settings").GetProperty("ExecutablePath").GetString(), Is.EqualTo("C:\\Program Files\\Demo\\demo.exe"));
+        Assert.That(windowsDetail.GetProperty("screens").GetArrayLength(), Is.EqualTo(1));
+        await setup.ExplorerUpdater.Received(2).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
+
+        var savedCountBeforeRefreshFailure = setup.SavedApplications.Count;
+        setup.ExplorerUpdater.AddCreatedApplicationAsync(
+            Arg.Is<ApplicationDescription>(application => application.ApplicationName == "Saved despite refresh failure"),
+            selectApplication: false).Returns(Task.FromException(new InvalidOperationException("Synthetic explorer refresh failure.")));
+        var refreshFailure = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = playwrightKey,
+            ["applicationName"] = "Saved despite refresh failure",
+            ["settings"] = new Dictionary<string, object?> { ["TargetUri"] = "https://example.com/refresh-failure" }
+        });
+        Assert.That(refreshFailure.IsError, Is.Not.True);
+        var refreshFailureResult = GetStructuredJson(refreshFailure);
+        Assert.That(refreshFailureResult.GetProperty("explorerUpdated").GetBoolean(), Is.False);
+        Assert.That(refreshFailureResult.GetProperty("warning").GetString(), Does.Contain("do not repeat creation"));
+        var savedAfterRefreshFailureId = refreshFailureResult.GetProperty("applicationId").GetString();
+        Assert.That(savedAfterRefreshFailureId, Is.Not.Empty);
+        Assert.That(refreshFailureResult.GetProperty("homeScreenId").GetString(), Is.Not.Empty);
+        Assert.That(setup.SavedApplications.Count, Is.EqualTo(savedCountBeforeRefreshFailure + 1));
+        await setup.DataManager.Received(1).AddApplicationAsync(Arg.Is<ApplicationDescription>(application =>
+            application.ApplicationId == savedAfterRefreshFailureId));
+        var readableSavedApplication = await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = savedAfterRefreshFailureId
+        });
+        Assert.That(readableSavedApplication.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(readableSavedApplication).GetProperty("application").GetProperty("name").GetString(),
+            Is.EqualTo("Saved despite refresh failure"));
+
+        var beforeInvalidCreates = GetStructuredJson(await client.CallToolAsync("list_applications"))
+            .GetProperty("totalCount").GetInt32();
+        var unknownType = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = "missing:Application",
+            ["applicationName"] = "Must Not Exist"
+        });
+        Assert.That(unknownType.IsError, Is.True);
+        Assert.That(GetToolError(unknownType).GetProperty("code").GetString(), Is.EqualTo("UnknownApplicationType"));
+        var invalidSettings = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = playwrightKey,
+            ["applicationName"] = "Must Also Not Exist",
+            ["settings"] = new Dictionary<string, object?> { ["TargetUri"] = 42 }
+        });
+        Assert.That(invalidSettings.IsError, Is.True);
+        Assert.That(GetToolError(invalidSettings).GetProperty("code").GetString(), Is.EqualTo("InvalidApplicationSettings"));
+        var afterInvalidCreates = GetStructuredJson(await client.CallToolAsync("list_applications"))
+            .GetProperty("totalCount").GetInt32();
+        Assert.That(afterInvalidCreates, Is.EqualTo(beforeInvalidCreates));
+
+        setup.DataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
+        {
+            setup.SavedApplications.Add(call.Arg<ApplicationDescription>());
+            return Task.FromException(new System.IO.IOException("Simulated local persistence failure."));
+        });
+        var partialCreate = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = playwrightKey,
+            ["applicationName"] = "Partial persistence",
+            ["settings"] = new Dictionary<string, object?> { ["TargetUri"] = "https://example.com/partial" }
+        });
+        Assert.That(partialCreate.IsError, Is.True);
+        var persistenceError = GetToolError(partialCreate);
+        Assert.That(persistenceError.GetProperty("code").GetString(), Is.EqualTo("ApplicationPersistenceFailed"));
+        Assert.That(persistenceError.GetProperty("targetId").GetString(), Is.Not.Empty);
+        await setup.ExplorerUpdater.Received(3).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
+
         await client.DisposeAsync();
         await endpoint.StopAsync();
         await endpoint.DisposeAsync();
@@ -161,12 +280,13 @@ public sealed class DesignerMcpEndpointFixture
     {
         var setup = CreateServices();
         var disabledEndpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(
-            new DesignerMcpEndpointOptions(false, GetAvailablePort(), null), setup.Registry, setup.SchemaService, setup.QueryService);
+            new DesignerMcpEndpointOptions(false, GetAvailablePort(), null), setup.Registry, setup.SchemaService, setup.QueryService,
+            setup.CreationService, setup.ExplorerUpdater);
         Assert.That(disabledEndpoint, Is.Null);
 
         var noToken = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await DesignerMcpEndpoint.StartIfEnabledAsync(new DesignerMcpEndpointOptions(true, GetAvailablePort(), null),
-                setup.Registry, setup.SchemaService, setup.QueryService));
+                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService, setup.ExplorerUpdater));
         Assert.That(noToken!.Message, Does.Contain(DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable));
     }
 
@@ -181,7 +301,7 @@ public sealed class DesignerMcpEndpointFixture
         var error = await Assert.ThrowsAsync<System.IO.IOException>(async () =>
             await DesignerMcpEndpoint.StartIfEnabledAsync(
                 new DesignerMcpEndpointOptions(true, port, BearerToken),
-                setup.Registry, setup.SchemaService, setup.QueryService));
+                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService, setup.ExplorerUpdater));
 
         Assert.That(DesignerMcpEndpoint.IsAddressInUse(error!), Is.True);
         Assert.That(await CanConnectAsync(port), Is.True);
@@ -261,8 +381,16 @@ public sealed class DesignerMcpEndpointFixture
             Version = new Version(1, 10)
         };
 
+        var applications = new List<ApplicationDescription> { description };
         var dataManager = Substitute.For<IApplicationDataManager>();
-        dataManager.GetAllApplications().Returns(_ => new[] { description });
+        dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
+        {
+            applications.Add(call.Arg<ApplicationDescription>());
+            return Task.CompletedTask;
+        });
+        dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
+            Task.FromResult(applications.SingleOrDefault(item => item.ApplicationId == call.Arg<string>())));
         dataManager.GetAllVersionsOfControl(application.ApplicationId, "saved-control")
             .Returns(_ => new[] { firstControl, latestControl });
 
@@ -270,14 +398,20 @@ public sealed class DesignerMcpEndpointFixture
         typeProvider.GetKnownTypes().Returns(new List<Type>
         {
             typeof(WebApplication),
-            typeof(Pixel.Automation.Web.Selenium.Components.WebApplication)
+            typeof(Pixel.Automation.Web.Selenium.Components.WebApplication),
+            typeof(WinApplication)
         });
         var registry = new ApplicationTypeRegistry(typeProvider);
         var schemaService = new ApplicationSchemaService(registry);
         var queryService = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
-        return new TestServices(registry, schemaService, queryService, description, screen);
+        var creationService = new ApplicationCreationService(registry, schemaService, dataManager);
+        var explorerUpdater = Substitute.For<IApplicationExplorerUpdater>();
+        return new TestServices(registry, schemaService, queryService, creationService, explorerUpdater,
+            dataManager, applications, description, screen);
     }
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
-        ApplicationRepositoryQueryService QueryService, ApplicationDescription Application, ApplicationScreen Screen);
+        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationExplorerUpdater ExplorerUpdater,
+        IApplicationDataManager DataManager, List<ApplicationDescription> SavedApplications,
+        ApplicationDescription Application, ApplicationScreen Screen);
 }

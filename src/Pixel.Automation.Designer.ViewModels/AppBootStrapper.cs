@@ -147,7 +147,9 @@ namespace Pixel.Automation.Designer.ViewModels
                 mcpEndpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(options,
                     kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationTypeRegistry>(),
                     kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationSchemaService>(),
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Repository.ApplicationRepositoryQueryService>(), shutdownToken);
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Repository.ApplicationRepositoryQueryService>(),
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationCreationService>(),
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.IApplicationExplorerUpdater>(), shutdownToken);
                 if (mcpEndpoint != null)
                     logger.Information("Designer MCP endpoint listening at {Endpoint}.", mcpEndpoint.EndpointUri);
             }

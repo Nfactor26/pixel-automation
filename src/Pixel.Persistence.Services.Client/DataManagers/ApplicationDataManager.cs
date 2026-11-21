@@ -99,6 +99,9 @@ namespace Pixel.Persistence.Services.Client
             foreach (var app in Directory.GetDirectories(this.applicationSettings.ApplicationDirectory))
             {
                 string appFile = Directory.GetFiles(app, "*.app", SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (appFile == null)
+                    continue;
+
                 ApplicationDescription application = serializer.Deserialize<ApplicationDescription>(appFile);
                 yield return application;
             }
@@ -117,6 +120,76 @@ namespace Pixel.Persistence.Services.Client
             Directory.CreateDirectory(Path.Combine(applicationSettings.ApplicationDirectory, applicationDescription.ApplicationId, Constants.ControlsDirectory));   
             SaveApplicationToDisk(applicationDescription);                 
         }
+
+        /// <inheritdoc/>
+#nullable enable
+        public async Task<ApplicationDescription?> GetApplicationForReconciliationAsync(string applicationId)
+        {
+            if (string.IsNullOrWhiteSpace(applicationId) || Path.GetFileName(applicationId) != applicationId)
+                throw new ArgumentException("Application ID must be a single path-safe identifier.", nameof(applicationId));
+
+            var applicationsDirectory = Path.GetFullPath(applicationFileSystem.GetApplicationsDirectory());
+            var applicationFile = Path.GetFullPath(Path.Combine(applicationsDirectory, applicationId, $"{applicationId}.app"));
+            var expectedPrefix = applicationsDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (!applicationFile.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Application ID resolves outside the configured inventory.", nameof(applicationId));
+
+            ApplicationDescription? localApplication = null;
+            Exception? localReadFailure = null;
+            try
+            {
+                var attributes = File.GetAttributes(applicationFile);
+                if ((attributes & FileAttributes.Directory) != 0)
+                    throw new InvalidDataException($"Application path '{applicationFile}' is a directory, not an application file.");
+                if (new FileInfo(applicationFile).Length == 0)
+                    throw new InvalidDataException($"Application file '{applicationFile}' is empty.");
+
+                var candidate = serializer.Deserialize<ApplicationDescription>(applicationFile, typeProvider.GetKnownTypes());
+                if (candidate == null || candidate.ApplicationId != applicationId)
+                    throw new InvalidDataException($"Application file '{applicationFile}' did not contain the requested ID.");
+
+                // Do not make a mismatched local record eligible for the successful-return path.
+                localApplication = candidate;
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception exception)
+            {
+                localReadFailure = exception;
+                logger.Warning(exception, "Could not read local application {ApplicationId} during reconciliation.", applicationId);
+            }
+
+            if (localApplication != null)
+                return localApplication;
+
+            if (!IsOnlineMode)
+            {
+                if (localReadFailure != null)
+                    throw new InvalidDataException($"Local application '{applicationId}' could not be reconciled while offline.", localReadFailure);
+                return null;
+            }
+
+            // A remote create may have succeeded before the local write failed. Query only this ID;
+            // an unrelated malformed local application must not block recovery.
+            var remoteApplication = await appRepositoryClient.GetApplication(applicationId);
+            if (remoteApplication == null)
+                return null;
+            if (remoteApplication.ApplicationId != applicationId)
+                throw new InvalidDataException($"Remote lookup for '{applicationId}' returned application '{remoteApplication.ApplicationId}'.");
+
+            try
+            {
+                SaveApplicationToDisk(remoteApplication);
+            }
+            catch (Exception repairException)
+            {
+                // Remote lookup established the saved result even if repairing the local cache fails.
+                logger.Warning(repairException, "Could not repair local application {ApplicationId} after reconciliation.", applicationId);
+            }
+            return remoteApplication;
+        }
+#nullable disable
 
         /// <inheritdoc/>     
         public async Task UpdateApplicationAsync(ApplicationDescription applicationDescription)
