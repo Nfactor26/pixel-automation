@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Pixel.Automation.AppExplorer.ViewModels\Pixel.Automation.AppExplorer.ViewModels.csproj" />
+    <ProjectReference Include="..\..\Pixel.Automation.Designer.ViewModels\Pixel.Automation.Designer.ViewModels.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.Core\Pixel.Automation.Core.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.Web.Playwright.Components\Pixel.Automation.Web.Playwright.Components.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.Web.Selenium.Components\Pixel.Automation.Web.Selenium.Components.csproj" />

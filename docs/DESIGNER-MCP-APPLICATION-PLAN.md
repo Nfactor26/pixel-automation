@@ -60,6 +60,8 @@ Lists return compact summaries and support a bounded page size, continuation cur
 
 ## Luna implementation tasks
 
+Tasks 1, 1a and 2 are implemented and committed. Task 3 is implemented with automated HTTP client coverage. Its latest checkpoint passed 55 AppExplorer tests and the Designer build. Full Designer acceptance remains pending for opening the endpoint without a project, reading a saved UI rename and releasing the port when the application closes. Track those checks separately when continuing with task 4.
+
 Execute one row per assignment in dependency order. Each checkpoint should leave the current UI usable. Task 3 is the first live read demonstration. Task 8 is the first complete write demonstration.
 
 | Task | Implementation boundary | Acceptance criteria |

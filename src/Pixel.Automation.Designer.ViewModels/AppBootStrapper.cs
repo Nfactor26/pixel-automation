@@ -10,6 +10,7 @@ using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Components;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Designer.ViewModels.Modules;
+using Pixel.Automation.Designer.ViewModels.Mcp;
 using Pixel.Automation.Designer.ViewModels.Shell;
 using Pixel.Automation.Editor.Core;
 using Pixel.Automation.RunTime;
@@ -33,12 +34,17 @@ namespace Pixel.Automation.Designer.ViewModels
         private IKernel kernel;
 
         private IConfiguration configuration;
+
+        private DesignerMcpEndpoint mcpEndpoint;
+
+        private readonly CancellationTokenSource mcpShutdown = new();
            
         public AppBootstrapper()
         {
             configuration = new ConfigurationBuilder()
                 .SetBasePath(Directory.GetCurrentDirectory())
                 .AddJsonFile("appsettings.json")
+                .AddEnvironmentVariables(prefix: "PIXEL_DESIGNER_")
                 .Build();
            
             Log.Logger = new LoggerConfiguration()
@@ -108,7 +114,55 @@ namespace Pixel.Automation.Designer.ViewModels
             {
                 logger.Information("Application is configured to run in offline mode.");
             }
-            DisplayRootViewForAsync<MainWindowViewModel>();
+            _ = DisplayShellAndStartMcpAsync();
+        }
+
+        private async Task DisplayShellAndStartMcpAsync()
+        {
+            var shutdownToken = mcpShutdown.Token;
+            try
+            {
+                // The shell resolves the explorer and repository services before the endpoint starts.
+                await DisplayRootViewForAsync<MainWindowViewModel>();
+            }
+            catch (Exception ex)
+            {
+                logger.Error(ex, "Failed to display the Designer shell.");
+                return;
+            }
+
+            if (!configuration.GetValue<bool>("mcp:enabled"))
+            {
+                logger.Information("Designer MCP endpoint is disabled.");
+                return;
+            }
+            if (shutdownToken.IsCancellationRequested) return;
+
+            var port = DesignerMcpEndpointOptions.DefaultPort;
+            try
+            {
+                port = configuration.GetValue<int?>("mcp:port") ?? DesignerMcpEndpointOptions.DefaultPort;
+                var options = new DesignerMcpEndpointOptions(true, port,
+                    Environment.GetEnvironmentVariable(DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable));
+                mcpEndpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(options,
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationTypeRegistry>(),
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationSchemaService>(),
+                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Repository.ApplicationRepositoryQueryService>(), shutdownToken);
+                if (mcpEndpoint != null)
+                    logger.Information("Designer MCP endpoint listening at {Endpoint}.", mcpEndpoint.EndpointUri);
+            }
+            catch (Exception ex) when (DesignerMcpEndpoint.IsAddressInUse(ex))
+            {
+                logger.Error(ex, "Designer MCP endpoint could not start because loopback port {Port} is already in use. Designer remains available.", port);
+            }
+            catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+            {
+                // Shutdown may race endpoint startup; cancellation prevents a listener from outliving Designer.
+            }
+            catch (Exception ex)
+            {
+                logger.Error(ex, "Designer MCP endpoint could not start on loopback port {Port}. Designer remains available.", port);
+            }
         }
 
         /// <summary>
@@ -279,9 +333,20 @@ namespace Pixel.Automation.Designer.ViewModels
 
         protected override void OnExit(object sender, EventArgs e)
         {
+            mcpShutdown.Cancel();
+            try
+            {
+                mcpEndpoint?.StopAsync().GetAwaiter().GetResult();
+                mcpEndpoint?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                logger.Error(ex, "Failed to stop the Designer MCP endpoint cleanly.");
+            }
             Log.CloseAndFlush();
             base.OnExit(sender, e);
             kernel.Dispose();
+            mcpShutdown.Dispose();
         }
 
         protected override void OnUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
