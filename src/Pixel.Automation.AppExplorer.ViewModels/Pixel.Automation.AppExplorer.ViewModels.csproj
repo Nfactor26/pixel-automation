@@ -12,6 +12,8 @@
 		<PackageReference Include="Dawn.Guard" Version="$(DawnGuardVersion)" />
 		<PackageReference Include="gong-wpf-dragdrop" Version="$(GongWpfDragDropVersion)" />
 		<PackageReference Include="Notifications.Wpf.Core" Version="$(NotificationsWpfCoreVersion)" />
+		<PackageReference Include="Newtonsoft.Json" Version="$(NewtonsoftJsonVersion)" />
+		<PackageReference Include="NJsonSchema" Version="11.4.0" />
 		<PackageReference Include="Serilog" Version="$(SerilogVersion)" />
 	</ItemGroup>
 

@@ -3,7 +3,6 @@ using Dawn;
 using Notifications.Wpf.Core;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.Core;
-using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Editor.Core;
@@ -12,7 +11,6 @@ using Pixel.Persistence.Services.Client;
 using Serilog;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -29,7 +27,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private readonly ILogger logger = Log.ForContext<ApplicationExplorerViewModel>();
 
         private readonly IEventAggregator eventAggregator;
-        private readonly ITypeProvider typeProvider;
+        private readonly ApplicationTypeRegistry applicationTypeRegistry;
         private readonly IApplicationDataManager applicationDataManager;
         private readonly IWindowManager windowManager;
         private readonly INotificationManager notificationManager;
@@ -94,14 +92,14 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// </summary>
         /// <param name="eventAggregator"></param>
         /// <param name="applicationDataManager"></param>
-        /// <param name="typeProvider"></param>
+        /// <param name="applicationTypeRegistry"></param>
         /// <param name="childView"></param>
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
-            ITypeProvider typeProvider, IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
+            ApplicationTypeRegistry applicationTypeRegistry, IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
         {
             this.DisplayName = "Application Explorer";
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value; ;
-            this.typeProvider = Guard.Argument(typeProvider, nameof(typeProvider)).NotNull().Value; ;
+            this.applicationTypeRegistry = Guard.Argument(applicationTypeRegistry, nameof(applicationTypeRegistry)).NotNull().Value;
             this.applicationDataManager = Guard.Argument(applicationDataManager, nameof(applicationDataManager)).NotNull().Value;
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).NotNull().Value;
             this.notificationManager = Guard.Argument(notificationManager, nameof(notificationManager)).NotNull().Value;
@@ -376,14 +374,9 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
 
         private void InitializeKnownApplications()
         {
-            var knownApps = this.typeProvider.GetKnownTypes().Where(t => t.GetInterface(nameof(IApplication)) != null);
-            foreach (var knownApp in knownApps)
+            foreach (var knownApp in this.applicationTypeRegistry.Applications)
             {
-                string displayName = TypeDescriptor.GetAttributes(knownApp).OfType<DisplayNameAttribute>()?.FirstOrDefault()?.DisplayName ?? knownApp.Name;
-                string description = TypeDescriptor.GetAttributes(knownApp).OfType<DescriptionAttribute>()?.FirstOrDefault()?.Description ?? knownApp.Name;
-                List<string> supportedPlatforms = TypeDescriptor.GetAttributes(knownApp).OfType<SupportedPlatformsAttribute>()?.FirstOrDefault()?.Platforms ??
-                    new List<string> { OSPlatform.Windows.ToString(), OSPlatform.Linux.ToString(), OSPlatform.OSX.ToString() };
-                KnownApplication knownApplication = new KnownApplication() { DisplayName = displayName, Description = description, UnderlyingApplicationType = knownApp, SupportedPlatforms = supportedPlatforms };
+                KnownApplication knownApplication = new KnownApplication() { DisplayName = knownApp.DisplayName, Description = knownApp.Description, UnderlyingApplicationType = knownApp.ApplicationType, SupportedPlatforms = knownApp.SupportedPlatforms.ToList() };
                 this.KnownApplications.Add(knownApplication);
             }
         }

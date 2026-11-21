@@ -14,6 +14,8 @@ namespace Pixel.Automation.Appium.Components.Android;
 [ControlLocator(typeof(AppiumNativeControlLocatorComponent))]
 [ControlLocator(typeof(AppiumWebControlLocatorComponent))]
 [ApplicationEntity(typeof(AppiumApplicationEntity))]
+[ControlIdentityType(typeof(AndroidNativeControlIdentity))]
+[ControlIdentityType(typeof(AppiumWebControlIdentity))]
 [Builder(typeof(AppiumControlIdentityBuilder))]
 [SupportedPlatforms("WINDOWS", "LINUX", "OSX")]
 public class AndroidApplication : AppiumApplication

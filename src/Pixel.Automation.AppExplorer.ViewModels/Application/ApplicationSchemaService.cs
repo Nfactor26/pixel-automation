@@ -1,0 +1,763 @@
+#nullable enable
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Linq;
+using Newtonsoft.Json.Serialization;
+using NJsonSchema;
+using Pixel.Automation.Core.Attributes;
+using Pixel.Automation.Core.Interfaces;
+using System.Collections;
+using System.ComponentModel;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Pixel.Automation.AppExplorer.ViewModels.Application;
+
+/// <summary>Pairs a registered control identity type with the JSON input it accepts.</summary>
+public sealed record ControlIdentitySchema(Type IdentityType, JObject Schema);
+
+public sealed class ApplicationSchemaException : Exception
+{
+    public Type RequestedType { get; }
+
+    public ApplicationSchemaException(Type requestedType, Exception innerException)
+        : base($"Could not generate a schema with defaults for '{requestedType.FullName}'.", innerException)
+    {
+        RequestedType = requestedType;
+    }
+}
+
+public sealed class ApplicationValueConversionException : Exception
+{
+    public Type RequestedType { get; }
+
+    public ApplicationValueConversionException(Type requestedType, Exception innerException)
+        : base($"Could not convert JSON input for '{requestedType.FullName}'.", innerException)
+    {
+        RequestedType = requestedType;
+    }
+}
+
+/// <summary>
+/// Describes editable application settings and control identities as JSON Schema,
+/// then validates JSON input and creates the corresponding native objects.
+/// </summary>
+/// <remarks>
+/// ApplicationTypeRegistry supplies installed application types. ControlIdentityTypeAttribute
+/// supplies their supported control identities. The service uses persisted field metadata
+/// to select editable properties and JSON converters to describe their values.
+/// Callers save the resulting objects through the Designer's repository operations.
+/// See docs/ApplicationSchemaService.md at the solution root for examples and the conversion flow.
+/// </remarks>
+public sealed class ApplicationSchemaService
+{
+    private const string IdentityKindProperty = "identityType";
+    private static readonly HashSet<string> ManagedFields = new(StringComparer.Ordinal)
+    {
+        nameof(IApplication.ApplicationId), nameof(IApplication.ProcessId), nameof(IApplication.Hwnd),
+        "TargetApplication"
+    };
+
+    private readonly ApplicationTypeRegistry typeRegistry;
+    private readonly DefaultContractResolver contractResolver;
+    private readonly JsonSerializerSettings jsonSettings;
+
+    public ApplicationSchemaService(ApplicationTypeRegistry typeRegistry)
+    {
+        this.typeRegistry = typeRegistry ?? throw new ArgumentNullException(nameof(typeRegistry));
+        contractResolver = new DefaultContractResolver();
+        jsonSettings = new JsonSerializerSettings
+        {
+            ContractResolver = contractResolver,
+            TypeNameHandling = TypeNameHandling.None,
+            MissingMemberHandling = MissingMemberHandling.Error,
+            NullValueHandling = NullValueHandling.Include,
+            DefaultValueHandling = DefaultValueHandling.Include
+        };
+        jsonSettings.Converters.Add(new StringEnumConverter { AllowIntegerValues = false });
+        jsonSettings.Converters.Add(new Iso8601TimeSpanConverter());
+    }
+
+    /// <summary>Describes the settings accepted by CreateApplication, including ApplicationName.</summary>
+    /// <param name="typeKey">The stable key returned by ApplicationTypeRegistry.</param>
+    /// <param name="includeDefaults">
+    /// Creates an application instance and reads its initial property values when true.
+    /// Only defaults that satisfy their property schemas are retained.
+    /// </param>
+    public JObject GetApplicationSettingsSchema(string typeKey, bool includeDefaults = false)
+    {
+        var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
+        try
+        {
+            var defaults = includeDefaults ? CreateInstance(applicationType) : null;
+            return GenerateSchema(applicationType, defaults, includeDefaults, applicationRoot: true, Array.Empty<Type>());
+        }
+        catch (Exception exception) when (includeDefaults)
+        {
+            throw new ApplicationSchemaException(applicationType, Unwrap(exception));
+        }
+    }
+
+    /// <summary>Describes each control identity registered by the application.</summary>
+    /// <remarks>
+    /// Multiple registered identities use identityType to select the type at each node,
+    /// including nodes reached through Next.
+    /// </remarks>
+    /// <param name="applicationTypeKey">The owning application's stable type key.</param>
+    /// <param name="includeDefaults">Creates identity instances to inspect their initial values when true.</param>
+    public IReadOnlyList<ControlIdentitySchema> GetControlIdentitySchemas(string applicationTypeKey, bool includeDefaults = false)
+    {
+        var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        var identityTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
+            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        foreach (var identityType in identityTypes)
+        {
+            if (!typeof(IControlIdentity).IsAssignableFrom(identityType) || identityType.IsAbstract || identityType.IsInterface
+                || identityType.GetConstructor(Type.EmptyTypes) == null)
+            {
+                throw new InvalidOperationException($"Application '{applicationType.FullName}' registers invalid control identity type '{identityType.FullName}'.");
+            }
+        }
+
+        return identityTypes.Select(identityType =>
+        {
+            try
+            {
+                var defaults = includeDefaults ? CreateInstance(identityType) : null;
+                return new ControlIdentitySchema(identityType,
+                    GenerateSchema(identityType, defaults, includeDefaults, applicationRoot: false, identityTypes));
+            }
+            catch (Exception exception) when (includeDefaults)
+            {
+                throw new ApplicationSchemaException(identityType, Unwrap(exception));
+            }
+        }).ToArray();
+    }
+
+    /// <summary>Validates settings and creates an application with the supplied values.</summary>
+    /// <remarks>Omitted properties keep their constructor defaults. The caller persists the returned object.</remarks>
+    public object CreateApplication(string typeKey, JObject values)
+    {
+        var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
+        try
+        {
+            ValidateInput(GetApplicationSettingsSchema(typeKey), values);
+            var instance = CreateInstance(applicationType);
+            ApplyValues(applicationType, instance, values, applicationRoot: true, Array.Empty<Type>());
+            return instance;
+        }
+        catch (Exception exception)
+        {
+            throw new ApplicationValueConversionException(applicationType, Unwrap(exception));
+        }
+    }
+
+    /// <summary>Selects a registered identity using identityType and converts its JSON input.</summary>
+    /// <remarks>A single registered identity can be selected implicitly when identityType is omitted.</remarks>
+    public IControlIdentity CreateControlIdentity(string applicationTypeKey, JObject values)
+    {
+        var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        var identityTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
+            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        var discriminator = (values[IdentityKindProperty] as JValue)?.Value as string;
+        var identityType = discriminator == null && identityTypes.Length == 1 ? identityTypes[0]
+            : identityTypes.SingleOrDefault(type => ApplicationTypeRegistry.GetTypeKey(type) == discriminator);
+        if (identityType == null)
+            throw new ArgumentException(discriminator == null
+                ? $"Property '{IdentityKindProperty}' is required when application '{applicationType.FullName}' has multiple identity types."
+                : $"Unknown or unregistered identity kind '{discriminator}' for application '{applicationType.FullName}'.", nameof(values));
+        return CreateControlIdentity(applicationTypeKey, identityType, values);
+    }
+
+    /// <summary>Validates and creates an explicitly selected registered identity.</summary>
+    /// <remarks>The JSON input still follows the generated schema's identityType requirements.</remarks>
+    public IControlIdentity CreateControlIdentity(string applicationTypeKey, Type identityType, JObject values)
+    {
+        var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        var registeredTypes = applicationType.GetCustomAttributes<ControlIdentityTypeAttribute>(inherit: false)
+            .Select(attribute => attribute.IdentityType).Distinct().ToArray();
+        if (!registeredTypes.Contains(identityType))
+        {
+            throw new ArgumentException($"'{identityType.FullName}' is not registered for application '{applicationType.FullName}'.", nameof(identityType));
+        }
+
+        try
+        {
+            ValidateIdentityInput(applicationType, identityType, values, registeredTypes);
+            var identity = (IControlIdentity)CreateInstance(identityType);
+            ApplyValues(identityType, identity, StripIdentityKind(values), applicationRoot: false, registeredTypes);
+            return identity;
+        }
+        catch (Exception exception)
+        {
+            throw new ApplicationValueConversionException(identityType, Unwrap(exception));
+        }
+    }
+
+    private JObject GenerateSchema(Type rootType, object? defaults, bool includeDefaults, bool applicationRoot,
+        IReadOnlyList<Type> identityTypes)
+    {
+        var context = new SchemaContext(identityTypes, includeDefaults);
+        var rootKey = DefinitionKey(rootType);
+        // Register the root before visiting its properties so Next can refer back to it.
+        context.Definitions[rootKey] = new JObject();
+        var rootSchema = BuildObjectSchema(rootType, defaults, context, applicationRoot);
+        context.Definitions[rootKey] = (JObject)rootSchema.DeepClone();
+        rootSchema["$schema"] = "http://json-schema.org/draft-07/schema#";
+        if (context.Definitions.Count > 0)
+        {
+            rootSchema["definitions"] = context.Definitions;
+        }
+        RemoveInvalidDefaults(rootSchema);
+        return rootSchema;
+    }
+
+    private JObject BuildObjectSchema(Type type, object? defaults, SchemaContext context, bool applicationRoot)
+    {
+        var schema = new JObject { ["type"] = "object", ["title"] = type.Name, ["properties"] = new JObject() };
+        var properties = (JObject)schema["properties"]!;
+        var contract = GetObjectContract(type);
+        foreach (var property in contract.Properties.Where(IsWritablePersistedProperty).OrderBy(p => p.Order ?? int.MaxValue).ThenBy(p => p.PropertyName, StringComparer.Ordinal))
+        {
+            if (applicationRoot && property.UnderlyingName == nameof(IApplication.ApplicationName)) continue;
+            var propertyDefault = defaults == null ? null : property.ValueProvider?.GetValue(defaults);
+            var hasDefault = context.IncludeDefaults && defaults != null;
+            var nullability = GetNullabilityInfo(type, property);
+            var propertySchema = BuildTypeSchema(property.PropertyType!, propertyDefault, hasDefault, context,
+                nullability, GetPropertyConverter(property), GetPropertyItemConverter(property), AllowsNull(property.PropertyType!, nullability, property));
+            if (hasDefault)
+            {
+                propertySchema["default"] = BuildDefaultToken(propertyDefault, property.PropertyType!, context,
+                    new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false,
+                    GetPropertyConverter(property), GetPropertyItemConverter(property));
+            }
+            properties[property.PropertyName!] = propertySchema;
+        }
+
+        if (applicationRoot)
+        {
+            var appNameSchema = new JObject
+            {
+                ["anyOf"] = new JArray(new JObject { ["type"] = "string" }, new JObject { ["type"] = "null" })
+            };
+            if (context.IncludeDefaults && defaults is IApplication application)
+            {
+                appNameSchema["default"] = application.ApplicationName == null ? JValue.CreateNull() : new JValue(application.ApplicationName);
+            }
+            properties[nameof(IApplication.ApplicationName)] = appNameSchema;
+        }
+        if (context.IdentityTypes.Contains(type))
+        {
+            var identityKindSchema = new JObject
+            {
+                ["type"] = "string",
+                ["enum"] = new JArray(ApplicationTypeRegistry.GetTypeKey(type)),
+                ["description"] = "Stable identity type key used to select this registered identity kind."
+            };
+            if (context.IncludeDefaults)
+                identityKindSchema["default"] = ApplicationTypeRegistry.GetTypeKey(type);
+            properties[IdentityKindProperty] = identityKindSchema;
+            if (context.IdentityTypes.Count > 1)
+            {
+                if (schema["required"] is not JArray required)
+                    schema["required"] = required = new JArray();
+                required.Add(IdentityKindProperty);
+            }
+        }
+        schema["additionalProperties"] = false;
+        return schema;
+    }
+
+    private JObject BuildTypeSchema(Type declaredType, object? defaults, bool hasDefault, SchemaContext context,
+        NullabilityInfo? nullability = null, JsonConverter? converter = null, JsonConverter? itemConverter = null, bool? allowNull = null)
+    {
+        var nullableType = Nullable.GetUnderlyingType(declaredType);
+        var type = nullableType ?? declaredType;
+        JObject schema;
+        converter ??= GetTypeConverter(type);
+        if (converter is IApplicationJsonSchemaProvider schemaProvider)
+        {
+            schema = schemaProvider.CreateJsonSchema();
+        }
+        else if (converter != null && converter is not StringEnumConverter)
+        {
+            throw new InvalidOperationException($"JSON converter '{converter.GetType().FullName}' must implement {nameof(IApplicationJsonSchemaProvider)} to describe its JSON representation.");
+        }
+        else if (type == typeof(string) || type == typeof(char) || type == typeof(Uri) || type == typeof(Guid)
+            || type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan))
+        {
+            schema = new JObject { ["type"] = "string" };
+            if (type == typeof(Uri)) schema["format"] = "uri";
+            else if (type == typeof(DateTime) || type == typeof(DateTimeOffset)) schema["format"] = "date-time";
+            else if (type == typeof(Guid)) schema["format"] = "uuid";
+            else if (type == typeof(TimeSpan)) schema["format"] = "duration";
+        }
+        else if (type.IsEnum)
+        {
+            schema = BuildEnumSchema(type, converter);
+        }
+        else if (type == typeof(bool))
+        {
+            schema = new JObject { ["type"] = "boolean" };
+        }
+        else if (IsInteger(type))
+        {
+            schema = new JObject { ["type"] = "integer" };
+        }
+        else if (IsNumber(type))
+        {
+            schema = new JObject { ["type"] = "number" };
+        }
+        else if (TryGetDictionaryTypes(type, out _, out var valueType))
+        {
+            var valueNullability = nullability?.GenericTypeArguments.Length > 1 ? nullability.GenericTypeArguments[1] : null;
+            schema = new JObject { ["type"] = "object", ["additionalProperties"] = BuildTypeSchema(valueType, null, false, context, valueNullability, itemConverter) };
+        }
+        else if (TryGetCollectionElementType(type, out var elementType))
+        {
+            var itemNullability = nullability?.ElementType ?? (nullability?.GenericTypeArguments.Length > 0 ? nullability.GenericTypeArguments[0] : null);
+            schema = new JObject { ["type"] = "array", ["items"] = BuildTypeSchema(elementType, null, false, context, itemNullability, itemConverter) };
+        }
+        else if (type == typeof(object) || type.IsInterface || type.IsAbstract)
+        {
+            if (typeof(IControlIdentity).IsAssignableFrom(type) && context.IdentityTypes.Count > 0)
+            {
+                schema = new JObject { ["oneOf"] = new JArray(context.IdentityTypes.Select(identityType => GetDefinitionReference(identityType, context, null))) };
+            }
+            else schema = new JObject();
+        }
+        else
+        {
+            schema = GetDefinitionReference(type, context, defaults);
+        }
+
+        if (allowNull ?? AllowsNull(declaredType, nullability))
+        {
+            schema = new JObject { ["anyOf"] = new JArray(schema, new JObject { ["type"] = "null" }) };
+        }
+        return schema;
+    }
+
+    private JObject GetDefinitionReference(Type type, SchemaContext context, object? defaults)
+    {
+        var key = DefinitionKey(type);
+        if (!context.Definitions.ContainsKey(key))
+        {
+            context.Definitions[key] = new JObject();
+            context.Definitions[key] = BuildObjectSchema(type, defaults, context, applicationRoot: false);
+        }
+        return new JObject { ["$ref"] = $"#/definitions/{key}" };
+    }
+
+    private JToken BuildDefaultToken(object? value, Type declaredType, SchemaContext context, HashSet<object> ancestors,
+        bool applicationRoot, JsonConverter? converter = null, JsonConverter? itemConverter = null)
+    {
+        if (value == null) return JValue.CreateNull();
+        var type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+        converter ??= GetTypeConverter(type);
+        if (converter != null)
+        {
+            var writer = new JTokenWriter();
+            converter.WriteJson(writer, value, JsonSerializer.Create(jsonSettings));
+            return writer.Token ?? JValue.CreateNull();
+        }
+        if (IsScalar(type)) return JToken.FromObject(value, JsonSerializer.Create(jsonSettings));
+        if (TryGetDictionaryTypes(type, out _, out var valueType) && value is IDictionary dictionary)
+        {
+            var result = new JObject();
+            foreach (DictionaryEntry entry in dictionary)
+            {
+                result[Convert.ToString(entry.Key, CultureInfo.InvariantCulture)!] = BuildDefaultToken(entry.Value, valueType, context, ancestors, false, itemConverter);
+            }
+            return result;
+        }
+        if (TryGetCollectionElementType(type, out var elementType) && value is IEnumerable collection)
+        {
+            var result = new JArray();
+            foreach (var item in collection) result.Add(BuildDefaultToken(item, elementType, context, ancestors, false, itemConverter));
+            return result;
+        }
+        if (!type.IsValueType && !ancestors.Add(value))
+        {
+            throw new InvalidOperationException($"A default value for '{type.FullName}' contains a recursive object graph.");
+        }
+
+        try
+        {
+            var result = new JObject();
+            foreach (var property in GetObjectContract(type).Properties.Where(IsWritablePersistedProperty))
+            {
+                if (applicationRoot && property.UnderlyingName == nameof(IApplication.ApplicationName)) continue;
+                var memberValue = property.ValueProvider?.GetValue(value);
+                result[property.PropertyName!] = BuildDefaultToken(memberValue, property.PropertyType!, context, ancestors, false,
+                    GetPropertyConverter(property), GetPropertyItemConverter(property));
+            }
+            if (applicationRoot && value is IApplication application)
+            {
+                result[nameof(IApplication.ApplicationName)] = application.ApplicationName == null ? JValue.CreateNull() : new JValue(application.ApplicationName);
+            }
+            if (context.IdentityTypes.Contains(type))
+                result[IdentityKindProperty] = ApplicationTypeRegistry.GetTypeKey(type);
+            return result;
+        }
+        finally
+        {
+            if (!type.IsValueType) ancestors.Remove(value);
+        }
+    }
+
+    private void ApplyValues(Type type, object instance, JObject values, bool applicationRoot, IReadOnlyList<Type> identityTypes)
+    {
+        var contract = GetObjectContract(type);
+        foreach (var input in values.Properties())
+        {
+            if (applicationRoot && input.Name == nameof(IApplication.ApplicationName))
+            {
+                if (input.Value.Type != JTokenType.Null && input.Value.Type != JTokenType.String)
+                    throw new JsonSerializationException("ApplicationName must be a string or null.");
+                ((IApplication)instance).ApplicationName = input.Value.Type == JTokenType.Null ? null : input.Value.Value<string>();
+                continue;
+            }
+
+            var property = contract.Properties.FirstOrDefault(candidate => candidate.PropertyName == input.Name && IsWritablePersistedProperty(candidate));
+            if (property == null)
+            {
+                throw new JsonSerializationException($"Property '{input.Name}' is not a writable persisted field on '{type.FullName}'.");
+            }
+            var converted = ConvertToken(input.Value, property.PropertyType!, identityTypes,
+                GetPropertyConverter(property), GetPropertyItemConverter(property));
+            property.ValueProvider!.SetValue(instance, converted);
+        }
+    }
+
+    private void ValidateIdentityInput(Type applicationType, Type rootIdentityType, JObject values, IReadOnlyList<Type> identityTypes)
+    {
+        if (!identityTypes.Contains(rootIdentityType))
+            throw new ArgumentException($"'{rootIdentityType.FullName}' is not registered for application '{applicationType.FullName}'.", nameof(rootIdentityType));
+        var schema = GenerateSchema(rootIdentityType, null, includeDefaults: false, applicationRoot: false, identityTypes);
+        ValidateInput(schema, values);
+    }
+
+    private static JObject StripIdentityKind(JObject values)
+    {
+        var copy = (JObject)values.DeepClone();
+        copy.Remove(IdentityKindProperty);
+        return copy;
+    }
+
+    private static bool AllowsNull(Type type, NullabilityInfo? nullability, JsonProperty? property = null)
+    {
+        var nullableValueType = Nullable.GetUnderlyingType(type) != null;
+        var referenceType = !type.IsValueType;
+        if (!nullableValueType && !referenceType) return false;
+
+        if (property?.Required is Required.Always or Required.DisallowNull) return false;
+        if (property?.Required == Required.AllowNull) return true;
+        if (nullableValueType) return true;
+
+        // Unknown reference annotations occur in nullable-disabled plugins. Treat them as nullable;
+        // this also admits legitimate null instance defaults without widening non-nullable value types.
+        return nullability?.ReadState != NullabilityState.NotNull;
+    }
+
+    private static void RemoveInvalidDefaults(JObject rootSchema)
+    {
+        // Validate defaults after all definitions exist, including recursive references.
+        Visit(rootSchema);
+
+        void Visit(JObject schemaNode)
+        {
+            if (schemaNode["properties"] is JObject properties)
+            {
+                foreach (var property in properties.Properties())
+                {
+                    if (property.Value is not JObject propertySchema) continue;
+                    if (propertySchema.TryGetValue("default", out var defaultValue)
+                        && !IsValidDefault(rootSchema, property.Name, propertySchema, defaultValue))
+                    {
+                        propertySchema.Remove("default");
+                    }
+                    Visit(propertySchema);
+                }
+            }
+
+            foreach (var keyword in new[] { "items", "additionalProperties" })
+            {
+                if (schemaNode[keyword] is JObject child) Visit(child);
+            }
+            foreach (var keyword in new[] { "anyOf", "oneOf", "allOf" })
+            {
+                if (schemaNode[keyword] is JArray alternatives)
+                    foreach (var child in alternatives.OfType<JObject>()) Visit(child);
+            }
+            if (schemaNode["definitions"] is JObject definitions)
+                foreach (var definition in definitions.Properties().Select(property => property.Value).OfType<JObject>()) Visit(definition);
+        }
+    }
+
+    private static bool IsValidDefault(JObject rootSchema, string propertyName, JObject propertySchema, JToken value)
+    {
+        var schema = new JObject
+        {
+            ["$schema"] = rootSchema["$schema"]?.DeepClone(),
+            ["type"] = "object",
+            ["properties"] = new JObject
+            {
+                [propertyName] = WithoutDefault(propertySchema)
+            },
+            ["additionalProperties"] = true
+        };
+        if (rootSchema["definitions"] is JObject definitions)
+            schema["definitions"] = definitions.DeepClone();
+
+        var input = new JObject { [propertyName] = value.DeepClone() };
+        var validator = JsonSchema.FromJsonAsync(schema.ToString(Formatting.None)).GetAwaiter().GetResult();
+        return validator.Validate(input).Count == 0;
+    }
+
+    private static JObject WithoutDefault(JObject schema)
+    {
+        var copy = (JObject)schema.DeepClone();
+        copy.Remove("default");
+        return copy;
+    }
+
+    private static void ValidateInput(JObject schema, JObject values)
+    {
+        var validator = JsonSchema.FromJsonAsync(schema.ToString(Formatting.None)).GetAwaiter().GetResult();
+        var errors = validator.Validate(values);
+        if (errors.Count > 0)
+            throw new JsonSerializationException("Input does not match the generated JSON schema: " +
+                string.Join("; ", errors.Select(error => $"{error.Path}: {error.Kind}")));
+    }
+
+    private JsonConverter? GetPropertyConverter(JsonProperty property) => property.Converter ??
+        (property.PropertyType == null ? null : GetTypeConverter(property.PropertyType));
+
+    private static JsonConverter? GetPropertyItemConverter(JsonProperty property) => property.ItemConverter;
+
+    private JsonConverter? GetTypeConverter(Type type)
+    {
+        var contract = contractResolver.ResolveContract(type);
+        if (contract.Converter != null) return contract.Converter;
+        return jsonSettings.Converters.FirstOrDefault(converter => converter.CanConvert(type));
+    }
+
+    private object? ConvertToken(JToken token, Type declaredType, IReadOnlyList<Type> identityTypes,
+        JsonConverter? converter = null, JsonConverter? itemConverter = null)
+    {
+        var nullableType = Nullable.GetUnderlyingType(declaredType);
+        var type = nullableType ?? declaredType;
+        if (token.Type == JTokenType.Null)
+        {
+            if (declaredType.IsValueType && nullableType == null) throw new JsonSerializationException($"Null is not valid for '{declaredType.FullName}'.");
+            return null;
+        }
+        converter ??= GetTypeConverter(type);
+        if (converter != null)
+        {
+            using var reader = token.CreateReader();
+            reader.Read();
+            return converter.ReadJson(reader, declaredType, null, JsonSerializer.Create(jsonSettings));
+        }
+        if (TryGetDictionaryTypes(type, out var keyType, out var valueType) && token is JObject objectToken)
+        {
+            var dictionaryType = type.IsInterface || type.IsAbstract ? typeof(Dictionary<,>).MakeGenericType(keyType, valueType) : type;
+            var result = (IDictionary)CreateInstance(dictionaryType);
+            foreach (var item in objectToken.Properties())
+            {
+                var key = ConvertToken(new JValue(item.Name), keyType, identityTypes);
+                result[key!] = ConvertToken(item.Value, valueType, identityTypes, itemConverter);
+            }
+            return result;
+        }
+        if (TryGetCollectionElementType(type, out var elementType) && token is JArray arrayToken)
+        {
+            var convertedItems = arrayToken.Select(item => ConvertToken(item, elementType, identityTypes, itemConverter)).ToArray();
+            if (type.IsArray)
+            {
+                var array = Array.CreateInstance(elementType, convertedItems.Length);
+                for (var index = 0; index < convertedItems.Length; index++) array.SetValue(convertedItems[index], index);
+                return array;
+            }
+            var concreteType = GetCollectionImplementation(type, elementType);
+            var collection = CreateInstance(concreteType);
+            var addMethod = concreteType.GetMethod("Add", new[] { elementType })
+                ?? throw new JsonSerializationException($"Collection type '{type.FullName}' does not expose Add({elementType.Name}).");
+            foreach (var item in convertedItems) addMethod.Invoke(collection, new[] { item });
+            return collection;
+        }
+        if (token is JObject nestedObject)
+        {
+            if (type == typeof(object)) return nestedObject.DeepClone();
+            if (type.IsInterface || type.IsAbstract)
+            {
+                if (!typeof(IControlIdentity).IsAssignableFrom(type))
+                    throw new JsonSerializationException($"Cannot construct abstract value type '{type.FullName}'.");
+                var discriminator = (nestedObject[IdentityKindProperty] as JValue)?.Value as string;
+                var candidates = identityTypes.Where(type.IsAssignableFrom).ToArray();
+                var selectedType = discriminator == null && candidates.Length == 1 ? candidates[0]
+                    : candidates.SingleOrDefault(candidate => ApplicationTypeRegistry.GetTypeKey(candidate) == discriminator);
+                if (selectedType == null)
+                    throw new JsonSerializationException(discriminator == null
+                        ? $"Identity property '{IdentityKindProperty}' is required for '{type.FullName}'."
+                        : $"Unknown or unregistered identity kind '{discriminator}' for '{type.FullName}'.");
+                type = selectedType;
+            }
+            var nestedInstance = CreateInstance(type);
+            var nestedValues = typeof(IControlIdentity).IsAssignableFrom(type) ? StripIdentityKind(nestedObject) : nestedObject;
+            ApplyValues(type, nestedInstance, nestedValues, applicationRoot: false, identityTypes);
+            return nestedInstance;
+        }
+        return token.ToObject(type, JsonSerializer.Create(jsonSettings));
+    }
+
+    private JsonObjectContract GetObjectContract(Type type) => contractResolver.ResolveContract(type) as JsonObjectContract
+        ?? throw new JsonSerializationException($"Type '{type.FullName}' does not have an object JSON contract.");
+
+    private static bool IsWritablePersistedProperty(JsonProperty property)
+    {
+        // Next is hidden in the property grid but remains part of a caller-supplied identity chain.
+        var attributes = property.AttributeProvider?.GetAttributes(inherit: true);
+        var dataMember = property.AttributeProvider?.GetAttributes(typeof(DataMemberAttribute), inherit: true).Any() == true;
+        var ignoreDataMember = property.AttributeProvider?.GetAttributes(typeof(IgnoreDataMemberAttribute), inherit: true).Any() == true;
+        var browsable = attributes?.OfType<BrowsableAttribute>().FirstOrDefault();
+        var readOnly = attributes?.OfType<ReadOnlyAttribute>().FirstOrDefault();
+        return dataMember && !ignoreDataMember && !property.Ignored && property.Readable && property.Writable
+            && (browsable == null || browsable.Browsable
+                || property.UnderlyingName == nameof(IControlIdentity.Next) && typeof(IControlIdentity).IsAssignableFrom(property.PropertyType!))
+            && (readOnly == null || !readOnly.IsReadOnly)
+            && !ManagedFields.Contains(property.UnderlyingName ?? property.PropertyName ?? string.Empty);
+    }
+
+    private static bool TryGetDictionaryTypes(Type type, out Type keyType, out Type valueType)
+    {
+        var dictionary = FindGenericInterface(type, typeof(IDictionary<,>)) ?? FindGenericInterface(type, typeof(IReadOnlyDictionary<,>));
+        if (dictionary != null)
+        {
+            keyType = dictionary.GetGenericArguments()[0];
+            valueType = dictionary.GetGenericArguments()[1];
+            return true;
+        }
+        keyType = typeof(string);
+        valueType = typeof(object);
+        return typeof(IDictionary).IsAssignableFrom(type);
+    }
+
+    private static bool TryGetCollectionElementType(Type type, out Type elementType)
+    {
+        if (type == typeof(string)) { elementType = typeof(object); return false; }
+        if (type.IsArray) { elementType = type.GetElementType()!; return true; }
+        var enumerable = FindGenericInterface(type, typeof(IEnumerable<>));
+        if (enumerable != null) { elementType = enumerable.GetGenericArguments()[0]; return true; }
+        if (typeof(IEnumerable).IsAssignableFrom(type)) { elementType = typeof(object); return true; }
+        elementType = typeof(object);
+        return false;
+    }
+
+    private static Type GetCollectionImplementation(Type type, Type elementType)
+    {
+        if (!type.IsInterface && !type.IsAbstract) return type;
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : null;
+        var implementation = definition == typeof(ISet<>) || definition == typeof(IReadOnlySet<>)
+            ? typeof(HashSet<>) : typeof(List<>);
+        return implementation.MakeGenericType(elementType);
+    }
+
+    private static Type? FindGenericInterface(Type type, Type genericDefinition) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == genericDefinition ? type
+        : type.GetInterfaces().FirstOrDefault(candidate => candidate.IsGenericType && candidate.GetGenericTypeDefinition() == genericDefinition);
+
+    private static bool IsInteger(Type type) => type == typeof(byte) || type == typeof(sbyte) || type == typeof(short) || type == typeof(ushort)
+        || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong) || type == typeof(System.Numerics.BigInteger);
+
+    private static bool IsNumber(Type type) => type == typeof(float) || type == typeof(double) || type == typeof(decimal);
+
+    private JObject BuildEnumSchema(Type type, JsonConverter? converter)
+    {
+        // Use the converter's names so enum choices and serialized defaults agree.
+        var names = Enum.GetNames(type);
+        var wireValues = names.Select(name => GetEnumWireValue(Enum.Parse(type, name), type, converter))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (!type.IsDefined(typeof(FlagsAttribute), inherit: false))
+            return new JObject { ["type"] = "string", ["enum"] = new JArray(wireValues) };
+
+        var atomicValues = names.Select(name => Enum.Parse(type, name))
+            .Where(value => IsSingleBit(GetEnumBits(type, value)))
+            .Select(value => GetEnumWireValue(value, type, converter))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var alternatives = wireValues.Select(Regex.Escape).ToList();
+        if (atomicValues.Length > 0)
+        {
+            var atom = "(?:" + string.Join("|", atomicValues.Select(Regex.Escape)) + ")";
+            alternatives.Add(atom + "(?:, " + atom + ")*");
+        }
+        return new JObject
+        {
+            ["type"] = "string",
+            ["anyOf"] = new JArray(
+                new JObject { ["enum"] = new JArray(wireValues) },
+                new JObject { ["type"] = "string", ["pattern"] = "^(?:" + string.Join("|", alternatives) + ")$" })
+        };
+    }
+
+    private string GetEnumWireValue(object value, Type enumType, JsonConverter? converter)
+    {
+        var writer = new JTokenWriter();
+        var serializer = JsonSerializer.Create(jsonSettings);
+        (converter ?? GetTypeConverter(enumType))?.WriteJson(writer, value, serializer);
+        if (writer.Token == null)
+            return JToken.FromObject(value, serializer).Value<string>()
+                ?? throw new JsonSerializationException($"Enum converter produced a non-string JSON value for '{enumType.FullName}'.");
+        if (writer.Token.Type != JTokenType.String)
+            throw new JsonSerializationException($"Enum converter produced a non-string JSON value for '{enumType.FullName}'.");
+        return writer.Token.Value<string>()!;
+    }
+
+    private static bool IsSingleBit(ulong value) => value != 0 && (value & (value - 1)) == 0;
+
+    private static ulong GetEnumBits(Type enumType, object value)
+    {
+        var underlying = Enum.GetUnderlyingType(enumType);
+        return Type.GetTypeCode(underlying) switch
+        {
+            TypeCode.SByte => unchecked((ulong)Convert.ToSByte(value, CultureInfo.InvariantCulture)),
+            TypeCode.Int16 => unchecked((ulong)Convert.ToInt16(value, CultureInfo.InvariantCulture)),
+            TypeCode.Int32 => unchecked((ulong)Convert.ToInt32(value, CultureInfo.InvariantCulture)),
+            TypeCode.Int64 => unchecked((ulong)Convert.ToInt64(value, CultureInfo.InvariantCulture)),
+            _ => Convert.ToUInt64(value, CultureInfo.InvariantCulture)
+        };
+    }
+
+    private static bool IsScalar(Type type) => type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal)
+        || type == typeof(Uri) || type == typeof(Guid) || type == typeof(DateTime) || type == typeof(DateTimeOffset)
+        || type == typeof(TimeSpan) || type == typeof(System.Numerics.BigInteger);
+
+    // Hash type keys to give schema references stable names without JSON Pointer escaping.
+    private static string DefinitionKey(Type type) => "type_" + Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(ApplicationTypeRegistry.GetTypeKey(type))));
+
+    private static object CreateInstance(Type type) => Activator.CreateInstance(type)
+        ?? throw new InvalidOperationException($"Type '{type.FullName}' could not be constructed.");
+
+    private static Exception Unwrap(Exception exception) => exception is TargetInvocationException { InnerException: not null } invocation
+        ? invocation.InnerException! : exception;
+
+    private static NullabilityInfo? GetNullabilityInfo(Type declaringType, JsonProperty property)
+    {
+        var member = declaringType.GetProperty(property.UnderlyingName ?? property.PropertyName ?? string.Empty,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        return member == null ? null : new NullabilityInfoContext().Create(member);
+    }
+
+    private sealed class SchemaContext(IReadOnlyList<Type> identityTypes, bool includeDefaults)
+    {
+        public IReadOnlyList<Type> IdentityTypes { get; } = identityTypes;
+        public bool IncludeDefaults { get; } = includeDefaults;
+        public JObject Definitions { get; } = new();
+    }
+}

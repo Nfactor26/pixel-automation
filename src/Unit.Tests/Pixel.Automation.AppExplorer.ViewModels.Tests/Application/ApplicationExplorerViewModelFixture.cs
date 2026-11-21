@@ -56,7 +56,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Test]
         public void ValidateThatApplicationExplorerViewModelCanBeCorrectlyInitialized()
         {
-            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, typeProvider,
+            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, CreateRegistry(),
                 new[] { childScreen }, windowManager, notificationManager);
 
             Assert.That(applicationExplorerViewModel.Applications.Count, Is.EqualTo(1));
@@ -74,7 +74,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Test]
         public void ValidateThatCanOpenChildView()
         {
-            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, typeProvider, 
+            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, CreateRegistry(),
                 new[] { childScreen }, windowManager, notificationManager);
             var applicationDescription = applicationExplorerViewModel.Applications.First();
             applicationExplorerViewModel.OpenApplication(applicationDescription);
@@ -91,7 +91,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Test]
         public void ValidateThatCanGoBackToParentView()
         {
-            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, typeProvider,
+            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, CreateRegistry(),
                 new[] { childScreen }, windowManager, notificationManager);
             var applicationDescription = applicationExplorerViewModel.Applications.First();
             
@@ -108,7 +108,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Test]
         public async Task ValidateThatNewApplicationCanBeAdded()
         {
-            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, typeProvider,
+            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, CreateRegistry(),
                 new[] { childScreen }, windowManager, notificationManager);
             var knownApplication = applicationExplorerViewModel.KnownApplications.First();
 
@@ -124,7 +124,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Test]
         public void ValidateThatCanToggleRename()
         {
-            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, typeProvider,
+            var applicationExplorerViewModel = new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, CreateRegistry(),
                 new[] { childScreen }, windowManager, notificationManager);
             var applicationDescription = applicationExplorerViewModel.Applications.First();
 
@@ -146,5 +146,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
                 ApplicationDetails = applicationDetails
             };
         }
+
+        ApplicationTypeRegistry CreateRegistry() => new ApplicationTypeRegistry(typeProvider);
     }
 }
