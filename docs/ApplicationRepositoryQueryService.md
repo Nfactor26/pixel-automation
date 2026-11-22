@@ -2,6 +2,8 @@
 
 `ApplicationRepositoryQueryService` reads committed applications, screens, control memberships and control revisions through the configured `IApplicationDataManager`. It does not cache the application inventory: each call loads the current saved application descriptions, so a saved rename, screen change, deletion or control move is visible on the next query. Application and control details are projected to detached results; runtime application objects are not returned.
 
+The registry, query service, schema service and application creation service live in the cross-platform `Pixel.Automation.Applications` project. The query API keeps IDs, names, revisions, paging and errors strongly typed, and exposes detached plugin-defined settings and identities as `System.Text.Json.JsonElement`. The library depends on Core and Persistence.Services.Client and does not reference Designer, WPF or Windows Forms.
+
 ## Queries
 
 - `ListApplications(nameFilter, page, pageSize)` returns compact summaries of non-deleted applications, ordered by name and then ID. The optional name filter is a case-insensitive substring.

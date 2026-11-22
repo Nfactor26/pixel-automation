@@ -3,7 +3,7 @@ using Pixel.Automation.Core.Interfaces;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Application;
+namespace Pixel.Automation.Applications;
 
 /// <summary>Metadata for an installed application type that can be created by the Designer.</summary>
 public sealed record ApplicationTypeInfo(string TypeKey, Type ApplicationType, string DisplayName,

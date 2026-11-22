@@ -2,8 +2,7 @@
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
@@ -14,8 +13,9 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
+namespace Pixel.Automation.Applications.Tests;
 
 [TestFixture]
 public sealed class ApplicationRepositoryQueryServiceFixture
@@ -58,8 +58,8 @@ public sealed class ApplicationRepositoryQueryServiceFixture
 
         var appDetails = repository.Service.GetApplication(first.ApplicationId);
         Assert.That(appDetails.Screens.Select(screen => screen.Name), Is.EqualTo(new[] { "Home", "Checkout", "Empty" }));
-        Assert.That(appDetails.Settings["TargetUri"]!.Value<string>(), Is.EqualTo("https://www.bing.com"));
-        Assert.That(appDetails.Settings["ApplicationName"], Is.Null, "ApplicationName is a first-class summary field.");
+        Assert.That(appDetails.Settings.GetProperty("TargetUri").GetString(), Is.EqualTo("https://www.bing.com"));
+        Assert.That(appDetails.Settings.TryGetProperty("ApplicationName", out _), Is.False, "ApplicationName is a first-class summary field.");
     }
 
     [Test]
@@ -122,11 +122,11 @@ public sealed class ApplicationRepositoryQueryServiceFixture
         Assert.That(listed.Version, Is.EqualTo("1.10"));
         var latest = repository.Service.GetControl(application.ApplicationId, listed.ControlId);
         Assert.That(latest.Control.Version, Is.EqualTo("1.10"));
-        Assert.That(latest.Identity["Identifier"]!.Value<string>(), Is.EqualTo("#v110"));
-        Assert.That(latest.Identity["ApplicationId"], Is.Null);
+        Assert.That(latest.Identity.GetProperty("Identifier").GetString(), Is.EqualTo("#v110"));
+        Assert.That(latest.Identity.TryGetProperty("ApplicationId", out _), Is.False);
         var exact = repository.Service.GetControl(application.ApplicationId, listed.ControlId, new Version(1, 9));
         Assert.That(exact.Control.Version, Is.EqualTo("1.9"));
-        Assert.That(exact.Identity["Identifier"]!.Value<string>(), Is.EqualTo("#v19"));
+        Assert.That(exact.Identity.GetProperty("Identifier").GetString(), Is.EqualTo("#v19"));
 
         Assert.That(Assert.Throws<RepositoryQueryException>(() => repository.Service.GetControl(
             application.ApplicationId, listed.ControlId, new Version(1, 8)))!.Code,
@@ -146,12 +146,12 @@ public sealed class ApplicationRepositoryQueryServiceFixture
 
         var result = repository.Service.GetControl(application.ApplicationId, control.ControlId);
 
-        Assert.That(result.Identity["Identifier"]!.Value<string>(), Is.EqualTo("#root"));
-        Assert.That(result.Identity["identityType"]!.Value<string>(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(WebControlIdentity))));
-        Assert.That(result.Identity["ApplicationId"], Is.Null);
-        Assert.That(result.Identity["Next"]!["Identifier"]!.Value<string>(), Is.EqualTo("#child"));
-        Assert.That(result.Identity["Next"]!["identityType"]!.Value<string>(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(WebControlIdentity))));
-        Assert.That(result.Identity["Next"]!["ApplicationId"], Is.Null);
+        Assert.That(result.Identity.GetProperty("Identifier").GetString(), Is.EqualTo("#root"));
+        Assert.That(result.Identity.GetProperty("identityType").GetString(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(WebControlIdentity))));
+        Assert.That(result.Identity.TryGetProperty("ApplicationId", out _), Is.False);
+        Assert.That(result.Identity.GetProperty("Next").GetProperty("Identifier").GetString(), Is.EqualTo("#child"));
+        Assert.That(result.Identity.GetProperty("Next").GetProperty("identityType").GetString(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(WebControlIdentity))));
+        Assert.That(result.Identity.GetProperty("Next").TryGetProperty("ApplicationId", out _), Is.False);
 
         var converted = repository.SchemaService.CreateControlIdentity(ApplicationTypeRegistry.GetTypeKey(typeof(WebApplication)), result.Identity);
         Assert.That(converted, Is.TypeOf<WebControlIdentity>());
@@ -173,10 +173,10 @@ public sealed class ApplicationRepositoryQueryServiceFixture
 
         var result = repository.Service.GetControl(application.ApplicationId, control.ControlId);
 
-        Assert.That(result.Identity["FirstSelector"]!.Value<string>(), Is.EqualTo("root-selector"));
-        Assert.That(result.Identity["identityType"]!.Value<string>(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(ApplicationSchemaServiceFixture.FirstIdentity))));
-        Assert.That(result.Identity["Next"]!["SecondIndex"]!.Value<int>(), Is.EqualTo(17));
-        Assert.That(result.Identity["Next"]!["identityType"]!.Value<string>(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(ApplicationSchemaServiceFixture.SecondIdentity))));
+        Assert.That(result.Identity.GetProperty("FirstSelector").GetString(), Is.EqualTo("root-selector"));
+        Assert.That(result.Identity.GetProperty("identityType").GetString(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(ApplicationSchemaServiceFixture.FirstIdentity))));
+        Assert.That(result.Identity.GetProperty("Next").GetProperty("SecondIndex").GetInt32(), Is.EqualTo(17));
+        Assert.That(result.Identity.GetProperty("Next").GetProperty("identityType").GetString(), Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(ApplicationSchemaServiceFixture.SecondIdentity))));
         var converted = repository.SchemaService.CreateControlIdentity(ApplicationTypeRegistry.GetTypeKey(typeof(ApplicationSchemaServiceFixture.SyntheticApplication)), result.Identity);
         Assert.That(converted, Is.TypeOf<ApplicationSchemaServiceFixture.FirstIdentity>());
         Assert.That(((ApplicationSchemaServiceFixture.FirstIdentity)converted).Next, Is.TypeOf<ApplicationSchemaServiceFixture.SecondIdentity>());
@@ -350,7 +350,7 @@ public sealed class ApplicationRepositoryQueryServiceFixture
         repository.Applications[0] = savedDescription;
         var nextRead = repository.Service.GetApplication(application.ApplicationId);
         Assert.That(nextRead.Application.Name, Is.EqualTo("After"));
-        Assert.That(nextRead.Settings["TargetUri"]!.Value<string>(), Is.EqualTo("https://saved.example/updated"));
+        Assert.That(nextRead.Settings.GetProperty("TargetUri").GetString(), Is.EqualTo("https://saved.example/updated"));
     }
 
     private static TestRepository CreateRepository()

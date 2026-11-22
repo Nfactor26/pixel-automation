@@ -1,13 +1,11 @@
 #nullable enable
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
-using Newtonsoft.Json.Linq;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
+using Pixel.Automation.Applications;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Pixel.Automation.Designer.ViewModels.Mcp;
+namespace Pixel.Automation.Mcp;
 
 /// <summary>Runs MCP operations with consistent JSON results, errors and logging.</summary>
 public sealed class McpToolRunner
@@ -92,10 +90,6 @@ public sealed class McpToolRunner
     /// <summary>Creates a validation failure that a tool can raise before calling a repository operation.</summary>
     public static McpToolException CreateToolError(string code, string message, string? targetId) =>
         new(new ToolErrorResult(code, message, targetId));
-
-    /// <summary>Converts Newtonsoft JSON into the SDK's JSON representation without exposing JToken internals.</summary>
-    public static JsonElement ToJsonElement(JToken token) =>
-        JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None));
 
     /// <summary>Serializes a result with the shared camel-case property convention.</summary>
     public static JsonElement ToJsonElement(object? value) => value == null

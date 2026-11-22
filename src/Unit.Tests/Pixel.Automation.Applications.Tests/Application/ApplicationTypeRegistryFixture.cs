@@ -1,6 +1,6 @@
 using NSubstitute;
 using NUnit.Framework;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Web.Playwright.Components;
@@ -8,7 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
+namespace Pixel.Automation.Applications.Tests;
 
 [TestFixture]
 public class ApplicationTypeRegistryFixture

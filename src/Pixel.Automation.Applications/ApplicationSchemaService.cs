@@ -15,11 +15,15 @@ using System.Runtime.Serialization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Numerics;
+using JsonDocument = System.Text.Json.JsonDocument;
+using JsonElement = System.Text.Json.JsonElement;
+using JsonValueKind = System.Text.Json.JsonValueKind;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Application;
+namespace Pixel.Automation.Applications;
 
 /// <summary>Pairs a registered control identity type with the JSON input it accepts.</summary>
-public sealed record ControlIdentitySchema(Type IdentityType, JObject Schema);
+public sealed record ControlIdentitySchema(Type IdentityType, JsonElement Schema);
 
 public sealed class ApplicationSchemaException : Exception
 {
@@ -37,7 +41,7 @@ public sealed class ApplicationValueConversionException : Exception
     public Type RequestedType { get; }
 
     public ApplicationValueConversionException(Type requestedType, Exception innerException)
-        : base($"Could not convert JSON input for '{requestedType.FullName}'.", innerException)
+        : base($"Could not convert JSON input for '{requestedType.FullName}': {innerException.Message}", innerException)
     {
         RequestedType = requestedType;
     }
@@ -89,7 +93,10 @@ public sealed class ApplicationSchemaService
     /// Creates an application instance and reads its initial property values when true.
     /// Only defaults that satisfy their property schemas are retained.
     /// </param>
-    public JObject GetApplicationSettingsSchema(string typeKey, bool includeDefaults = false)
+    public JsonElement GetApplicationSettingsSchema(string typeKey, bool includeDefaults = false) =>
+        ToJsonElement(GetApplicationSettingsSchemaToken(typeKey, includeDefaults));
+
+    private JObject GetApplicationSettingsSchemaToken(string typeKey, bool includeDefaults)
     {
         var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
         try
@@ -129,7 +136,7 @@ public sealed class ApplicationSchemaService
             {
                 var defaults = includeDefaults ? CreateInstance(identityType) : null;
                 return new ControlIdentitySchema(identityType,
-                    GenerateSchema(identityType, defaults, includeDefaults, applicationRoot: false, identityTypes));
+                    ToJsonElement(GenerateSchema(identityType, defaults, includeDefaults, applicationRoot: false, identityTypes)));
             }
             catch (Exception exception) when (includeDefaults)
             {
@@ -139,7 +146,7 @@ public sealed class ApplicationSchemaService
     }
 
     /// <summary>Projects committed application settings into a detached JSON object without runtime fields.</summary>
-    public JObject GetApplicationSettingsValues(string typeKey, IApplication application)
+    public JsonElement GetApplicationSettingsValues(string typeKey, IApplication application)
     {
         ArgumentNullException.ThrowIfNull(application);
         var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
@@ -157,11 +164,11 @@ public sealed class ApplicationSchemaService
                 new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false,
                 GetPropertyConverter(property), GetPropertyItemConverter(property));
         }
-        return settings;
+        return ToJsonElement(settings);
     }
 
     /// <summary>Projects a registered native identity into a detached JSON object.</summary>
-    public JObject GetControlIdentityValues(string applicationTypeKey, IControlIdentity identity)
+    public JsonElement GetControlIdentityValues(string applicationTypeKey, IControlIdentity identity)
     {
         ArgumentNullException.ThrowIfNull(identity);
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
@@ -171,18 +178,28 @@ public sealed class ApplicationSchemaService
         ValidateIdentityChain(identity, identityTypes, new HashSet<object>(ReferenceEqualityComparer.Instance));
 
         var context = new SchemaContext(identityTypes, includeDefaults: false);
-        return (JObject)BuildDefaultToken(identity, identity.GetType(), context,
-            new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false);
+        return ToJsonElement(BuildDefaultToken(identity, identity.GetType(), context,
+            new HashSet<object>(ReferenceEqualityComparer.Instance), applicationRoot: false));
     }
 
     /// <summary>Validates settings and creates an application with the supplied values.</summary>
     /// <remarks>Omitted properties keep their constructor defaults. The caller persists the returned object.</remarks>
-    public object CreateApplication(string typeKey, JObject values)
+    public object CreateApplication(string typeKey, string? applicationName, JsonElement? settings = null)
     {
         var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
         try
         {
-            ValidateInput(GetApplicationSettingsSchema(typeKey), values);
+            if (settings.HasValue)
+                ValidateNoDuplicateProperties(settings.Value);
+            var values = settings.HasValue
+                ? ParseObject(settings.Value, applicationType, Array.Empty<Type>(), applicationRoot: true)
+                : new JObject();
+            if (values.Property(nameof(IApplication.ApplicationName), StringComparison.Ordinal) != null)
+                throw new JsonSerializationException("ApplicationName is supplied separately and cannot be included in settings.");
+            if (applicationName != null)
+                values[nameof(IApplication.ApplicationName)] = applicationName;
+
+            ValidateInput(GetApplicationSettingsSchemaToken(typeKey, includeDefaults: false), values);
             var instance = CreateInstance(applicationType);
             ApplyValues(applicationType, instance, values, applicationRoot: true, Array.Empty<Type>());
             return instance;
@@ -195,11 +212,24 @@ public sealed class ApplicationSchemaService
 
     /// <summary>Selects a registered identity using identityType and converts its JSON input.</summary>
     /// <remarks>A single registered identity can be selected implicitly when identityType is omitted.</remarks>
-    public IControlIdentity CreateControlIdentity(string applicationTypeKey, JObject values)
+    public IControlIdentity CreateControlIdentity(string applicationTypeKey, JsonElement values)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        try
+        {
+            ValidateNoDuplicateProperties(values);
+        }
+        catch (JsonSerializationException exception)
+        {
+            throw new ApplicationValueConversionException(applicationType, exception);
+        }
+
         var identityTypes = GetRegisteredIdentityTypes(applicationType);
-        var discriminator = (values[IdentityKindProperty] as JValue)?.Value as string;
+        var discriminator = values.ValueKind == JsonValueKind.Object
+            && values.TryGetProperty(IdentityKindProperty, out var identityKind)
+            && identityKind.ValueKind == JsonValueKind.String
+                ? identityKind.GetString()
+                : null;
         var identityType = discriminator == null && identityTypes.Length == 1 ? identityTypes[0]
             : identityTypes.SingleOrDefault(type => ApplicationTypeRegistry.GetTypeKey(type) == discriminator);
         if (identityType == null)
@@ -211,7 +241,7 @@ public sealed class ApplicationSchemaService
 
     /// <summary>Validates and creates an explicitly selected registered identity.</summary>
     /// <remarks>The JSON input still follows the generated schema's identityType requirements.</remarks>
-    public IControlIdentity CreateControlIdentity(string applicationTypeKey, Type identityType, JObject values)
+    public IControlIdentity CreateControlIdentity(string applicationTypeKey, Type identityType, JsonElement values)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
         var registeredTypes = GetRegisteredIdentityTypes(applicationType);
@@ -222,9 +252,11 @@ public sealed class ApplicationSchemaService
 
         try
         {
-            ValidateIdentityInput(applicationType, identityType, values, registeredTypes);
+            ValidateNoDuplicateProperties(values);
+            var input = ParseObject(values, identityType, registeredTypes);
+            ValidateIdentityInput(applicationType, identityType, input, registeredTypes);
             var identity = (IControlIdentity)CreateInstance(identityType);
-            ApplyValues(identityType, identity, StripIdentityKind(values), applicationRoot: false, registeredTypes);
+            ApplyValues(identityType, identity, StripIdentityKind(input), applicationRoot: false, registeredTypes);
             return identity;
         }
         catch (Exception exception)
@@ -316,7 +348,8 @@ public sealed class ApplicationSchemaService
         converter ??= GetTypeConverter(type);
         if (converter is IApplicationJsonSchemaProvider schemaProvider)
         {
-            schema = schemaProvider.CreateJsonSchema();
+            var converterSchema = schemaProvider.CreateJsonSchema();
+            schema = ParseObject(converterSchema);
         }
         else if (converter != null && converter is not StringEnumConverter)
         {
@@ -409,9 +442,9 @@ public sealed class ApplicationSchemaService
         {
             var writer = new JTokenWriter();
             converter.WriteJson(writer, value, JsonSerializer.Create(jsonSettings));
-            return NormalizeJsonToken(writer.Token ?? JValue.CreateNull());
+            return writer.Token ?? JValue.CreateNull();
         }
-        if (IsScalar(type)) return NormalizeJsonToken(JToken.FromObject(value, JsonSerializer.Create(jsonSettings)));
+        if (IsScalar(type)) return JToken.FromObject(value, JsonSerializer.Create(jsonSettings));
         if (TryGetDictionaryTypes(type, out _, out var valueType) && value is IDictionary dictionary)
         {
             var result = new JObject();
@@ -590,15 +623,6 @@ public sealed class ApplicationSchemaService
         return copy;
     }
 
-    private static JToken NormalizeJsonToken(JToken token)
-    {
-        using var reader = new JsonTextReader(new StringReader(token.ToString(Formatting.None)))
-        {
-            DateParseHandling = DateParseHandling.None
-        };
-        return JToken.Load(reader);
-    }
-
     private static void ValidateInput(JObject schema, JObject values)
     {
         var validator = JsonSchema.FromJsonAsync(schema.ToString(Formatting.None)).GetAwaiter().GetResult();
@@ -606,6 +630,275 @@ public sealed class ApplicationSchemaService
         if (errors.Count > 0)
             throw new JsonSerializationException("Input does not match the generated JSON schema: " +
                 string.Join("; ", errors.Select(error => $"{error.Path}: {error.Kind}")));
+    }
+
+    private static void ValidateNoDuplicateProperties(JsonElement value, string path = "$")
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var propertyNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in value.EnumerateObject())
+            {
+                var propertyPath = $"{path}[{System.Text.Json.JsonSerializer.Serialize(property.Name)}]";
+                if (!propertyNames.Add(property.Name))
+                {
+                    throw new JsonSerializationException(
+                        $"Duplicate JSON property '{property.Name}' at '{propertyPath}'.");
+                }
+
+                ValidateNoDuplicateProperties(property.Value, propertyPath);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            var index = 0;
+            foreach (var item in value.EnumerateArray())
+                ValidateNoDuplicateProperties(item, $"{path}[{index++}]");
+        }
+    }
+
+    private static JObject ParseObject(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            throw new JsonSerializationException("JSON input must be an object.");
+        return (JObject)ToNewtonsoftToken(value);
+    }
+
+    private JObject ParseObject(JsonElement value, Type objectType, IReadOnlyList<Type> identityTypes,
+        bool applicationRoot = false)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            throw new JsonSerializationException("JSON input must be an object.");
+
+        var contract = GetObjectContract(objectType);
+        var result = new JObject();
+        foreach (var inputProperty in value.EnumerateObject())
+        {
+            if (applicationRoot && inputProperty.Name == nameof(IApplication.ApplicationName))
+            {
+                result[inputProperty.Name] = ToNewtonsoftToken(inputProperty.Value);
+                continue;
+            }
+
+            var property = contract.Properties.FirstOrDefault(candidate => candidate.PropertyName == inputProperty.Name);
+            if (property == null)
+            {
+                result[inputProperty.Name] = ToNewtonsoftToken(inputProperty.Value);
+                continue;
+            }
+
+            result[inputProperty.Name] = ParseInputToken(inputProperty.Value, property.PropertyType!, identityTypes,
+                GetPropertyConverter(property), GetPropertyItemConverter(property));
+        }
+        return result;
+    }
+
+    private JToken ParseInputToken(JsonElement value, Type declaredType, IReadOnlyList<Type> identityTypes,
+        JsonConverter? converter = null, JsonConverter? itemConverter = null)
+    {
+        if (value.ValueKind == JsonValueKind.Null) return JValue.CreateNull();
+
+        var type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+        converter ??= GetTypeConverter(type);
+        if (converter != null)
+            return ToNewtonsoftToken(value);
+
+        if (value.ValueKind == JsonValueKind.Number && (IsInteger(type) || IsNumber(type)))
+            return ParseNumber(value, type);
+
+        if (TryGetDictionaryTypes(type, out var keyType, out var valueType) && value.ValueKind == JsonValueKind.Object)
+        {
+            var dictionary = new JObject();
+            foreach (var entry in value.EnumerateObject())
+            {
+                var key = ConvertToken(new JValue(entry.Name), keyType, identityTypes);
+                dictionary[Convert.ToString(key, CultureInfo.InvariantCulture)!] =
+                    ParseInputToken(entry.Value, valueType, identityTypes, itemConverter);
+            }
+            return dictionary;
+        }
+
+        if (TryGetCollectionElementType(type, out var elementType) && value.ValueKind == JsonValueKind.Array)
+        {
+            var collection = new JArray();
+            foreach (var item in value.EnumerateArray())
+                collection.Add(ParseInputToken(item, elementType, identityTypes, itemConverter));
+            return collection;
+        }
+
+        if (value.ValueKind == JsonValueKind.Object && type != typeof(object))
+        {
+            if (type.IsInterface || type.IsAbstract)
+            {
+                if (!typeof(IControlIdentity).IsAssignableFrom(type))
+                    return ToNewtonsoftToken(value);
+
+                var discriminator = value.TryGetProperty(IdentityKindProperty, out var identityKind)
+                    && identityKind.ValueKind == JsonValueKind.String ? identityKind.GetString() : null;
+                var candidates = identityTypes.Where(type.IsAssignableFrom).ToArray();
+                var selectedType = discriminator == null && candidates.Length == 1 ? candidates[0]
+                    : candidates.SingleOrDefault(candidate => ApplicationTypeRegistry.GetTypeKey(candidate) == discriminator);
+                if (selectedType == null)
+                    return ToNewtonsoftToken(value);
+                type = selectedType;
+            }
+
+            return ParseObject(value, type, identityTypes);
+        }
+
+        return ToNewtonsoftToken(value);
+    }
+
+    // Keep decimal tokens exact when possible, while accepting the larger finite range of JSON doubles.
+    // Building tokens from JsonElement also avoids Newtonsoft's date parsing of ordinary JSON strings.
+    private static JToken ToNewtonsoftToken(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Object => new JObject(element.EnumerateObject()
+            .Select(property => new JProperty(property.Name, ToNewtonsoftToken(property.Value)))),
+        JsonValueKind.Array => new JArray(element.EnumerateArray().Select(ToNewtonsoftToken)),
+        JsonValueKind.String => new JValue(element.GetString()),
+        JsonValueKind.Number => ParseNumber(element),
+        JsonValueKind.True => new JValue(true),
+        JsonValueKind.False => new JValue(false),
+        JsonValueKind.Null => JValue.CreateNull(),
+        _ => throw new JsonSerializationException($"Unsupported JSON token kind '{element.ValueKind}'.")
+    };
+
+    private static JValue ParseNumber(JsonElement element)
+    {
+        var rawNumber = element.GetRawText();
+        if (TryParseExactInteger(rawNumber, out var integer))
+        {
+            if (integer >= long.MinValue && integer <= long.MaxValue) return new JValue((long)integer);
+            if (integer >= ulong.MinValue && integer <= ulong.MaxValue) return new JValue((ulong)integer);
+            return new JValue(integer);
+        }
+
+        if (decimal.TryParse(rawNumber, NumberStyles.Float, CultureInfo.InvariantCulture, out var preciseDecimal)
+            && IsExactDecimal(rawNumber, preciseDecimal))
+            return new JValue(preciseDecimal);
+        if (double.TryParse(rawNumber, NumberStyles.Float, CultureInfo.InvariantCulture, out var finiteDouble)
+            && double.IsFinite(finiteDouble))
+            return new JValue(finiteDouble);
+
+        throw new JsonSerializationException($"JSON number '{rawNumber}' is outside the supported finite numeric range.");
+    }
+
+    private static JValue ParseNumber(JsonElement element, Type targetType)
+    {
+        var rawNumber = element.GetRawText();
+        if (targetType == typeof(double))
+        {
+            var number = element.GetDouble();
+            if (!double.IsFinite(number)) throw new JsonSerializationException($"JSON number '{rawNumber}' is not a finite double.");
+            return new JValue(number);
+        }
+        if (targetType == typeof(float))
+        {
+            var number = element.GetSingle();
+            if (!float.IsFinite(number)) throw new JsonSerializationException($"JSON number '{rawNumber}' is not a finite single-precision number.");
+            return new JValue(number);
+        }
+        if (targetType == typeof(decimal))
+        {
+            if (!decimal.TryParse(rawNumber, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+                throw new JsonSerializationException($"JSON number '{rawNumber}' is outside the decimal range.");
+            return new JValue(number);
+        }
+
+        if (!TryParseExactInteger(rawNumber, out var integer))
+            throw new JsonSerializationException($"JSON number '{rawNumber}' is not an integer value for '{targetType.FullName}'.");
+        try
+        {
+            if (targetType == typeof(BigInteger)) return new JValue(integer);
+            if (targetType == typeof(byte)) return new JValue((byte)integer);
+            if (targetType == typeof(sbyte)) return new JValue((sbyte)integer);
+            if (targetType == typeof(short)) return new JValue((short)integer);
+            if (targetType == typeof(ushort)) return new JValue((ushort)integer);
+            if (targetType == typeof(int)) return new JValue((int)integer);
+            if (targetType == typeof(uint)) return new JValue((uint)integer);
+            if (targetType == typeof(long)) return new JValue((long)integer);
+            if (targetType == typeof(ulong)) return new JValue((ulong)integer);
+        }
+        catch (OverflowException exception)
+        {
+            throw new JsonSerializationException($"JSON number '{rawNumber}' is outside the range of '{targetType.FullName}'.", exception);
+        }
+        throw new JsonSerializationException($"Unsupported numeric type '{targetType.FullName}'.");
+    }
+
+    private static bool TryParseExactInteger(string rawNumber, out BigInteger integer)
+    {
+        if (!TryParseBase10(rawNumber, out var significand, out var scale))
+        {
+            integer = default;
+            return false;
+        }
+        if (scale > 0)
+        {
+            var divisor = BigInteger.Pow(10, scale);
+            var quotient = BigInteger.DivRem(significand, divisor, out var remainder);
+            if (!remainder.IsZero)
+            {
+                integer = default;
+                return false;
+            }
+            integer = quotient;
+            return true;
+        }
+        integer = significand * BigInteger.Pow(10, -scale);
+        return true;
+    }
+
+    private static bool IsExactDecimal(string rawNumber, decimal value)
+    {
+        if (!TryParseBase10(rawNumber, out var inputSignificand, out var inputScale)) return false;
+        var bits = decimal.GetBits(value);
+        var decimalSignificand = (BigInteger)(uint)bits[0]
+            | (BigInteger)(uint)bits[1] << 32
+            | (BigInteger)(uint)bits[2] << 64;
+        var decimalScale = (bits[3] >> 16) & 0x7f;
+        if ((bits[3] & int.MinValue) != 0) decimalSignificand = -decimalSignificand;
+
+        if (inputScale > decimalScale)
+            decimalSignificand *= BigInteger.Pow(10, inputScale - decimalScale);
+        else if (decimalScale > inputScale)
+            inputSignificand *= BigInteger.Pow(10, decimalScale - inputScale);
+        return inputSignificand == decimalSignificand;
+    }
+
+    private static bool TryParseBase10(string rawNumber, out BigInteger significand, out int scale)
+    {
+        significand = default;
+        scale = 0;
+        var exponentIndex = rawNumber.IndexOfAny(['e', 'E']);
+        var mantissa = exponentIndex < 0 ? rawNumber : rawNumber[..exponentIndex];
+        var exponent = 0;
+        if (exponentIndex >= 0 && !int.TryParse(rawNumber[(exponentIndex + 1)..], NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out exponent)) return false;
+
+        var negative = mantissa.StartsWith('-');
+        if (negative || mantissa.StartsWith('+')) mantissa = mantissa[1..];
+        var decimalPoint = mantissa.IndexOf('.');
+        var fractionDigits = decimalPoint < 0 ? 0 : mantissa.Length - decimalPoint - 1;
+        var digits = decimalPoint < 0 ? mantissa : mantissa.Remove(decimalPoint, 1);
+        if (!BigInteger.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out significand)) return false;
+        if (negative) significand = -significand;
+        scale = fractionDigits - exponent;
+        if (scale > 10000) return false;
+        if (scale < 0)
+        {
+            if (-scale > 10000) return false;
+            significand *= BigInteger.Pow(10, -scale);
+            scale = 0;
+        }
+        return true;
+    }
+
+    private static JsonElement ToJsonElement(JToken token)
+    {
+        using var document = JsonDocument.Parse(token.ToString(Formatting.None));
+        return document.RootElement.Clone();
     }
 
     private JsonConverter? GetPropertyConverter(JsonProperty property) => property.Converter ??

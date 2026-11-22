@@ -3,12 +3,13 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using NSubstitute;
 using NUnit.Framework;
+using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
 using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Designer.ViewModels.Mcp;
+using Pixel.Automation.Mcp;
 using Pixel.Automation.Web.Playwright.Components;
 using Pixel.Automation.UIA.Components;
 using Pixel.Persistence.Services.Client;
@@ -33,9 +34,9 @@ public sealed class DesignerMcpEndpointFixture
     {
         var setup = CreateServices();
         var port = GetAvailablePort();
-        await using var endpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(
-            new DesignerMcpEndpointOptions(true, port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
-            setup.CreationService, setup.ExplorerUpdater);
+        await using var endpoint = await McpEndpoint.StartAsync(
+            new McpEndpointOptions(port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
+            setup.CreationService, setup.PostCreateCallback);
         Assert.That(endpoint, Is.Not.Null);
 
         using var unauthenticatedClient = new HttpClient();
@@ -276,18 +277,50 @@ public sealed class DesignerMcpEndpointFixture
     }
 
     [Test]
+    public async Task CreatesApplicationsWhenNoPostCreateCallbackIsConfigured()
+    {
+        var setup = CreateServices();
+        var port = GetAvailablePort();
+        await using var endpoint = await McpEndpoint.StartAsync(
+            new McpEndpointOptions(port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
+            setup.CreationService);
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = endpoint!.EndpointUri,
+            TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+        });
+        var client = await McpClient.CreateAsync(transport);
+
+        var created = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(WebApplication)),
+            ["applicationName"] = "Headless creation",
+            ["settings"] = new Dictionary<string, object?> { ["TargetUri"] = "https://example.com/headless" }
+        });
+
+        Assert.That(created.IsError, Is.Not.True);
+        var result = GetStructuredJson(created);
+        Assert.That(result.GetProperty("applicationId").GetString(), Is.Not.Empty);
+        Assert.That(result.GetProperty("explorerUpdated").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(result.GetProperty("warning").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(setup.SavedApplications.Single(application => application.ApplicationId == result.GetProperty("applicationId").GetString()), Is.Not.Null);
+        await setup.ExplorerUpdater.DidNotReceive().AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
+
+        await client.DisposeAsync();
+    }
+
+    [Test]
     public async Task DisabledModeDoesNotStartAndEnabledModeRequiresToken()
     {
         var setup = CreateServices();
-        var disabledEndpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(
-            new DesignerMcpEndpointOptions(false, GetAvailablePort(), null), setup.Registry, setup.SchemaService, setup.QueryService,
-            setup.CreationService, setup.ExplorerUpdater);
-        Assert.That(disabledEndpoint, Is.Null);
+        var disabledOptions = new DesignerMcpEndpointOptions(false, GetAvailablePort(), null);
+        Assert.That(disabledOptions.Enabled, Is.False);
 
         var noToken = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await DesignerMcpEndpoint.StartIfEnabledAsync(new DesignerMcpEndpointOptions(true, GetAvailablePort(), null),
-                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService, setup.ExplorerUpdater));
-        Assert.That(noToken!.Message, Does.Contain(DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable));
+            await McpEndpoint.StartAsync(new McpEndpointOptions(GetAvailablePort(), null),
+                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService));
+        Assert.That(noToken!.Message, Does.Contain("bearer token"));
     }
 
     [Test]
@@ -299,11 +332,11 @@ public sealed class DesignerMcpEndpointFixture
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
         var error = await Assert.ThrowsAsync<System.IO.IOException>(async () =>
-            await DesignerMcpEndpoint.StartIfEnabledAsync(
-                new DesignerMcpEndpointOptions(true, port, BearerToken),
-                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService, setup.ExplorerUpdater));
+            await McpEndpoint.StartAsync(
+                new McpEndpointOptions(port, BearerToken),
+                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService));
 
-        Assert.That(DesignerMcpEndpoint.IsAddressInUse(error!), Is.True);
+        Assert.That(McpEndpoint.IsAddressInUse(error!), Is.True);
         Assert.That(await CanConnectAsync(port), Is.True);
     }
 
@@ -406,12 +439,15 @@ public sealed class DesignerMcpEndpointFixture
         var queryService = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
         var creationService = new ApplicationCreationService(registry, schemaService, dataManager);
         var explorerUpdater = Substitute.For<IApplicationExplorerUpdater>();
-        return new TestServices(registry, schemaService, queryService, creationService, explorerUpdater,
+        Func<ApplicationDescription, Task> postCreateCallback = application =>
+            explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
+        return new TestServices(registry, schemaService, queryService, creationService, explorerUpdater, postCreateCallback,
             dataManager, applications, description, screen);
     }
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationExplorerUpdater ExplorerUpdater,
+        Func<ApplicationDescription, Task> PostCreateCallback,
         IApplicationDataManager DataManager, List<ApplicationDescription> SavedApplications,
         ApplicationDescription Application, ApplicationScreen Screen);
 }

@@ -1,0 +1,239 @@
+#nullable enable
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using NSubstitute;
+using NUnit.Framework;
+using Pixel.Automation.Applications;
+using Pixel.Automation.Core.Attributes;
+using Pixel.Automation.Core.Controls;
+using Pixel.Automation.Core.Interfaces;
+using Pixel.Automation.Core.Models;
+using Pixel.Automation.Mcp;
+using Pixel.Persistence.Services.Client;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Runtime.Serialization;
+using System.Text.Json;
+
+namespace Pixel.Automation.Mcp.Tests;
+
+[TestFixture]
+public sealed class McpEndpointFixture
+{
+    private const string BearerToken = "headless-test-token";
+
+    [Test]
+    public async Task CrossPlatformHostServesAllToolsWithAuthenticationAndNoExplorerCallback()
+    {
+        var repository = CreateRepository();
+        var port = GetAvailablePort();
+        await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
+            repository.Registry, repository.SchemaService, repository.QueryService, repository.CreationService);
+
+        using var httpClient = new HttpClient();
+        var unauthorized = await httpClient.PostAsync(endpoint.EndpointUri, new StringContent("{}"));
+        Assert.That(unauthorized.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+
+        using var wrongOriginRequest = new HttpRequestMessage(HttpMethod.Post, endpoint.EndpointUri)
+        {
+            Content = new StringContent("{}")
+        };
+        wrongOriginRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken);
+        wrongOriginRequest.Headers.Add("Origin", "https://untrusted.example");
+        Assert.That((await httpClient.SendAsync(wrongOriginRequest)).StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+
+        using var wrongHostRequest = new HttpRequestMessage(HttpMethod.Post, endpoint.EndpointUri)
+        {
+            Content = new StringContent("{}")
+        };
+        wrongHostRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken);
+        wrongHostRequest.Headers.Host = $"untrusted.example:{port}";
+        Assert.That((await httpClient.SendAsync(wrongHostRequest)).StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = endpoint.EndpointUri,
+            TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+        });
+        var client = await McpClient.CreateAsync(transport);
+        var tools = await client.ListToolsAsync();
+        Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
+        {
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application"
+        }));
+
+        var typeResult = GetStructuredJson(await client.CallToolAsync("list_application_types"));
+        Assert.That(typeResult.GetProperty("items").EnumerateArray().Any(item =>
+            item.GetProperty("typeKey").GetString() == ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessApplication))), Is.True);
+
+        var applicationList = GetStructuredJson(await client.CallToolAsync("list_applications"));
+        Assert.That(applicationList.GetProperty("items")[0].GetProperty("name").GetString(), Is.EqualTo("Seed application"));
+
+        var application = repository.SeedApplication;
+        var applicationDetail = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId
+        }));
+        Assert.That(applicationDetail.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
+        Assert.That(applicationDetail.GetProperty("screens")[0].GetProperty("name").GetString(), Is.EqualTo("Home"));
+
+        var controlList = GetStructuredJson(await client.CallToolAsync("list_controls", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["screenId"] = repository.HomeScreen.ScreenId
+        }));
+        Assert.That(controlList.GetProperty("items").GetArrayLength(), Is.EqualTo(1));
+
+        var controlDetail = GetStructuredJson(await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["controlId"] = "headless-control",
+            ["version"] = "1.0"
+        }));
+        Assert.That(controlDetail.GetProperty("identity").GetProperty("Selector").GetString(), Is.EqualTo("#seed"));
+
+        var created = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessApplication)),
+            ["applicationName"] = "Created headlessly",
+            ["settings"] = new Dictionary<string, object?> { ["Precision"] = 1.5e-28 }
+        });
+        Assert.That(created.IsError, Is.Not.True);
+        var createdResult = GetStructuredJson(created);
+        var createdId = createdResult.GetProperty("applicationId").GetString();
+        Assert.That(createdId, Is.Not.Empty);
+        Assert.That(createdResult.GetProperty("explorerUpdated").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(createdResult.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
+
+        var createdReadback = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = createdId
+        }));
+        Assert.That(createdReadback.GetProperty("application").GetProperty("name").GetString(), Is.EqualTo("Created headlessly"));
+        Assert.That(createdReadback.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
+
+        var missingApplication = await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = "not-installed"
+        });
+        Assert.That(missingApplication.IsError, Is.True);
+        Assert.That(GetToolError(missingApplication).GetProperty("code").GetString(),
+            Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication.ToString()));
+
+        var invalidVersion = await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["controlId"] = "headless-control",
+            ["version"] = "not-a-version"
+        });
+        Assert.That(invalidVersion.IsError, Is.True);
+        Assert.That(GetToolError(invalidVersion).GetProperty("code").GetString(), Is.EqualTo("InvalidVersion"));
+
+        await client.DisposeAsync();
+        await endpoint.StopAsync();
+        Assert.That(await CanConnectAsync(port), Is.False, "Stopping the host should release its loopback port.");
+    }
+
+    private static JsonElement GetStructuredJson(CallToolResult result)
+    {
+        Assert.That(result.StructuredContent.HasValue, Is.True);
+        var text = result.Content.OfType<TextContentBlock>().Single().Text;
+        using var document = JsonDocument.Parse(text);
+        Assert.That(document.RootElement.GetRawText(), Is.EqualTo(result.StructuredContent!.Value.GetRawText()));
+        return result.StructuredContent!.Value;
+    }
+
+    private static JsonElement GetToolError(CallToolResult result)
+    {
+        using var document = JsonDocument.Parse(result.Content.OfType<TextContentBlock>().Single().Text);
+        return document.RootElement.Clone();
+    }
+
+    private static TestRepository CreateRepository()
+    {
+        var applicationObject = new HeadlessApplication { ApplicationName = "Seed application", Precision = 1.5e-28 };
+        var description = new ApplicationDescription(applicationObject)
+        {
+            ApplicationType = applicationObject.GetType().Name,
+            SupportedPlatforms = new[] { "HEADLESS" }
+        };
+        var homeScreen = new ApplicationScreen("Home");
+        homeScreen.AvailableControls.Add("headless-control");
+        description.Screens.Add(homeScreen);
+
+        var control = new ControlDescription(new HeadlessIdentity
+        {
+            ApplicationId = description.ApplicationId,
+            Selector = "#seed"
+        })
+        {
+            ApplicationId = description.ApplicationId,
+            ControlId = "headless-control",
+            ControlName = "Seed control",
+            GroupName = "Default",
+            Version = new Version(1, 0)
+        };
+        var applications = new List<ApplicationDescription> { description };
+        var dataManager = Substitute.For<IApplicationDataManager>();
+        dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
+        {
+            applications.Add(call.Arg<ApplicationDescription>());
+            return Task.CompletedTask;
+        });
+        dataManager.GetAllVersionsOfControl(description.ApplicationId, control.ControlId)
+            .Returns(_ => new[] { control });
+
+        var typeProvider = Substitute.For<ITypeProvider>();
+        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(HeadlessApplication) });
+        var registry = new ApplicationTypeRegistry(typeProvider);
+        var schemas = new ApplicationSchemaService(registry);
+        var queries = new ApplicationRepositoryQueryService(dataManager, registry, schemas);
+        var creation = new ApplicationCreationService(registry, schemas, dataManager);
+        return new TestRepository(registry, schemas, queries, creation, description, homeScreen);
+    }
+
+    private static int GetAvailablePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static async Task<bool> CanConnectAsync(int port)
+    {
+        using var client = new TcpClient();
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, port);
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    private sealed record TestRepository(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
+        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService,
+        ApplicationDescription SeedApplication, ApplicationScreen HomeScreen);
+}
+
+[DataContract]
+[ControlIdentityType(typeof(HeadlessIdentity))]
+public sealed class HeadlessApplication : Pixel.Automation.Core.Application
+{
+    [DataMember]
+    public double Precision { get; set; } = 1.5e-28;
+}
+
+[DataContract]
+public sealed class HeadlessIdentity : ControlIdentity
+{
+    [DataMember]
+    public string Selector { get; set; } = string.Empty;
+
+    public override object Clone() => new HeadlessIdentity { Name = Name, Selector = Selector };
+}

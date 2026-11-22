@@ -2,7 +2,16 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Pixel.Automation.Designer.ViewModels.Mcp;
+namespace Pixel.Automation.Mcp;
+
+public sealed record CreatedApplicationResult(
+    [property: JsonPropertyName("applicationId")] string ApplicationId,
+    [property: JsonPropertyName("applicationName")] string ApplicationName,
+    [property: JsonPropertyName("typeKey")] string TypeKey,
+    [property: JsonPropertyName("homeScreenId")] string HomeScreenId,
+    [property: JsonPropertyName("settings")] JsonElement Settings,
+    [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
+    [property: JsonPropertyName("warning")] string? Warning);
 
 public sealed record ApplicationTypesResult(
     [property: JsonPropertyName("items")] IReadOnlyList<ApplicationTypeSummaryResult> Items,

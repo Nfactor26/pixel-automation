@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
@@ -18,7 +18,6 @@
 		<PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="$(OpenTelemetryInstrumentationHttpVersion)" />
 		<PackageReference Include="Polly" Version="$(PollyVersion)" />
 		<PackageReference Include="MahApps.Metro" Version="$(MahAppsMetroVersion)" />
-		<PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
 		<PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="$(MicrosoftExtensionsConfigurationBinderVersion)" />
 		<PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="$(MicrosoftExtensionsConfigurationJsonVersion)" />
 		<PackageReference Include="Ninject" Version="$(NinjectVersion)" />
@@ -68,6 +67,8 @@
 		<ProjectReference Include="..\Pixel.Automation.AppExplorer.ViewModels\Pixel.Automation.AppExplorer.ViewModels.csproj">
 			<Private>false</Private>
 		</ProjectReference>	
+		<ProjectReference Include="..\Pixel.Automation.Applications\Pixel.Automation.Applications.csproj" />
+		<ProjectReference Include="..\Pixel.Automation.Mcp\Pixel.Automation.Mcp.csproj" />
 		<ProjectReference Include="..\Pixel.Persistence.Services.Client\Pixel.Persistence.Services.Client.csproj" />
 	</ItemGroup>
 

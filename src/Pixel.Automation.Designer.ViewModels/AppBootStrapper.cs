@@ -11,6 +11,7 @@ using Pixel.Automation.Core.Components;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Designer.ViewModels.Modules;
 using Pixel.Automation.Designer.ViewModels.Mcp;
+using Pixel.Automation.Mcp;
 using Pixel.Automation.Designer.ViewModels.Shell;
 using Pixel.Automation.Editor.Core;
 using Pixel.Automation.RunTime;
@@ -35,7 +36,7 @@ namespace Pixel.Automation.Designer.ViewModels
 
         private IConfiguration configuration;
 
-        private DesignerMcpEndpoint mcpEndpoint;
+        private McpEndpoint mcpEndpoint;
 
         private readonly CancellationTokenSource mcpShutdown = new();
            
@@ -142,18 +143,24 @@ namespace Pixel.Automation.Designer.ViewModels
             try
             {
                 port = configuration.GetValue<int?>("mcp:port") ?? DesignerMcpEndpointOptions.DefaultPort;
-                var options = new DesignerMcpEndpointOptions(true, port,
-                    Environment.GetEnvironmentVariable(DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable));
-                mcpEndpoint = await DesignerMcpEndpoint.StartIfEnabledAsync(options,
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationTypeRegistry>(),
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationSchemaService>(),
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Repository.ApplicationRepositoryQueryService>(),
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.ApplicationCreationService>(),
-                    kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.IApplicationExplorerUpdater>(), shutdownToken);
+                var bearerToken = Environment.GetEnvironmentVariable(DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable);
+                if (string.IsNullOrWhiteSpace(bearerToken))
+                    throw new InvalidOperationException($"Set {DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable} before enabling the Designer MCP endpoint.");
+                var explorerUpdater = kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.IApplicationExplorerUpdater>();
+                Func<Pixel.Automation.Core.Models.ApplicationDescription, Task> postCreateCallback =
+                    application => explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
+                mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
+                    kernel.Get<Pixel.Automation.Applications.ApplicationTypeRegistry>(),
+                    kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
+                    kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
+                    kernel.Get<Pixel.Automation.Applications.ApplicationCreationService>(),
+                    postCreateCallback,
+                    configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
+                    cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)
                     logger.Information("Designer MCP endpoint listening at {Endpoint}.", mcpEndpoint.EndpointUri);
             }
-            catch (Exception ex) when (DesignerMcpEndpoint.IsAddressInUse(ex))
+            catch (Exception ex) when (McpEndpoint.IsAddressInUse(ex))
             {
                 logger.Error(ex, "Designer MCP endpoint could not start because loopback port {Port} is already in use. Designer remains available.", port);
             }

@@ -1,6 +1,7 @@
 ﻿using Caliburn.Micro;
 using Dawn;
 using Notifications.Wpf.Core;
+using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;

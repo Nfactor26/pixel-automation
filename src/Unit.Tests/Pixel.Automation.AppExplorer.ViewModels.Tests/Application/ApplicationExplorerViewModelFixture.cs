@@ -2,6 +2,7 @@
 using Notifications.Wpf.Core;
 using NSubstitute;
 using NUnit.Framework;
+using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.Core.Interfaces;

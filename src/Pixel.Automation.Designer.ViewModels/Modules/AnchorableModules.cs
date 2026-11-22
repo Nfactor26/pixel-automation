@@ -2,10 +2,10 @@
 using Ninject;
 using Ninject.Extensions.Conventions;
 using Ninject.Modules;
+using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.AppExplorer.ViewModels.Control;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
 using Pixel.Automation.AppExplorer.ViewModels.Prefab;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Editor.Core;

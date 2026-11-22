@@ -4,12 +4,12 @@ using Newtonsoft.Json.Linq;
 using System.Text.RegularExpressions;
 using System.Xml;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Application;
+namespace Pixel.Automation.Applications;
 
 /// <summary>Lets a property converter declare the JSON shape it reads and writes.</summary>
 public interface IApplicationJsonSchemaProvider
 {
-    JObject CreateJsonSchema();
+    System.Text.Json.JsonElement CreateJsonSchema();
 }
 
 /// <summary>Uses the ISO 8601 duration representation for TimeSpan values.</summary>
@@ -51,10 +51,15 @@ public sealed class Iso8601TimeSpanConverter : JsonConverter, IApplicationJsonSc
         writer.WriteValue(XmlConvert.ToString((TimeSpan)value));
     }
 
-    public JObject CreateJsonSchema() => new()
+    public System.Text.Json.JsonElement CreateJsonSchema()
     {
-        ["type"] = "string",
-        ["format"] = "duration",
-        ["pattern"] = IsoDuration.ToString()
-    };
+        var schema = new JObject
+        {
+            ["type"] = "string",
+            ["format"] = "duration",
+            ["pattern"] = IsoDuration.ToString()
+        };
+        using var document = System.Text.Json.JsonDocument.Parse(schema.ToString(Newtonsoft.Json.Formatting.None));
+        return document.RootElement.Clone();
+    }
 }

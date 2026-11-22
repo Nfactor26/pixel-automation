@@ -58,6 +58,39 @@ Lists return compact summaries and support a bounded page size, continuation cur
 | get_control | Application ID, control ID, optional version | Name, one owning screen ID and name, version and identity details. |
 | add_control | Application ID, screen ID, name, typed identity fields | Control ID, screen ID, initial version and normalized identity. Resolve the identity type from the owner. |
 
+## Refactor before task 5
+
+The refactor moved repository operations and HTTP hosting into two reusable libraries. The six existing MCP tools and the Designer creation flow passed automated verification across four test projects. Continue with task 5, `update_application`. [Verification](DesignerMcpEndpoint.md#verification)
+
+```text
+Designer startup and configuration
+    ├─ Pixel.Automation.Mcp → Pixel.Automation.Applications → Core and persistence
+    └─ AppExplorer UI      → Pixel.Automation.Applications
+
+Future standalone executable → Pixel.Automation.Mcp
+                               → supplies plugins, persistence and host configuration
+```
+
+| Project | Responsibility |
+| --- | --- |
+| `Pixel.Automation.Applications` | Type discovery, schema generation and conversion, repository queries, and creation. Reference Core and the existing persistence client. |
+| `Pixel.Automation.Mcp` | Tool registration, application tool adapters and DTOs, result and error formatting, and reusable Streamable HTTP hosting. Reference the Applications library. |
+| Designer and AppExplorer | Read Designer configuration, supply existing service instances, control host lifetime and update WPF collections on the dispatcher. |
+
+Both libraries should use the solution's cross-platform target framework. Keep plugin discovery at the host boundary through the existing `ITypeProvider`. Installed plugins retain their own platform requirements. A standalone executable would also need to configure its serializer, inventory and persistence mode. Use a headless test host to prove the dependency split in this checkpoint.
+
+### Refactoring tasks
+
+1. **Move the application services.** Move `ApplicationTypeRegistry`, `ApplicationSchemaService`, its converters, `ApplicationRepositoryQueryService` and `ApplicationCreationService` into `Pixel.Automation.Applications`. Update the solution, project references and tests. Keep `ControlIdentityTypeAttribute` in Core because plugins already use it. The explorer and MCP should use the same configured repository instances. The new library must build without WPF, WinForms, Designer or the MCP SDK.
+2. **Simplify the JSON boundary.** Keep names, IDs, revisions, paging, results and errors typed. Use a single `JsonElement` for each plugin-defined payload exposed by shared service or MCP APIs. Keep `JObject`, token traversal and Newtonsoft conversion inside the schema implementation. Remove the duplicate settings fields from `ApplicationCreationResult` and prepare its settings payload before persistence. Keep Newtonsoft for native persistence where already configured. Preserve existing property names, typed scalar values, nested identities and converter behavior. Parse inputs with settings that preserve JSON strings and numeric precision. Reuse typed projection records when the wire shape already matches and keep MCP-specific records beside their tools.
+3. **Separate the explorer refresh.** Keep `IApplicationExplorerUpdater` on the Designer side. Give the MCP host an optional, awaited post-create callback that receives the committed application through a UI-independent contract. Designer supplies it and dispatches the refresh while preserving the user's selection. The existing explorer command can continue to select the new application and open its grid. Preserve the saved ID and refresh warning if the callback fails. Hosting and creation must work with no callback. Make the refresh status optional for headless hosts and keep its current meaning for Designer clients. Use this single extension point for the current flow.
+4. **Move MCP hosting and tool adapters.** Move `ApplicationMcpTools`, its DTOs and `McpToolRunner` into `Pixel.Automation.Mcp` along with reusable endpoint setup. Make service registration and tool registration reusable so a host can supply existing instances. Keep Designer-specific settings, environment variable names, startup and shutdown in Designer. Preserve the current opt-in configuration, loopback endpoint, bearer authentication, Host and Origin validation, tool names, response fields and error codes. Keep an explicit registration point for additional tool groups.
+5. **Verify both hosts.** Adapt the existing SDK HTTP integration fixture to run against the new library with no Designer project reference, using test repository services and a temporary inventory where needed. Exercise discovery, all read tools and creation with no UI callback. Cover the Designer callback path, including a refresh failure that returns the saved ID, and keep existing persistence recovery tests. Build both libraries and Designer. Verify the project dependency graph excludes the Windows desktop framework from the reusable libraries. Update [Designer MCP endpoint](DesignerMcpEndpoint.md) and the two service guides with the final project boundaries and configuration. Record live Designer checks separately from SDK integration checks.
+
+The handoff for each assignment can use the prompt below.
+
+> Implement refactoring task N under “Refactor before task 5” in docs/DESIGNER-MCP-APPLICATION-PLAN.md. Read applicable AGENTS.md instructions and inspect the current service, host and tests before editing. Preserve the existing tool contracts and user-visible behavior. Follow the repository's naming and formatting conventions. Use readable methods and comments that explain decisions. Run the affected tests and builds. Report what moved, any dependency or contract changes, exact verification results, and any pending live Designer checks. Stop at the end of the assigned refactoring task.
+
 ## Luna implementation tasks
 
 Tasks 1, 1a and 2 are implemented and committed. Task 3 is implemented with automated HTTP client coverage. During the task 4 live smoke run, the full Designer started without an automation project, served MCP reads, returned a saved UI rename on the next query and released the port after its window closed. The process remained alive without a window and required explicit termination; see docs/DesignerMcpEndpoint.md for that observation.
@@ -92,10 +125,13 @@ Execute one row per assignment in dependency order. Each checkpoint should leave
 
 Run these commands from the repository root on Windows. Add the affected host or plugin tests as their tasks land.
 
-```powershell
-dotnet test src/Unit.Tests/Pixel.Automation.AppExplorer.ViewModels.Tests/Pixel.Automation.AppExplorer.ViewModels.Tests.csproj
-dotnet build src/Pixel.Automation.Designer.Views/Pixel.Automation.Designer.Views.csproj
-```
+  ```powershell
+  dotnet test src/Unit.Tests/Pixel.Automation.Applications.Tests/Pixel.Automation.Applications.Tests.csproj
+  dotnet test src/Unit.Tests/Pixel.Persistence.Services.Client.Tests/Pixel.Persistence.Services.Client.Tests.csproj
+  dotnet test src/Unit.Tests/Pixel.Automation.AppExplorer.ViewModels.Tests/Pixel.Automation.AppExplorer.ViewModels.Tests.csproj
+  dotnet test src/Unit.Tests/Pixel.Automation.Mcp.Tests/Pixel.Automation.Mcp.Tests.csproj
+  dotnet build src/Pixel.Automation.Designer.Views/Pixel.Automation.Designer.Views.csproj
+  ```
 
 ## Source map
 

@@ -1,16 +1,15 @@
 #nullable enable
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
-using Newtonsoft.Json.Linq;
+using Pixel.Automation.Applications;
+using Pixel.Automation.Core.Models;
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using System.ComponentModel;
-using Serilog;
 
-using static Pixel.Automation.Designer.ViewModels.Mcp.McpToolRunner;
+using static Pixel.Automation.Mcp.McpToolRunner;
 
-namespace Pixel.Automation.Designer.ViewModels.Mcp;
+namespace Pixel.Automation.Mcp;
 
 /// <summary>Application and control tools backed by the Designer repository and shared creation operation.</summary>
 [McpServerToolType]
@@ -20,19 +19,22 @@ public sealed class ApplicationMcpTools
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
     private readonly ApplicationCreationService creationService;
-    private readonly IApplicationExplorerUpdater explorerUpdater;
+    private readonly Func<ApplicationDescription, Task>? postCreateCallback;
     private readonly McpToolRunner toolRunner;
+    private readonly ILogger<ApplicationMcpTools> logger;
 
     public ApplicationMcpTools(ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
-        IApplicationExplorerUpdater explorerUpdater, McpToolRunner toolRunner)
+        McpToolRunner toolRunner, ILogger<ApplicationMcpTools> logger,
+        Func<ApplicationDescription, Task>? postCreateCallback = null)
     {
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
         this.creationService = creationService;
-        this.explorerUpdater = explorerUpdater;
         this.toolRunner = toolRunner;
+        this.logger = logger;
+        this.postCreateCallback = postCreateCallback;
     }
 
     [McpServerTool(Name = "create_application", UseStructuredContent = true),
@@ -46,32 +48,32 @@ public sealed class ApplicationMcpTools
             if (string.IsNullOrWhiteSpace(applicationName))
                 throw McpToolRunner.CreateToolError("InvalidApplicationName", "Application name must not be empty or whitespace.", typeKey);
 
-            JObject? settingsObject = null;
             if (settings.HasValue)
             {
                 if (settings.Value.ValueKind != JsonValueKind.Object)
                     throw McpToolRunner.CreateToolError("InvalidApplicationSettings", "Settings must be a JSON object.", typeKey);
-                settingsObject = JObject.Parse(settings.Value.GetRawText());
             }
 
-            var created = await creationService.CreateAsync(typeKey, applicationName, settingsObject).ConfigureAwait(false);
-            var explorerUpdated = true;
+            var created = await creationService.CreateAsync(typeKey, applicationName, settings).ConfigureAwait(false);
+            bool? explorerUpdated = postCreateCallback == null ? null : true;
             string? warning = null;
-            try
+            if (postCreateCallback != null)
             {
-                // MCP creation refreshes the explorer without changing the user's selection.
-                await explorerUpdater.AddCreatedApplicationAsync(created.Application, selectApplication: false).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                explorerUpdated = false;
-                warning = $"The application was saved, but the Designer explorer could not refresh. Retrieve application '{created.Application.ApplicationId}' by ID; do not repeat creation.";
-                Log.Error(exception, "Explorer refresh failed after application {ApplicationId} and Home screen {HomeScreenId} were saved.",
-                    created.Application.ApplicationId, created.HomeScreenId);
+                try
+                {
+                    await postCreateCallback(created.Application).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    explorerUpdated = false;
+                    warning = $"The application was saved, but the Designer explorer could not refresh. Retrieve application '{created.Application.ApplicationId}' by ID; do not repeat creation.";
+                    logger.LogError(exception, "Post-create callback failed after application {ApplicationId} and Home screen {HomeScreenId} were saved.",
+                        created.Application.ApplicationId, created.HomeScreenId);
+                }
             }
 
             return new CreatedApplicationResult(created.Application.ApplicationId, created.Application.ApplicationName,
-                typeKey, created.HomeScreenId, created.SettingsJson, explorerUpdated, warning);
+                typeKey, created.HomeScreenId, created.Settings, explorerUpdated, warning);
         });
 
     [McpServerTool(Name = "list_application_types", UseStructuredContent = true),
@@ -91,10 +93,10 @@ public sealed class ApplicationMcpTools
             if (!typeRegistry.TryResolve(typeKey, out var applicationType))
                 throw CreateToolError("UnknownApplicationType", $"Application type '{typeKey}' is not installed.", typeKey);
 
-            var settingsSchema = ToJsonElement(schemaService.GetApplicationSettingsSchema(typeKey, includeDefaults: true));
+            var settingsSchema = schemaService.GetApplicationSettingsSchema(typeKey, includeDefaults: true);
             var identities = schemaService.GetControlIdentitySchemas(typeKey, includeDefaults: true)
                 .Select(identity => new IdentitySchemaResult(ApplicationTypeRegistry.GetTypeKey(identity.IdentityType),
-                    ToJsonElement(identity.Schema))).ToArray();
+                    identity.Schema)).ToArray();
             return new ApplicationTypesResult(new[] { ToTypeSummary(applicationType) },
                 ToJsonElement(new ApplicationTypeSchemaResult(ToTypeSummary(applicationType), settingsSchema, identities)));
         });
@@ -114,7 +116,7 @@ public sealed class ApplicationMcpTools
         toolRunner.Run("get_application", applicationId, () =>
         {
             var detail = queryService.GetApplication(applicationId);
-            return new ApplicationDetailResult(ToApplicationSummary(detail.Application), ToJsonElement(detail.Settings),
+            return new ApplicationDetailResult(ToApplicationSummary(detail.Application), detail.Settings,
                 detail.Screens.Select(screen => new ApplicationScreenResult(screen.ScreenId, screen.Name, screen.ControlCount)).ToArray());
         });
 
@@ -140,7 +142,7 @@ public sealed class ApplicationMcpTools
             if (version != null && !Version.TryParse(version, out exactVersion))
                 throw CreateToolError("InvalidVersion", $"Version '{version}' is not a valid numeric version.", controlId);
             var detail = queryService.GetControl(applicationId, controlId, exactVersion);
-            return new ControlDetailResult(ToControlSummary(detail.Control), ToJsonElement(detail.Identity));
+            return new ControlDetailResult(ToControlSummary(detail.Control), detail.Identity);
         });
 
     private static ApplicationTypeSummaryResult ToTypeSummary(ApplicationTypeInfo application) =>
@@ -158,12 +160,3 @@ public sealed class ApplicationMcpTools
     private static PageResult<TResult> ToPage<TSource, TResult>(RepositoryPage<TSource> page, Func<TSource, TResult> convert) =>
         new(page.Items.Select(convert).ToArray(), page.Page, page.PageSize, page.TotalCount, page.HasMore);
 }
-
-public sealed record CreatedApplicationResult(
-    [property: System.Text.Json.Serialization.JsonPropertyName("applicationId")] string ApplicationId,
-    [property: System.Text.Json.Serialization.JsonPropertyName("applicationName")] string ApplicationName,
-    [property: System.Text.Json.Serialization.JsonPropertyName("typeKey")] string TypeKey,
-    [property: System.Text.Json.Serialization.JsonPropertyName("homeScreenId")] string HomeScreenId,
-    [property: System.Text.Json.Serialization.JsonPropertyName("settings")] JsonElement Settings,
-    [property: System.Text.Json.Serialization.JsonPropertyName("explorerUpdated")] bool ExplorerUpdated,
-    [property: System.Text.Json.Serialization.JsonPropertyName("warning")] string? Warning);

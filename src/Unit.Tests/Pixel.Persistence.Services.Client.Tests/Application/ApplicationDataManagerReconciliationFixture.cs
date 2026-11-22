@@ -1,7 +1,6 @@
 #nullable enable
 using NSubstitute;
 using NUnit.Framework;
-using Pixel.Automation.AppExplorer.ViewModels.Tests;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
@@ -11,9 +10,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.Serialization;
 using System.Threading.Tasks;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
+namespace Pixel.Persistence.Services.Client.Tests;
+
+[DataContract]
+public sealed class ReconciliationApplication : Application
+{
+    [DataMember(Order = 10)]
+    public string ExecutablePath { get; set; } = string.Empty;
+}
 
 [TestFixture]
 public sealed class ApplicationDataManagerReconciliationFixture
@@ -56,7 +63,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
 
         Assert.That(result!.ApplicationId, Is.EqualTo(remote.ApplicationId));
         Assert.That(new JsonSerializer().Deserialize<ApplicationDescription>(ApplicationPath(setup.Settings, remote.ApplicationId),
-            new List<Type> { typeof(MockApplication) }).ApplicationId, Is.EqualTo(remote.ApplicationId));
+            new List<Type> { typeof(ReconciliationApplication) }).ApplicationId, Is.EqualTo(remote.ApplicationId));
     }
 
     [Test]
@@ -142,13 +149,13 @@ public sealed class ApplicationDataManagerReconciliationFixture
         mismatchedLocal.ApplicationDetails.ApplicationId = "wrong-local-id";
         setup.Repository.GetApplication("requested-id").Returns(Task.FromResult(requested));
         WriteApplicationFile(setup.Settings, "requested-id", new JsonSerializer().Serialize(mismatchedLocal,
-            new List<Type> { typeof(MockApplication) }));
+            new List<Type> { typeof(ReconciliationApplication) }));
 
         var result = await setup.Manager.GetApplicationForReconciliationAsync("requested-id");
 
         Assert.That(result!.ApplicationId, Is.EqualTo("requested-id"));
         var repairedFile = new JsonSerializer().Deserialize<ApplicationDescription>(ApplicationPath(setup.Settings, "requested-id"),
-            new List<Type> { typeof(MockApplication) });
+            new List<Type> { typeof(ReconciliationApplication) });
         Assert.That(repairedFile.ApplicationId, Is.EqualTo("requested-id"));
         Assert.That(repairedFile.ApplicationName, Is.EqualTo("requested"));
         await setup.Repository.Received(1).GetApplication("requested-id");
@@ -162,7 +169,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
         var mismatchedLocal = CreateApplication("wrong local record");
         mismatchedLocal.ApplicationDetails.ApplicationId = "wrong-local-id";
         WriteApplicationFile(setup.Settings, "requested-id", new JsonSerializer().Serialize(mismatchedLocal,
-            new List<Type> { typeof(MockApplication) }));
+            new List<Type> { typeof(ReconciliationApplication) }));
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await setup.Manager.GetApplicationForReconciliationAsync("requested-id"));
@@ -220,16 +227,16 @@ public sealed class ApplicationDataManagerReconciliationFixture
         var repository = Substitute.For<IApplicationRepositoryClient>();
         var controls = Substitute.For<IControlRepositoryClient>();
         var typeProvider = Substitute.For<ITypeProvider>();
-        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(MockApplication) });
+        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(ReconciliationApplication) });
         var fileSystem = new ApplicationFileSystem(settings);
         var manager = new ApplicationDataManager(serializer ?? new ToggleWriteSerializer(), typeProvider,
             repository, controls, settings, fileSystem);
         return new ManagerSetup(manager, repository, settings);
     }
 
-    private static ApplicationDescription CreateApplication(string name) => new(new MockApplication { ApplicationName = name })
+    private static ApplicationDescription CreateApplication(string name) => new(new ReconciliationApplication { ApplicationName = name })
     {
-        ApplicationType = nameof(MockApplication),
+        ApplicationType = nameof(ReconciliationApplication),
         SupportedPlatforms = new[] { "WINDOWS" }
     };
 

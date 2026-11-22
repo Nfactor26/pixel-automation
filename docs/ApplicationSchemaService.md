@@ -9,6 +9,8 @@ For example, a caller can discover that a Playwright application accepts TargetU
 
 ## How the pieces fit
 
+`ApplicationTypeRegistry`, `ApplicationSchemaService`, the repository query service and the creation service are reusable services in the cross-platform `Pixel.Automation.Applications` project. That project depends on Core and Persistence.Services.Client; it has no Designer, WPF or Windows Forms dependency. Shared API payloads use `System.Text.Json.JsonElement`. Newtonsoft.Json is an implementation detail of the schema service and preserves the existing plugin converter contract.
+
 ```text
 ITypeProvider
     → ApplicationTypeRegistry
@@ -36,15 +38,14 @@ var applicationType = registry.Applications.Single(application =>
 var schema = service.GetApplicationSettingsSchema(applicationType.TypeKey);
 Console.WriteLine(schema.ToString());
 
-var values = JObject.Parse("""
+using var values = JsonDocument.Parse("""
 {
-  "ApplicationName": "Storefront",
   "TargetUri": "https://example.com"
 }
 """);
 
 var application = (IApplication)service.CreateApplication(
-    applicationType.TypeKey, values);
+    applicationType.TypeKey, applicationName: "Storefront", values.RootElement);
 ```
 
 The explicit key above illustrates a caller selecting a discovered type. The service resolves that key through the registry. Its implementation discovers properties generically.
@@ -110,14 +111,15 @@ An application declares supported identities through ControlIdentityTypeAttribut
 var identitySchemas = service.GetControlIdentitySchemas(applicationType.TypeKey);
 var identitySchema = identitySchemas.Single();
 
+using var identityValues = JsonDocument.Parse("""
+{
+  "Name": "Submit",
+  "Identifier": "[data-testid='submit']"
+}
+""");
 var identity = service.CreateControlIdentity(
     applicationType.TypeKey,
-    JObject.Parse("""
-    {
-      "Name": "Submit",
-      "Identifier": "[data-testid='submit']"
-    }
-    """));
+    identityValues.RootElement);
 ```
 
 Playwright registers one identity type, so identityType can be omitted. The caller receives an IControlIdentity with native plugin properties. Repository code supplies application ownership and stores it under a screen.
@@ -166,4 +168,4 @@ A custom converter implements IApplicationJsonSchemaProvider to declare its JSON
 - GenerateSchema assembles definitions and removes invalid defaults.
 - CreateApplication and CreateControlIdentity validate input before creating native objects.
 - ApplyValues and ConvertToken assign values recursively.
-- ApplicationSchemaServiceFixture contains executable examples for dictionaries, recursion, custom converters, nullability, flags and mixed identity chains.
+- `Pixel.Automation.Applications.Tests/Application/ApplicationSchemaServiceFixture` contains executable examples for dictionaries, recursion, custom converters, nullability, flags and mixed identity chains.

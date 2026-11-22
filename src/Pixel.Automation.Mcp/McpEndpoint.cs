@@ -8,69 +8,75 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Hosting;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.AppExplorer.ViewModels.Repository;
+using Pixel.Automation.Applications;
+using Pixel.Automation.Core.Models;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using Serilog;
 
-namespace Pixel.Automation.Designer.ViewModels.Mcp;
+namespace Pixel.Automation.Mcp;
 
-/// <summary>Local configuration for the optional Designer MCP endpoint.</summary>
-public sealed record DesignerMcpEndpointOptions(bool Enabled, int Port, string? BearerToken)
+/// <summary>Transport settings supplied by the host application.</summary>
+public sealed record McpEndpointOptions(int Port, string? BearerToken);
+
+/// <summary>Hosts registered MCP tools over authenticated loopback Streamable HTTP.</summary>
+public sealed class McpEndpoint : IAsyncDisposable
 {
-    public const int DefaultPort = 8765;
-    public const string BearerTokenEnvironmentVariable = "PIXEL_DESIGNER_MCP_BEARER_TOKEN";
-}
-
-/// <summary>Hosts the Designer read tools over authenticated loopback Streamable HTTP.</summary>
-public sealed class DesignerMcpEndpoint : IAsyncDisposable
-{
-    private readonly DesignerMcpEndpointOptions options;
+    private readonly McpEndpointOptions options;
     private readonly ApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
     private readonly ApplicationCreationService creationService;
-    private readonly IApplicationExplorerUpdater explorerUpdater;
+    private readonly Func<ApplicationDescription, Task>? postCreateCallback;
+    private readonly Action<IServiceCollection>? configureServices;
+    private readonly Action<IMcpServerBuilder>? configureAdditionalTools;
+    private readonly Action<IHostBuilder>? configureHost;
     private WebApplication? application;
 
-    private DesignerMcpEndpoint(DesignerMcpEndpointOptions options, ApplicationTypeRegistry typeRegistry,
+    private McpEndpoint(McpEndpointOptions options, ApplicationTypeRegistry typeRegistry,
         ApplicationSchemaService schemaService, ApplicationRepositoryQueryService queryService,
-        ApplicationCreationService creationService, IApplicationExplorerUpdater explorerUpdater)
+        ApplicationCreationService creationService, Func<ApplicationDescription, Task>? postCreateCallback,
+        Action<IServiceCollection>? configureServices, Action<IMcpServerBuilder>? configureAdditionalTools,
+        Action<IHostBuilder>? configureHost)
     {
         this.options = options;
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
         this.creationService = creationService;
-        this.explorerUpdater = explorerUpdater;
+        this.postCreateCallback = postCreateCallback;
+        this.configureServices = configureServices;
+        this.configureAdditionalTools = configureAdditionalTools;
+        this.configureHost = configureHost;
     }
 
     /// <summary>The actual loopback MCP URI after the server starts.</summary>
     public Uri EndpointUri { get; private set; } = null!;
 
-    /// <summary>Starts an endpoint only when explicitly enabled; disabled mode opens no listener.</summary>
-    public static async Task<DesignerMcpEndpoint?> StartIfEnabledAsync(DesignerMcpEndpointOptions options,
+    /// <summary>Starts an authenticated loopback host with the supplied application services.</summary>
+    public static async Task<McpEndpoint> StartAsync(McpEndpointOptions options,
         ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
-        IApplicationExplorerUpdater explorerUpdater, CancellationToken cancellationToken = default)
+        Func<ApplicationDescription, Task>? postCreateCallback = null,
+        Action<IServiceCollection>? configureServices = null,
+        Action<IMcpServerBuilder>? configureAdditionalTools = null,
+        Action<IHostBuilder>? configureHost = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (!options.Enabled) return null;
         if (string.IsNullOrWhiteSpace(options.BearerToken))
-            throw new InvalidOperationException($"Set {DesignerMcpEndpointOptions.BearerTokenEnvironmentVariable} before enabling the Designer MCP endpoint.");
+            throw new InvalidOperationException("A bearer token is required to start the MCP endpoint.");
         if (options.Port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(options), "MCP port must be between 1 and 65535.");
         ArgumentNullException.ThrowIfNull(typeRegistry);
         ArgumentNullException.ThrowIfNull(schemaService);
         ArgumentNullException.ThrowIfNull(queryService);
         ArgumentNullException.ThrowIfNull(creationService);
-        ArgumentNullException.ThrowIfNull(explorerUpdater);
 
-        var endpoint = new DesignerMcpEndpoint(options, typeRegistry, schemaService, queryService, creationService, explorerUpdater);
+        var endpoint = new McpEndpoint(options, typeRegistry, schemaService, queryService, creationService,
+            postCreateCallback, configureServices, configureAdditionalTools, configureHost);
         await endpoint.StartAsync(cancellationToken).ConfigureAwait(false);
         return endpoint;
     }
@@ -98,20 +104,17 @@ public sealed class DesignerMcpEndpoint : IAsyncDisposable
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
-            ApplicationName = typeof(DesignerMcpEndpoint).Assembly.GetName().Name,
+            ApplicationName = typeof(McpEndpoint).Assembly.GetName().Name,
             EnvironmentName = Environments.Production
         });
-        builder.Host.UseSerilog(Log.Logger, dispose: false);
+        configureHost?.Invoke(builder.Host);
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, options.Port));
-        builder.Services.AddSingleton(typeRegistry);
-        builder.Services.AddSingleton(schemaService);
-        builder.Services.AddSingleton(queryService);
-        builder.Services.AddSingleton(creationService);
-        builder.Services.AddSingleton(explorerUpdater);
-        builder.Services.AddSingleton<McpToolRunner>();
-        builder.Services.AddMcpServer()
+        builder.Services.AddApplicationMcpServices(typeRegistry, schemaService, queryService, creationService, postCreateCallback);
+        configureServices?.Invoke(builder.Services);
+        var mcpServerBuilder = builder.Services.AddMcpServer()
             .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless)
-            .WithTools<ApplicationMcpTools>();
+            .AddApplicationMcpTools();
+        configureAdditionalTools?.Invoke(mcpServerBuilder);
 
         var candidate = builder.Build();
         candidate.Use(async (context, next) =>

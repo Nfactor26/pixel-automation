@@ -1,15 +1,13 @@
 #nullable enable
-using Newtonsoft.Json.Linq;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Persistence.Services.Client;
 using System.Text.Json;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Application;
+namespace Pixel.Automation.Applications;
 
 /// <summary>Describes a successfully persisted application and its initial Home screen.</summary>
-public sealed record ApplicationCreationResult(ApplicationDescription Application, string HomeScreenId, JObject Settings,
-    JsonElement SettingsJson);
+public sealed record ApplicationCreationResult(ApplicationDescription Application, string HomeScreenId, JsonElement Settings);
 
 /// <summary>Stable failure information for an application creation request.</summary>
 public sealed class ApplicationCreationException : Exception
@@ -44,24 +42,17 @@ public sealed class ApplicationCreationService
     /// <param name="typeKey">Stable key of a discovered application type.</param>
     /// <param name="applicationName">Requested name. Null preserves a constructor default or generates the Designer's numeric name.</param>
     /// <param name="settings">Optional editable settings, excluding the first-class ApplicationName field.</param>
-    public async Task<ApplicationCreationResult> CreateAsync(string typeKey, string? applicationName, JObject? settings = null)
+    public async Task<ApplicationCreationResult> CreateAsync(string typeKey, string? applicationName, JsonElement? settings = null)
     {
         if (string.IsNullOrWhiteSpace(typeKey) || !typeRegistry.TryResolve(typeKey, out var typeInfo))
             throw new ApplicationCreationException("UnknownApplicationType", $"Application type '{typeKey}' is not installed.", typeKey);
         if (applicationName != null && string.IsNullOrWhiteSpace(applicationName))
             throw new ApplicationCreationException("InvalidApplicationName", "Application name must not be empty or whitespace.", typeKey);
 
-        var values = settings == null ? new JObject() : (JObject)settings.DeepClone();
-        if (values.Property(nameof(IApplication.ApplicationName), StringComparison.Ordinal) != null)
-            throw new ApplicationCreationException("InvalidApplicationSettings",
-                "ApplicationName is supplied separately and cannot be included in settings.", typeKey);
-        if (applicationName != null)
-            values[nameof(IApplication.ApplicationName)] = applicationName;
-
         IApplication application;
         try
         {
-            application = (IApplication)schemaService.CreateApplication(typeKey, values);
+            application = (IApplication)schemaService.CreateApplication(typeKey, applicationName, settings);
         }
         catch (ApplicationValueConversionException exception)
         {
@@ -86,13 +77,10 @@ public sealed class ApplicationCreationService
         description.Screens.Add(homeScreen);
 
         // Project the response before persistence so a projection error cannot hide an already saved ID.
-        JObject savedSettings;
-        JsonElement settingsJson;
+        JsonElement savedSettings;
         try
         {
             savedSettings = schemaService.GetApplicationSettingsValues(typeKey, application);
-            using var settingsDocument = JsonDocument.Parse(savedSettings.ToString(Newtonsoft.Json.Formatting.None));
-            settingsJson = settingsDocument.RootElement.Clone();
         }
         catch (Exception exception)
         {
@@ -110,7 +98,7 @@ public sealed class ApplicationCreationService
             throw reconciliation;
         }
 
-        return new ApplicationCreationResult(description, homeScreen.ScreenId, savedSettings, settingsJson);
+        return new ApplicationCreationResult(description, homeScreen.ScreenId, savedSettings);
     }
 
     private async Task<ApplicationCreationException> ReconcileFailureAsync(string applicationId, Exception persistenceException)

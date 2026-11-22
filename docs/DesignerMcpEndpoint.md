@@ -1,6 +1,6 @@
 # Designer MCP endpoint
 
-Designer can expose the five read-only application repository tools over the official MCP C# SDK's Streamable HTTP transport. The endpoint shares the running Designer's application type registry, schema service and repository query service; it does not create a separate persistence manager.
+Designer can expose application and control tools over the official MCP C# SDK's Streamable HTTP transport. The `Pixel.Automation.Mcp` library provides the reusable `McpEndpoint`, application tool adapters, result models and error formatting. The endpoint receives the running Designer's application services; it does not create a separate persistence manager.
 
 ## Enable and authenticate
 
@@ -40,13 +40,21 @@ Successful calls also include the same JSON in a text content block so clients c
 
 ## Tool organization
 
-`DesignerMcpEndpoint` owns HTTP hosting, authentication and shutdown for all Designer tools. `ApplicationMcpTools` owns the current application and control operations. Its result models live in `ApplicationMcpResults.cs`.
+`Pixel.Automation.Mcp.McpEndpoint` owns the reusable Streamable HTTP host, loopback binding, bearer authentication, and Host and Origin checks. `Pixel.Automation.Mcp.ApplicationMcpTools` and its result models live in the same library. `McpEndpointRegistration.AddApplicationMcpServices` accepts the already-configured application services, and `AddApplicationMcpTools` registers the application tool group. Hosts can add their own services and tool groups through the endpoint's explicit registration callbacks.
 
-`McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool classes can use that same runner and register alongside ApplicationMcpTools in the endpoint. Keep their repository operations in their own services.
+Designer keeps `DesignerMcpEndpointOptions`, configuration keys, the bearer-token environment variable, and startup and shutdown orchestration. It supplies the optional awaited post-create callback to refresh the explorer on the UI dispatcher without changing selection. `McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool groups can register alongside `ApplicationMcpTools` without adding Designer dependencies to `Pixel.Automation.Mcp`.
+
+When a host does not supply the callback, `create_application` still persists and returns the application. The existing `explorerUpdated` response field is `null` because no explorer was attached. Designer clients retain its `true`/`false` meaning, and refresh failures return the saved IDs with a warning.
 
 ## Verification
 
-`DesignerMcpEndpointFixture` connects an official SDK client to the HTTP endpoint backed by test repository services. It covers tool discovery, reads, creation, JSON output, query and persistence errors, authentication, host and origin checks, disabled mode and port release. The task 4 checkpoint passed all 71 AppExplorer tests, and the Designer build succeeded with seven package warnings.
+The cross-platform `Pixel.Automation.Mcp.Tests` project targets `net10.0` and references `Pixel.Automation.Mcp`, `Pixel.Automation.Applications`, Core and Persistence.Services.Client only. Its `McpEndpointFixture` starts the shared endpoint without an explorer callback and uses the official SDK client to discover and call all six tools, create and read an application, validate ordinary JSON results, check query and version errors, reject missing authentication and unexpected Host or Origin values, and confirm the port is released. The test application is a lightweight Core-derived type, so the fixture does not load desktop plugins.
+
+The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed application ID and warning while the application remains readable. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
+
+The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
+
+At the end of the refactor, all 81 tests passed across four suites. Applications passed 38 tests, Persistence Client passed 10, AppExplorer passed 32, and the headless MCP suite passed one. Designer built with seven package warnings. The live smoke run below took place before the refactor.
 
 A live Designer smoke run used a disposable offline data directory. It opened with no automation project, connected an SDK client, discovered all six tools, created Playwright and Windows applications, queried each saved application, showed both in the explorer, saved a UI rename and read the new name through MCP. Closing the window released the configured port. The process remained alive without a window after graceful close and required explicit termination; investigate that process lifetime separately if a fully clean process exit is required.
 

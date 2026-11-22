@@ -1,13 +1,12 @@
 #nullable enable
-using Newtonsoft.Json.Linq;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Persistence.Services.Client;
 using System.IO;
+using System.Text.Json;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Repository;
+namespace Pixel.Automation.Applications;
 
 /// <summary>A deterministic, zero-based page of repository results.</summary>
 public sealed record RepositoryPage<T>(IReadOnlyList<T> Items, int Page, int PageSize, int TotalCount, bool HasMore);
@@ -20,7 +19,7 @@ public sealed record ApplicationSummary(string ApplicationId, string Name, strin
 public sealed record ApplicationScreenSummary(string ScreenId, string Name, int ControlCount);
 
 /// <summary>Application metadata, detached settings and screen summaries.</summary>
-public sealed record ApplicationDetail(ApplicationSummary Application, JObject Settings,
+public sealed record ApplicationDetail(ApplicationSummary Application, JsonElement Settings,
     IReadOnlyList<ApplicationScreenSummary> Screens);
 
 /// <summary>Compact details for one active control and its single owning screen.</summary>
@@ -28,7 +27,7 @@ public sealed record ControlSummary(string ApplicationId, string ControlId, stri
     string Version, string IdentityTypeKey, string ScreenId, string ScreenName);
 
 /// <summary>A control summary and its detached, writable identity projection.</summary>
-public sealed record ControlDetail(ControlSummary Control, JObject Identity);
+public sealed record ControlDetail(ControlSummary Control, JsonElement Identity);
 
 /// <summary>Stable error categories returned by repository queries.</summary>
 public enum RepositoryQueryErrorCode
@@ -129,7 +128,7 @@ public sealed class ApplicationRepositoryQueryService
         var revisions = new ControlRevisionSnapshot(this, application);
         var activeControlIds = revisions.GetActiveControls().Keys.ToHashSet(StringComparer.Ordinal);
         var screens = application.Screens.Select(screen => ToScreenSummary(screen, activeControlIds)).ToArray();
-        return new ApplicationDetail(summary, (JObject)settings.DeepClone(), screens);
+        return new ApplicationDetail(summary, settings, screens);
     }
 
     /// <summary>Lists one latest, non-deleted revision for each control in an application or screen.</summary>
@@ -242,7 +241,7 @@ public sealed class ApplicationRepositoryQueryService
         var identityValues = schemaService.GetControlIdentityValues(typeInfo.TypeKey, identity);
         var owningScreen = screenMemberships.Single();
         var summary = ToControlSummary(requested, owningScreen);
-        return new ControlDetail(summary, (JObject)identityValues.DeepClone());
+        return new ControlDetail(summary, identityValues);
     }
 
     private ApplicationDescription[] LoadApplications() => dataManager.GetAllApplications().ToArray();

@@ -6,7 +6,7 @@ using Newtonsoft.Json.Serialization;
 using NJsonSchema;
 using NSubstitute;
 using NUnit.Framework;
-using Pixel.Automation.AppExplorer.ViewModels.Application;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
@@ -17,23 +17,33 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.Serialization;
+using System.Text.Json;
+using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
-namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
+namespace Pixel.Automation.Applications.Tests;
 
 [TestFixture]
 public class ApplicationSchemaServiceFixture
 {
+    private static JObject ToObject(JsonElement value) => JObject.Parse(value.GetRawText());
+
+    private static JsonElement ToJsonElement(JToken value)
+    {
+        using var document = JsonDocument.Parse(value.ToString(Formatting.None));
+        return document.RootElement.Clone();
+    }
+
     [Test]
     public void BuildsGenericApplicationSchemaFromJsonContractAndConvertsValuesWithSameContract()
     {
         var service = CreateService(typeof(SyntheticApplication));
         var typeKey = ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication));
-        var schema = service.GetApplicationSettingsSchema(typeKey, includeDefaults: true);
+        var schema = ToObject(service.GetApplicationSettingsSchema(typeKey, includeDefaults: true));
         var properties = (JObject)schema["properties"]!;
 
         Assert.That(properties.Properties().Select(property => property.Name), Is.EquivalentTo(new[]
         {
-            "ApplicationName", "InheritedLabel", "AddedProperty", "OptionalCount", "OptionalText", "Count", "Amount", "Mode", "Endpoint", "Catalog", "KeyedCatalog", "UniqueNumbers", "Tree", "ConvertedCode", "Enabled", "Duration", "DisallowNullDefault", "CamelMode", "Permissions"
+            "ApplicationName", "InheritedLabel", "AddedProperty", "OptionalCount", "OptionalText", "Count", "Amount", "Mode", "Endpoint", "Catalog", "KeyedCatalog", "UniqueNumbers", "Tree", "ConvertedCode", "Enabled", "Duration", "DisallowNullDefault", "CamelMode", "Permissions", "DateLookingText", "PreciseAmount", "LargeMagnitude", "SmallMagnitude", "TinyPrecision", "OptionalPrecision", "DoubleSamples", "DoubleMap"
         }));
         Assert.That(properties["ApplicationId"], Is.Null);
         Assert.That(properties["HiddenRuntime"], Is.Null);
@@ -113,12 +123,77 @@ public class ApplicationSchemaServiceFixture
             ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication)), JObject.Parse(json)));
     }
 
+    [TestCase("""{"Count":1,"Count":2}""", "Count", "Count")]
+    [TestCase("""{"Tree":{"Value":"root","Next":{"Value":"first","Value":"second"}}}""", "Value", "Next")]
+    [TestCase("""{"Catalog":{"key":[{"Label":"first","Label":"second"}]}}""", "Label", "Catalog")]
+    public void RejectsDuplicatePropertiesBeforeApplicationConversion(string json, string propertyName, string pathSegment)
+    {
+        var service = CreateService(typeof(SyntheticApplication));
+        using var document = JsonDocument.Parse(json);
+
+        var exception = Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(
+            ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication)), null, document.RootElement));
+
+        Assert.That(exception!.Message, Does.Contain($"Duplicate JSON property '{propertyName}'"));
+        Assert.That(exception.Message, Does.Contain(pathSegment));
+    }
+
+    [TestCase("""{"Identifier":"first","Identifier":"second"}""", "Identifier")]
+    [TestCase("""{"Identifier":"root","Next":{"Identifier":"first","Identifier":"second"}}""", "Next")]
+    public void RejectsDuplicatePropertiesInControlIdentityPayloads(string json, string pathSegment)
+    {
+        var service = CreateService(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication));
+        using var document = JsonDocument.Parse(json);
+
+        var exception = Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(
+            ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication)),
+            document.RootElement));
+
+        Assert.That(exception!.Message, Does.Contain("Duplicate JSON property 'Identifier'"));
+        Assert.That(exception.Message, Does.Contain(pathSegment));
+    }
+
+    [Test]
+    public void JsonBoundaryKeepsDateLikeStringsAndHighPrecisionDecimals()
+    {
+        var service = CreateService(typeof(SyntheticApplication));
+        var key = ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication));
+        var schema = ToObject(service.GetApplicationSettingsSchema(key, includeDefaults: true));
+        using var input = JsonDocument.Parse("""{"DateLookingText":"2026-11-22T13:14:15Z","PreciseAmount":0.1234567890123456789012345678,"LargeMagnitude":1e100,"SmallMagnitude":1e-100,"TinyPrecision":1.5e-28,"OptionalPrecision":1.5e-28,"DoubleSamples":[1.5e-28],"DoubleMap":{"tiny":1.5e-28}}""");
+
+        var application = (SyntheticApplication)service.CreateApplication(key, null, input.RootElement);
+        var projected = service.GetApplicationSettingsValues(key, application);
+
+        Assert.That(application.DateLookingText, Is.EqualTo("2026-11-22T13:14:15Z"));
+        Assert.That(application.PreciseAmount, Is.EqualTo(0.1234567890123456789012345678m));
+        Assert.That(application.LargeMagnitude, Is.EqualTo(1e100));
+        Assert.That(application.SmallMagnitude, Is.EqualTo(1e-100));
+        Assert.That(application.TinyPrecision, Is.EqualTo(1.5e-28));
+        Assert.That(application.OptionalPrecision, Is.EqualTo(1.5e-28));
+        Assert.That(application.DoubleSamples.Single(), Is.EqualTo(1.5e-28));
+        Assert.That(application.DoubleMap["tiny"], Is.EqualTo(1.5e-28));
+        Assert.That(projected.GetProperty("DateLookingText").GetString(), Is.EqualTo("2026-11-22T13:14:15Z"));
+        Assert.That(projected.GetProperty("PreciseAmount").GetRawText(), Is.EqualTo("0.1234567890123456789012345678"));
+        Assert.That(projected.GetProperty("LargeMagnitude").GetDouble(), Is.EqualTo(1e100));
+        Assert.That(projected.GetProperty("SmallMagnitude").GetDouble(), Is.EqualTo(1e-100));
+        Assert.That(projected.GetProperty("TinyPrecision").GetDouble(), Is.EqualTo(1.5e-28));
+        Assert.That(projected.GetProperty("OptionalPrecision").GetDouble(), Is.EqualTo(1.5e-28));
+        Assert.That(projected.GetProperty("DoubleSamples")[0].GetDouble(), Is.EqualTo(1.5e-28));
+        Assert.That(projected.GetProperty("DoubleMap").GetProperty("tiny").GetDouble(), Is.EqualTo(1.5e-28));
+        Assert.That(schema["properties"]!["LargeMagnitude"]!["default"]!.Value<double>(), Is.EqualTo(1e100));
+        Assert.That(schema["properties"]!["SmallMagnitude"]!["default"]!.Value<double>(), Is.EqualTo(1e-100));
+        Assert.That(schema["properties"]!["TinyPrecision"]!["default"]!.Value<double>(), Is.EqualTo(1.5e-28));
+        Assert.That(schema["properties"]!["OptionalPrecision"]!["default"]!.Value<double>(), Is.EqualTo(1.5e-28));
+        Assert.That(schema["properties"]!["DoubleSamples"]!["default"]![0]!.Value<double>(), Is.EqualTo(1.5e-28));
+        Assert.That(schema["properties"]!["DoubleMap"]!["default"]!["tiny"]!.Value<double>(), Is.EqualTo(1.5e-28));
+    }
+
     [Test]
     public void DefaultsAreNullableConsistentAndCanBeSubmittedToConversion()
     {
         var service = CreateService(typeof(SyntheticApplication), typeof(Pixel.Automation.Web.Playwright.Components.WebApplication));
         var applicationKey = ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication));
-        var applicationSchema = service.GetApplicationSettingsSchema(applicationKey, includeDefaults: true);
+        var applicationSchema = ToObject(service.GetApplicationSettingsSchema(applicationKey, includeDefaults: true));
         AssertDefaultsValidate(applicationSchema);
 
         var properties = (JObject)applicationSchema["properties"]!;
@@ -139,7 +214,7 @@ public class ApplicationSchemaServiceFixture
         Assert.That(createdApplication.OptionalCount, Is.EqualTo(3));
 
         var playwrightKey = ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication));
-        var playwrightIdentitySchema = service.GetControlIdentitySchemas(playwrightKey, includeDefaults: true).Single().Schema;
+        var playwrightIdentitySchema = ToObject(service.GetControlIdentitySchemas(playwrightKey, includeDefaults: true).Single().Schema);
         AssertDefaultsValidate(playwrightIdentitySchema);
         Assert.That(playwrightIdentitySchema["properties"]!["Next"]!["anyOf"]![1]!["type"]!.Value<string>(), Is.EqualTo("null"));
         var identity = service.CreateControlIdentity(playwrightKey, DefaultsAsInput((JObject)playwrightIdentitySchema["properties"]!));
@@ -151,7 +226,7 @@ public class ApplicationSchemaServiceFixture
     {
         var service = CreateService(typeof(SyntheticApplication));
         var key = ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication));
-        var schema = service.GetApplicationSettingsSchema(key, includeDefaults: true);
+        var schema = ToObject(service.GetApplicationSettingsSchema(key, includeDefaults: true));
         AssertDefaultsValidate(schema);
         var properties = (JObject)schema["properties"]!;
         Assert.That(properties["Mode"]!["enum"]!.Values<string>(), Is.EqualTo(new[] { "first-choice", "second-choice" }));
@@ -249,7 +324,7 @@ public class ApplicationSchemaServiceFixture
     {
         var service = CreateService(typeof(SyntheticApplication));
         var key = ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication));
-        var schema = service.GetApplicationSettingsSchema(key, includeDefaults: true);
+        var schema = ToObject(service.GetApplicationSettingsSchema(key, includeDefaults: true));
         Assert.That(schema["properties"]!["Duration"]!["default"]!.Value<string>(), Is.EqualTo("PT5S"));
 
         foreach (var (input, expected) in new[] { ("PT5S", TimeSpan.FromSeconds(5)), ("PT0S", TimeSpan.Zero), ("-PT5S", TimeSpan.FromSeconds(-5)) })
@@ -271,7 +346,7 @@ public class ApplicationSchemaServiceFixture
         var secondKey = ApplicationTypeRegistry.GetTypeKey(typeof(SecondIdentity));
         var foreignKey = ApplicationTypeRegistry.GetTypeKey(typeof(ForeignIdentity));
         var schemas = service.GetControlIdentitySchemas(appKey);
-        var firstSchema = schemas.Single(item => item.IdentityType == typeof(FirstIdentity)).Schema;
+        var firstSchema = ToObject(schemas.Single(item => item.IdentityType == typeof(FirstIdentity)).Schema);
         Assert.That(firstSchema["properties"]!["identityType"]!["enum"]![0]!.Value<string>(), Is.EqualTo(firstKey));
         var nextSchema = (JObject)firstSchema["properties"]!["Next"]!;
         var nextAlternatives = (JArray)(nextSchema["oneOf"] ?? nextSchema["anyOf"]![0]!["oneOf"]!);
@@ -292,8 +367,8 @@ public class ApplicationSchemaServiceFixture
         Assert.That(root.Next, Is.TypeOf<SecondIdentity>());
         Assert.That(((SecondIdentity)root.Next!).SecondIndex, Is.EqualTo(17));
         Assert.That(((JObject)firstSchema["properties"]!)["identityType"]!["enum"]![0]!.Value<string>(), Is.EqualTo(firstKey));
-        var firstSchemaWithDefaults = service.GetControlIdentitySchemas(appKey, includeDefaults: true)
-            .Single(item => item.IdentityType == typeof(FirstIdentity)).Schema;
+        var firstSchemaWithDefaults = ToObject(service.GetControlIdentitySchemas(appKey, includeDefaults: true)
+            .Single(item => item.IdentityType == typeof(FirstIdentity)).Schema);
         Assert.That(((JObject)firstSchemaWithDefaults["properties"]!)["identityType"]!["default"]!.Value<string>(), Is.EqualTo(firstKey));
 
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(appKey, typeof(FirstIdentity),
@@ -311,9 +386,9 @@ public class ApplicationSchemaServiceFixture
             typeof(Pixel.Automation.Web.Selenium.Components.WebApplication), typeof(WinApplication));
         var syntheticSchemas = service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication)));
         Assert.That(syntheticSchemas.Select(schema => schema.IdentityType), Is.EquivalentTo(new[] { typeof(FirstIdentity), typeof(SecondIdentity) }));
-        Assert.That(((JObject)syntheticSchemas[0].Schema["properties"]!)["ApplicationId"], Is.Null);
+        Assert.That(ToObject(syntheticSchemas[0].Schema)["properties"]!["ApplicationId"], Is.Null);
 
-        var playwrightSchema = service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication))).Single().Schema;
+        var playwrightSchema = ToObject(service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication))).Single().Schema);
         Assert.That(playwrightSchema["properties"]!["Identifier"], Is.Not.Null);
         Assert.That(playwrightSchema["properties"]!["ApplicationId"], Is.Null);
         Assert.That(playwrightSchema["properties"]!["Next"]!["anyOf"]![0]!["oneOf"], Is.Not.Null);
@@ -325,21 +400,21 @@ public class ApplicationSchemaServiceFixture
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(playwrightKey,
             typeof(Pixel.Automation.Web.Playwright.Components.WebControlIdentity), JObject.Parse("""{"ApplicationId":"forged"}""")));
 
-        var windowsSchema = service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication))).Single().Schema;
+        var windowsSchema = ToObject(service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication))).Single().Schema);
         Assert.That(windowsSchema["properties"]!["AutomationId"], Is.Not.Null);
         Assert.That(windowsSchema["properties"]!["Depth"], Is.Null);
         Assert.That(windowsSchema["properties"]!["ProcessId"], Is.Null);
 
-        var playwrightSettings = service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication)));
+        var playwrightSettings = ToObject(service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication))));
         Assert.That(playwrightSettings["properties"]!["TargetUri"], Is.Not.Null);
         Assert.That(playwrightSettings["properties"]!["PreferredBrowser"]!["enum"], Is.Not.Null);
         Assert.That(playwrightSettings["properties"]!["ActivePage"], Is.Null);
 
-        var seleniumSettings = service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Selenium.Components.WebApplication)));
+        var seleniumSettings = ToObject(service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Selenium.Components.WebApplication))));
         Assert.That(seleniumSettings["properties"]!["GridUrl"]!["anyOf"]![0]!["format"]!.Value<string>(), Is.EqualTo("uri"));
         Assert.That(seleniumSettings["properties"]!["WebDriver"], Is.Null);
 
-        var windowsSettings = service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication)));
+        var windowsSettings = ToObject(service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication))));
         Assert.That(windowsSettings["properties"]!["ExecutablePath"], Is.Not.Null);
         Assert.That(windowsSettings["properties"]!["WindowStyle"]!["enum"], Is.Not.Null);
     }
@@ -449,6 +524,30 @@ public class ApplicationSchemaServiceFixture
         [DataMember(Order = 15)]
         public SamplePermission Permissions { get; set; } = SamplePermission.Read | SamplePermission.Write;
 
+        [DataMember(Order = 16)]
+        public string DateLookingText { get; set; } = "2026-11-22T13:14:15Z";
+
+        [DataMember(Order = 17)]
+        public decimal PreciseAmount { get; set; } = 0.1234567890123456789012345678m;
+
+        [DataMember(Order = 18)]
+        public double LargeMagnitude { get; set; } = 1e100;
+
+        [DataMember(Order = 19)]
+        public double SmallMagnitude { get; set; } = 1e-100;
+
+        [DataMember(Order = 20)]
+        public double TinyPrecision { get; set; } = 1.5e-28;
+
+        [DataMember(Order = 21)]
+        public double? OptionalPrecision { get; set; } = 1.5e-28;
+
+        [DataMember(Order = 22)]
+        public List<double> DoubleSamples { get; set; } = new() { 1.5e-28 };
+
+        [DataMember(Order = 23)]
+        public Dictionary<string, double> DoubleMap { get; set; } = new() { ["tiny"] = 1.5e-28 };
+
         [DataMember]
         [IgnoreDataMember]
         public string IgnoredByContract { get; set; } = "must not appear";
@@ -516,12 +615,38 @@ public class ApplicationSchemaServiceFixture
         }
 
         public override void WriteJson(JsonWriter writer, SampleCode? value, JsonSerializer serializer) => writer.WriteValue("code:" + value?.Value);
-        public JObject CreateJsonSchema() => new() { ["type"] = "string", ["pattern"] = "^code:.+$" };
+        public JsonElement CreateJsonSchema() => ToJsonElement(new JObject { ["type"] = "string", ["pattern"] = "^code:.+$" });
     }
 
     [DataContract]
     public class ThrowingDefaultsApplication : Pixel.Automation.Core.Application
     {
         public ThrowingDefaultsApplication() => throw new InvalidOperationException("Default inspection failure.");
+    }
+}
+
+internal static class ApplicationSchemaServiceTestExtensions
+{
+    public static object CreateApplication(this ApplicationSchemaService service, string typeKey, JObject settings)
+    {
+        var values = (JObject)settings.DeepClone();
+        var applicationName = values.Property(nameof(IApplication.ApplicationName), StringComparison.Ordinal)?.Value.Type == JTokenType.Null
+            ? null
+            : (string?)values[nameof(IApplication.ApplicationName)];
+        values.Remove(nameof(IApplication.ApplicationName));
+        using var document = JsonDocument.Parse(values.ToString(Formatting.None));
+        return service.CreateApplication(typeKey, applicationName, document.RootElement.Clone());
+    }
+
+    public static IControlIdentity CreateControlIdentity(this ApplicationSchemaService service, string applicationTypeKey, JObject values)
+    {
+        using var document = JsonDocument.Parse(values.ToString(Formatting.None));
+        return service.CreateControlIdentity(applicationTypeKey, document.RootElement.Clone());
+    }
+
+    public static IControlIdentity CreateControlIdentity(this ApplicationSchemaService service, string applicationTypeKey, Type identityType, JObject values)
+    {
+        using var document = JsonDocument.Parse(values.ToString(Formatting.None));
+        return service.CreateControlIdentity(applicationTypeKey, identityType, document.RootElement.Clone());
     }
 }
