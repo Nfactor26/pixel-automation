@@ -91,11 +91,6 @@ public sealed class McpToolRunner
     public static McpToolException CreateToolError(string code, string message, string? targetId) =>
         new(new ToolErrorResult(code, message, targetId));
 
-    /// <summary>Serializes a result with the shared camel-case property convention.</summary>
-    public static JsonElement ToJsonElement(object? value) => value == null
-        ? JsonSerializer.SerializeToElement<object?>(null, JsonOptions)
-        : JsonSerializer.SerializeToElement(value, JsonOptions);
-
 }
 
 public sealed record ToolErrorResult(

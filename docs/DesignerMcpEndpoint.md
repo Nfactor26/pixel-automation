@@ -38,6 +38,8 @@ Successful calls return ordinary structured JSON with stable camel-case fields. 
 
 Successful calls also include the same JSON in a text content block so clients can consume either result representation.
 
+The MCP adapter uses typed C# records for known result structure such as summaries, pages, screens and the selected application type. Plugin-defined settings and control identity values, along with generated JSON Schemas, remain `JsonElement` payloads. Their fields come from the shared schema service and native plugin metadata, so supporting a new plugin property does not require a matching MCP DTO change. Newtonsoft token handling remains inside `ApplicationSchemaService`.
+
 ## Tool organization
 
 `Pixel.Automation.Mcp.McpEndpoint` owns Streamable HTTP hosting, loopback binding, bearer authentication, Host and Origin checks, and endpoint lifecycle. It does not know about application services or tools. The calling host registers `ApplicationMcpTools` and supplies the existing services through its registration callbacks:

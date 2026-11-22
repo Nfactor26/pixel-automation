@@ -87,7 +87,7 @@ public sealed class ApplicationMcpTools
                 return new ApplicationTypesResult(typeRegistry.Applications
                     .OrderBy(application => application.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(application => application.TypeKey, StringComparer.Ordinal)
-                    .Select(ToTypeSummary).ToArray(), ToJsonElement((object?)null));
+                    .Select(ToTypeSummary).ToArray(), SelectedType: null);
             }
 
             if (!typeRegistry.TryResolve(typeKey, out var applicationType))
@@ -98,7 +98,7 @@ public sealed class ApplicationMcpTools
                 .Select(identity => new IdentitySchemaResult(ApplicationTypeRegistry.GetTypeKey(identity.IdentityType),
                     identity.Schema)).ToArray();
             return new ApplicationTypesResult(new[] { ToTypeSummary(applicationType) },
-                ToJsonElement(new ApplicationTypeSchemaResult(ToTypeSummary(applicationType), settingsSchema, identities)));
+                new ApplicationTypeSchemaResult(ToTypeSummary(applicationType), settingsSchema, identities));
         });
 
     [McpServerTool(Name = "list_applications", UseStructuredContent = true),

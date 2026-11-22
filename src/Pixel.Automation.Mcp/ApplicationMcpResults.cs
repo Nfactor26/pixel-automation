@@ -15,7 +15,7 @@ public sealed record CreatedApplicationResult(
 
 public sealed record ApplicationTypesResult(
     [property: JsonPropertyName("items")] IReadOnlyList<ApplicationTypeSummaryResult> Items,
-    [property: JsonPropertyName("selectedType")] JsonElement SelectedType);
+    [property: JsonPropertyName("selectedType")] ApplicationTypeSchemaResult? SelectedType);
 
 public sealed record ApplicationTypeSummaryResult(
     [property: JsonPropertyName("typeKey")] string TypeKey,

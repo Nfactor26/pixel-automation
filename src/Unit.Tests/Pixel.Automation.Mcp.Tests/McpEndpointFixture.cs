@@ -63,9 +63,27 @@ public sealed class McpEndpointFixture
             "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application"
         }));
 
-        var typeResult = GetStructuredJson(await client.CallToolAsync("list_application_types"));
+        var typeListResult = await client.CallToolAsync("list_application_types");
+        var typeListText = GetTextJson(typeListResult);
+        var typeResult = GetStructuredJson(typeListResult);
+        Assert.That(typeResult.GetProperty("selectedType").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(typeListText.GetProperty("selectedType").ValueKind, Is.EqualTo(JsonValueKind.Null));
         Assert.That(typeResult.GetProperty("items").EnumerateArray().Any(item =>
             item.GetProperty("typeKey").GetString() == ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessApplication))), Is.True);
+
+        var selectedTypeResult = await client.CallToolAsync("list_application_types", new Dictionary<string, object?>
+        {
+            ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessApplication))
+        });
+        var selectedTypeText = GetTextJson(selectedTypeResult);
+        var selectedType = GetStructuredJson(selectedTypeResult).GetProperty("selectedType");
+        var selectedTypeFromText = selectedTypeText.GetProperty("selectedType");
+        Assert.That(selectedType.GetProperty("settingsSchema").ValueKind, Is.EqualTo(JsonValueKind.Object));
+        Assert.That(selectedType.GetProperty("settingsSchema").GetProperty("properties").ValueKind, Is.EqualTo(JsonValueKind.Object));
+        Assert.That(selectedType.GetProperty("controlIdentitySchemas").ValueKind, Is.EqualTo(JsonValueKind.Array));
+        Assert.That(selectedType.GetProperty("controlIdentitySchemas")[0].GetProperty("schema").ValueKind, Is.EqualTo(JsonValueKind.Object));
+        Assert.That(selectedTypeFromText.GetProperty("settingsSchema").ValueKind, Is.EqualTo(JsonValueKind.Object));
+        Assert.That(selectedTypeFromText.GetProperty("controlIdentitySchemas")[0].GetProperty("schema").ValueKind, Is.EqualTo(JsonValueKind.Object));
 
         var applicationList = GetStructuredJson(await client.CallToolAsync("list_applications"));
         Assert.That(applicationList.GetProperty("items")[0].GetProperty("name").GetString(), Is.EqualTo("Seed application"));
@@ -142,6 +160,13 @@ public sealed class McpEndpointFixture
         using var document = JsonDocument.Parse(text);
         Assert.That(document.RootElement.GetRawText(), Is.EqualTo(result.StructuredContent!.Value.GetRawText()));
         return result.StructuredContent!.Value;
+    }
+
+    private static JsonElement GetTextJson(CallToolResult result)
+    {
+        var text = result.Content.OfType<TextContentBlock>().Single().Text;
+        using var document = JsonDocument.Parse(text);
+        return document.RootElement.Clone();
     }
 
     private static JsonElement GetToolError(CallToolResult result)
