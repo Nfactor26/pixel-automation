@@ -34,9 +34,7 @@ public sealed class DesignerMcpEndpointFixture
     {
         var setup = CreateServices();
         var port = GetAvailablePort();
-        await using var endpoint = await McpEndpoint.StartAsync(
-            new McpEndpointOptions(port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
-            setup.CreationService, setup.PostCreateCallback);
+        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), setup);
         Assert.That(endpoint, Is.Not.Null);
 
         using var unauthenticatedClient = new HttpClient();
@@ -281,9 +279,8 @@ public sealed class DesignerMcpEndpointFixture
     {
         var setup = CreateServices();
         var port = GetAvailablePort();
-        await using var endpoint = await McpEndpoint.StartAsync(
-            new McpEndpointOptions(port, BearerToken), setup.Registry, setup.SchemaService, setup.QueryService,
-            setup.CreationService);
+        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), setup,
+            includePostCreateCallback: false);
         var transport = new HttpClientTransport(new HttpClientTransportOptions
         {
             Endpoint = endpoint!.EndpointUri,
@@ -313,13 +310,11 @@ public sealed class DesignerMcpEndpointFixture
     [Test]
     public async Task DisabledModeDoesNotStartAndEnabledModeRequiresToken()
     {
-        var setup = CreateServices();
         var disabledOptions = new DesignerMcpEndpointOptions(false, GetAvailablePort(), null);
         Assert.That(disabledOptions.Enabled, Is.False);
 
         var noToken = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await McpEndpoint.StartAsync(new McpEndpointOptions(GetAvailablePort(), null),
-                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService));
+            await McpEndpoint.StartAsync(new McpEndpointOptions(GetAvailablePort(), null)));
         Assert.That(noToken!.Message, Does.Contain("bearer token"));
     }
 
@@ -332,9 +327,7 @@ public sealed class DesignerMcpEndpointFixture
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
 
         var error = await Assert.ThrowsAsync<System.IO.IOException>(async () =>
-            await McpEndpoint.StartAsync(
-                new McpEndpointOptions(port, BearerToken),
-                setup.Registry, setup.SchemaService, setup.QueryService, setup.CreationService));
+            await StartEndpoint(new McpEndpointOptions(port, BearerToken), CreateServices()));
 
         Assert.That(McpEndpoint.IsAddressInUse(error!), Is.True);
         Assert.That(await CanConnectAsync(port), Is.True);
@@ -444,6 +437,14 @@ public sealed class DesignerMcpEndpointFixture
         return new TestServices(registry, schemaService, queryService, creationService, explorerUpdater, postCreateCallback,
             dataManager, applications, description, screen);
     }
+
+    private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestServices setup,
+        bool includePostCreateCallback = true) =>
+        McpEndpoint.StartAsync(options,
+            configureServices: services => services.AddApplicationMcpServices(setup.Registry,
+                setup.SchemaService, setup.QueryService, setup.CreationService),
+            configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
+                includePostCreateCallback ? setup.PostCreateCallback : null));
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationExplorerUpdater ExplorerUpdater,

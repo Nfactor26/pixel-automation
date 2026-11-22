@@ -28,8 +28,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private readonly ILogger logger = Log.ForContext<ApplicationExplorerViewModel>();
 
         private readonly IEventAggregator eventAggregator;
-        private readonly ApplicationTypeRegistry applicationTypeRegistry;
-        private readonly ApplicationCreationService applicationCreationService;
+        private readonly IApplicationTypeRegistry applicationTypeRegistry;
+        private readonly IApplicationCreationService applicationCreationService;
         private readonly IApplicationDataManager applicationDataManager;
         private readonly IWindowManager windowManager;
         private readonly INotificationManager notificationManager;
@@ -97,7 +97,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// <param name="applicationTypeRegistry"></param>
         /// <param name="childView"></param>
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
-            ApplicationTypeRegistry applicationTypeRegistry, ApplicationCreationService applicationCreationService,
+            IApplicationTypeRegistry applicationTypeRegistry, IApplicationCreationService applicationCreationService,
             IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
         {
             this.DisplayName = "Application Explorer";
@@ -202,8 +202,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                 {
                     Guard.Argument(knownApplication).NotNull();
 
-                    var typeKey = ApplicationTypeRegistry.GetTypeKey(knownApplication.UnderlyingApplicationType);
-                    var result = await applicationCreationService.CreateAsync(typeKey, applicationName: null);
+                    var result = await applicationCreationService.CreateAsync(knownApplication.TypeKey, applicationName: null);
                     await AddCreatedApplicationAsync(result.Application, selectApplication: true);
                     var applicationDescriptionViewModel = Applications.Single(application =>
                         application.ApplicationId == result.Application.ApplicationId);
@@ -398,7 +397,13 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         {
             foreach (var knownApp in this.applicationTypeRegistry.Applications)
             {
-                KnownApplication knownApplication = new KnownApplication() { DisplayName = knownApp.DisplayName, Description = knownApp.Description, UnderlyingApplicationType = knownApp.ApplicationType, SupportedPlatforms = knownApp.SupportedPlatforms.ToList() };
+                KnownApplication knownApplication = new KnownApplication()
+                {
+                    DisplayName = knownApp.DisplayName,
+                    Description = knownApp.Description,
+                    TypeKey = knownApp.TypeKey,
+                    SupportedPlatforms = knownApp.SupportedPlatforms.ToList()
+                };
                 this.KnownApplications.Add(knownApplication);
             }
         }

@@ -8,8 +8,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Hosting;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Server;
-using Pixel.Automation.Applications;
-using Pixel.Automation.Core.Models;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -25,28 +23,16 @@ public sealed record McpEndpointOptions(int Port, string? BearerToken);
 public sealed class McpEndpoint : IAsyncDisposable
 {
     private readonly McpEndpointOptions options;
-    private readonly ApplicationTypeRegistry typeRegistry;
-    private readonly ApplicationSchemaService schemaService;
-    private readonly ApplicationRepositoryQueryService queryService;
-    private readonly ApplicationCreationService creationService;
-    private readonly Func<ApplicationDescription, Task>? postCreateCallback;
     private readonly Action<IServiceCollection>? configureServices;
     private readonly Action<IMcpServerBuilder>? configureAdditionalTools;
     private readonly Action<IHostBuilder>? configureHost;
     private WebApplication? application;
 
-    private McpEndpoint(McpEndpointOptions options, ApplicationTypeRegistry typeRegistry,
-        ApplicationSchemaService schemaService, ApplicationRepositoryQueryService queryService,
-        ApplicationCreationService creationService, Func<ApplicationDescription, Task>? postCreateCallback,
-        Action<IServiceCollection>? configureServices, Action<IMcpServerBuilder>? configureAdditionalTools,
+    private McpEndpoint(McpEndpointOptions options, Action<IServiceCollection>? configureServices,
+        Action<IMcpServerBuilder>? configureAdditionalTools,
         Action<IHostBuilder>? configureHost)
     {
         this.options = options;
-        this.typeRegistry = typeRegistry;
-        this.schemaService = schemaService;
-        this.queryService = queryService;
-        this.creationService = creationService;
-        this.postCreateCallback = postCreateCallback;
         this.configureServices = configureServices;
         this.configureAdditionalTools = configureAdditionalTools;
         this.configureHost = configureHost;
@@ -55,11 +41,8 @@ public sealed class McpEndpoint : IAsyncDisposable
     /// <summary>The actual loopback MCP URI after the server starts.</summary>
     public Uri EndpointUri { get; private set; } = null!;
 
-    /// <summary>Starts an authenticated loopback host with the supplied application services.</summary>
+    /// <summary>Starts an authenticated loopback host and invokes the caller's service and tool registrations.</summary>
     public static async Task<McpEndpoint> StartAsync(McpEndpointOptions options,
-        ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
-        ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
-        Func<ApplicationDescription, Task>? postCreateCallback = null,
         Action<IServiceCollection>? configureServices = null,
         Action<IMcpServerBuilder>? configureAdditionalTools = null,
         Action<IHostBuilder>? configureHost = null,
@@ -70,13 +53,7 @@ public sealed class McpEndpoint : IAsyncDisposable
             throw new InvalidOperationException("A bearer token is required to start the MCP endpoint.");
         if (options.Port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(options), "MCP port must be between 1 and 65535.");
-        ArgumentNullException.ThrowIfNull(typeRegistry);
-        ArgumentNullException.ThrowIfNull(schemaService);
-        ArgumentNullException.ThrowIfNull(queryService);
-        ArgumentNullException.ThrowIfNull(creationService);
-
-        var endpoint = new McpEndpoint(options, typeRegistry, schemaService, queryService, creationService,
-            postCreateCallback, configureServices, configureAdditionalTools, configureHost);
+        var endpoint = new McpEndpoint(options, configureServices, configureAdditionalTools, configureHost);
         await endpoint.StartAsync(cancellationToken).ConfigureAwait(false);
         return endpoint;
     }
@@ -109,11 +86,9 @@ public sealed class McpEndpoint : IAsyncDisposable
         });
         configureHost?.Invoke(builder.Host);
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, options.Port));
-        builder.Services.AddApplicationMcpServices(typeRegistry, schemaService, queryService, creationService, postCreateCallback);
         configureServices?.Invoke(builder.Services);
         var mcpServerBuilder = builder.Services.AddMcpServer()
-            .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless)
-            .AddApplicationMcpTools();
+            .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless);
         configureAdditionalTools?.Invoke(mcpServerBuilder);
 
         var candidate = builder.Build();

@@ -1,6 +1,5 @@
 ﻿using NUnit.Framework;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
-using Pixel.Automation.Core.Interfaces;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -16,7 +15,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         public void ValidateThatKnownApplicationCanBeCorrectlyInitialized()
         {
             var knownApplication = new KnownApplication("WinApplication", "Windows application",
-                typeof(IApplication), new List<string>
+                "TestAssembly:WinApplication", new List<string>
                 {
                     "WINDOWS"
                 }
@@ -24,7 +23,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
            
             Assert.That(knownApplication.DisplayName, Is.EqualTo("WinApplication"));
             Assert.That(knownApplication.Description, Is.EqualTo("Windows application"));
-            Assert.That(knownApplication.UnderlyingApplicationType, Is.EqualTo(typeof(IApplication)));
+            Assert.That(knownApplication.TypeKey, Is.EqualTo("TestAssembly:WinApplication"));
             Assert.That(knownApplication.SupportedPlatforms.Any());
         }
     }

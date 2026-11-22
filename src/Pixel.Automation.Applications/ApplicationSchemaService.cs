@@ -67,11 +67,11 @@ public sealed class ApplicationSchemaService
         "TargetApplication"
     };
 
-    private readonly ApplicationTypeRegistry typeRegistry;
+    private readonly IApplicationTypeRegistry typeRegistry;
     private readonly DefaultContractResolver contractResolver;
     private readonly JsonSerializerSettings jsonSettings;
 
-    public ApplicationSchemaService(ApplicationTypeRegistry typeRegistry)
+    public ApplicationSchemaService(IApplicationTypeRegistry typeRegistry)
     {
         this.typeRegistry = typeRegistry ?? throw new ArgumentNullException(nameof(typeRegistry));
         contractResolver = new DefaultContractResolver();

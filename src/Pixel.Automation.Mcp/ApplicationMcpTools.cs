@@ -15,16 +15,16 @@ namespace Pixel.Automation.Mcp;
 [McpServerToolType]
 public sealed class ApplicationMcpTools
 {
-    private readonly ApplicationTypeRegistry typeRegistry;
+    private readonly IApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
-    private readonly ApplicationCreationService creationService;
+    private readonly IApplicationCreationService creationService;
     private readonly Func<ApplicationDescription, Task>? postCreateCallback;
     private readonly McpToolRunner toolRunner;
     private readonly ILogger<ApplicationMcpTools> logger;
 
-    public ApplicationMcpTools(ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
-        ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
+    public ApplicationMcpTools(IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
+        ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService,
         McpToolRunner toolRunner, ILogger<ApplicationMcpTools> logger,
         Func<ApplicationDescription, Task>? postCreateCallback = null)
     {

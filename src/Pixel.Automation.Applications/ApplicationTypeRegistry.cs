@@ -10,7 +10,7 @@ public sealed record ApplicationTypeInfo(string TypeKey, Type ApplicationType, s
     string Description, IReadOnlyList<string> SupportedPlatforms);
 
 /// <summary>Discovers creatable installed application types for the Designer.</summary>
-public sealed class ApplicationTypeRegistry
+public sealed class ApplicationTypeRegistry : IApplicationTypeRegistry
 {
     private readonly IReadOnlyDictionary<string, ApplicationTypeInfo> byKey;
 

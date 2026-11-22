@@ -14,16 +14,13 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// </summary>
         public string Description { get; set; }
 
+        /// <summary>Stable key of the installed application type selected in the add menu.</summary>
+        public string TypeKey { get; set; }
+
         /// <summary>
         /// Supported platforms by the application
         /// </summary>
         public List<string> SupportedPlatforms { get; set; }
-
-        /// <summary>
-        /// Actual IApplication type that this application represents. Type information will be used to create
-        /// instance of IApplication when application is being added.
-        /// </summary>
-        public Type UnderlyingApplicationType { get; set; }
 
         /// <summary>
         /// constructor
@@ -33,11 +30,11 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
 
         }
 
-        public KnownApplication(string displayName, string description, Type underlyingApplicationType, List<string> supportedPlatforms)
+        public KnownApplication(string displayName, string description, string typeKey, List<string> supportedPlatforms)
         {
             this.DisplayName = displayName;
             this.Description = description;
-            this.UnderlyingApplicationType = underlyingApplicationType;
+            this.TypeKey = typeKey;
             this.SupportedPlatforms = supportedPlatforms;
         }
     }

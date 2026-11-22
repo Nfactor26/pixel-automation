@@ -21,8 +21,10 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
         public override void Load()
         {
             Kernel.Bind<ApplicationTypeRegistry>().ToMethod(ctx => new ApplicationTypeRegistry(ctx.Kernel.Get<ITypeProvider>())).InSingletonScope();
+            Kernel.Bind<IApplicationTypeRegistry>().ToMethod(ctx => ctx.Kernel.Get<ApplicationTypeRegistry>()).InSingletonScope();
             Kernel.Bind<ApplicationSchemaService>().ToSelf().InSingletonScope();
             Kernel.Bind<ApplicationCreationService>().ToSelf().InSingletonScope();
+            Kernel.Bind<IApplicationCreationService>().ToMethod(ctx => ctx.Kernel.Get<ApplicationCreationService>()).InSingletonScope();
             Kernel.Bind<ApplicationRepositoryQueryService>().ToSelf().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<PropertyGridViewModel>().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<ComponentToolBoxViewModel>().InSingletonScope();        

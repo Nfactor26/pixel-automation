@@ -28,8 +28,7 @@ public sealed class McpEndpointFixture
     {
         var repository = CreateRepository();
         var port = GetAvailablePort();
-        await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
-            repository.Registry, repository.SchemaService, repository.QueryService, repository.CreationService);
+        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), repository);
 
         using var httpClient = new HttpClient();
         var unauthorized = await httpClient.PostAsync(endpoint.EndpointUri, new StringContent("{}"));
@@ -194,6 +193,12 @@ public sealed class McpEndpointFixture
         var creation = new ApplicationCreationService(registry, schemas, dataManager);
         return new TestRepository(registry, schemas, queries, creation, description, homeScreen);
     }
+
+    private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestRepository repository) =>
+        McpEndpoint.StartAsync(options,
+            configureServices: services => services.AddApplicationMcpServices(repository.Registry,
+                repository.SchemaService, repository.QueryService, repository.CreationService),
+            configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools());
 
     private static int GetAvailablePort()
     {

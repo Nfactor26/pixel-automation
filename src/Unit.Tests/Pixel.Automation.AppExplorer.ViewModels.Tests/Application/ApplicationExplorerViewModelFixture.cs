@@ -22,7 +22,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
     public class ApplicationExplorerViewModelFixture
     {
         private IEventAggregator eventAggregator;
-        private ITypeProvider typeProvider;
+        private IApplicationTypeRegistry applicationTypeRegistry;
+        private IApplicationCreationService applicationCreationService;
         private IApplicationDataManager applicationDataManager;
         private IApplicationAware childScreen;
         private IWindowManager windowManager;
@@ -32,7 +33,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         public void OneTimeSetup()
         {
             eventAggregator = Substitute.For<IEventAggregator>();
-            typeProvider = Substitute.For<ITypeProvider>();
+            applicationTypeRegistry = Substitute.For<IApplicationTypeRegistry>();
             applicationDataManager = Substitute.For<IApplicationDataManager>();
             childScreen = Substitute.For<IApplicationAware>();
             windowManager = Substitute.For<IWindowManager>();
@@ -40,7 +41,14 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             var application = CreateApplicationDescription();
             applicationDataManager.GetAllApplications().Returns(new[] { application });
-            typeProvider.GetKnownTypes().Returns(new List<Type>() { typeof(MockApplication) });
+            var typeKey = "MockApplication.Plugin:Pixel.Automation.AppExplorer.ViewModels.Tests.MockApplication";
+            applicationTypeRegistry.Applications.Returns(new[]
+            {
+                new ApplicationTypeInfo(typeKey, typeof(MockApplication), "Mock Application", "Mock application description", new[] { "WINDOWS" })
+            });
+            applicationCreationService = Substitute.For<IApplicationCreationService>();
+            applicationCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>())
+                .Returns(_ => Task.FromResult(CreateCreationResult()));
 
             eventAggregator.HandlerExistsFor(Arg.Is<Type>(typeof(RepositoryApplicationOpenedEventArgs))).Returns(true);
         }
@@ -53,8 +61,12 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             applicationDataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(_ => Task.CompletedTask);
             applicationDataManager.GetApplicationForReconciliationAsync(Arg.Any<string>())
                 .Returns(Task.FromResult<ApplicationDescription>(null));
-            typeProvider.ClearReceivedCalls();
+            applicationTypeRegistry.ClearReceivedCalls();
+            applicationCreationService.ClearReceivedCalls();
+            applicationCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>())
+                .Returns(_ => Task.FromResult(CreateCreationResult()));
             childScreen.ClearReceivedCalls();
+            notificationManager.ClearReceivedCalls();
         }
 
         [Test]
@@ -114,25 +126,25 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             await applicationExplorerViewModel.AddApplication(knownApplication);
             Assert.That(applicationExplorerViewModel.Applications.Count, Is.EqualTo(2));
+            Assert.That(knownApplication.DisplayName, Is.EqualTo("Mock Application"));
+            Assert.That(knownApplication.SupportedPlatforms, Is.EqualTo(new[] { "WINDOWS" }));
             Assert.That(applicationExplorerViewModel.SelectedApplication.ApplicationType, Is.EqualTo(typeof(MockApplication).Name));
             Assert.That(applicationExplorerViewModel.SelectedApplication.Screens.Select(screen => screen.ScreenName), Is.EqualTo(new[] { "Home" }));
-            await applicationDataManager.Received(1).AddApplicationAsync(Arg.Any<ApplicationDescription>());
+            await applicationCreationService.Received(1).CreateAsync(knownApplication.TypeKey, null, null);
             await eventAggregator.Received(2).PublishOnUIThreadAsync(Arg.Any<object>());
         }
 
         [Test]
         public async Task FailedPersistenceDoesNotAddApplicationToExplorer()
         {
-            applicationDataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>())
-                .Returns(_ => Task.FromException(new InvalidOperationException("Persistence failed.")));
-            applicationDataManager.GetApplicationForReconciliationAsync(Arg.Any<string>())
-                .Returns(Task.FromResult<ApplicationDescription>(null));
+            applicationCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>())
+                .Returns(_ => Task.FromException<ApplicationCreationResult>(new InvalidOperationException("Persistence failed.")));
             var explorer = CreateViewModel();
 
             await explorer.AddApplication(explorer.KnownApplications.Single());
 
             Assert.That(explorer.Applications.Count, Is.EqualTo(1));
-            await applicationDataManager.Received(1).AddApplicationAsync(Arg.Any<ApplicationDescription>());
+            await applicationCreationService.Received(1).CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>());
         }
 
         [Test]
@@ -183,15 +195,24 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             };
         }
 
-        ApplicationTypeRegistry CreateRegistry() => new ApplicationTypeRegistry(typeProvider);
-
         ApplicationExplorerViewModel CreateViewModel()
         {
-            var registry = CreateRegistry();
-            var schemaService = new ApplicationSchemaService(registry);
-            var creationService = new ApplicationCreationService(registry, schemaService, applicationDataManager);
-            return new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, registry, creationService,
+            return new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, applicationTypeRegistry, applicationCreationService,
                 new[] { childScreen }, windowManager, notificationManager);
+        }
+
+        private static ApplicationCreationResult CreateCreationResult()
+        {
+            var application = new MockApplication { ApplicationName = "Created" };
+            var description = new ApplicationDescription(application)
+            {
+                ApplicationType = application.GetType().Name,
+                SupportedPlatforms = new[] { "WINDOWS" }
+            };
+            var homeScreen = new ApplicationScreen("Home");
+            description.Screens.Add(homeScreen);
+            using var settings = System.Text.Json.JsonDocument.Parse("{}");
+            return new ApplicationCreationResult(description, homeScreen.ScreenId, settings.RootElement.Clone());
         }
     }
 }

@@ -76,12 +76,12 @@ public sealed class ApplicationRepositoryQueryService
     public const int MaximumPageSize = 100;
 
     private readonly IApplicationDataManager dataManager;
-    private readonly ApplicationTypeRegistry typeRegistry;
+    private readonly IApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
 
     /// <summary>Creates a query service backed by the configured data manager and installed type/schema services.</summary>
     public ApplicationRepositoryQueryService(IApplicationDataManager dataManager,
-        ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService)
+        IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService)
     {
         this.dataManager = dataManager ?? throw new ArgumentNullException(nameof(dataManager));
         this.typeRegistry = typeRegistry ?? throw new ArgumentNullException(nameof(typeRegistry));

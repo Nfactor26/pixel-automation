@@ -24,13 +24,13 @@ public sealed class ApplicationCreationException : Exception
 }
 
 /// <summary>Creates and persists applications using the same schema and persistence path as the Designer.</summary>
-public sealed class ApplicationCreationService
+public sealed class ApplicationCreationService : IApplicationCreationService
 {
-    private readonly ApplicationTypeRegistry typeRegistry;
+    private readonly IApplicationTypeRegistry typeRegistry;
     private readonly ApplicationSchemaService schemaService;
     private readonly IApplicationDataManager dataManager;
 
-    public ApplicationCreationService(ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
+    public ApplicationCreationService(IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         IApplicationDataManager dataManager)
     {
         this.typeRegistry = typeRegistry ?? throw new ArgumentNullException(nameof(typeRegistry));

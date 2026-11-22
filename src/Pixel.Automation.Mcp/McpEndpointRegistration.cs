@@ -11,25 +11,25 @@ public static class McpEndpointRegistration
 {
     /// <summary>Registers existing application services for the application tool adapter.</summary>
     public static IServiceCollection AddApplicationMcpServices(this IServiceCollection services,
-        ApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
-        ApplicationRepositoryQueryService queryService, ApplicationCreationService creationService,
-        Func<ApplicationDescription, Task>? postCreateCallback = null)
+        IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
+        ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddSingleton(typeRegistry);
         services.AddSingleton(schemaService);
         services.AddSingleton(queryService);
         services.AddSingleton(creationService);
-        if (postCreateCallback != null)
-            services.AddSingleton(postCreateCallback);
         services.AddSingleton<McpToolRunner>();
         return services;
     }
 
-    /// <summary>Adds the application and control tools to an MCP server builder.</summary>
-    public static IMcpServerBuilder AddApplicationMcpTools(this IMcpServerBuilder serverBuilder)
+    /// <summary>Adds application and control tools, with an optional post-create host callback.</summary>
+    public static IMcpServerBuilder AddApplicationMcpTools(this IMcpServerBuilder serverBuilder,
+        Func<ApplicationDescription, Task>? postCreateCallback = null)
     {
         ArgumentNullException.ThrowIfNull(serverBuilder);
+        if (postCreateCallback != null)
+            serverBuilder.Services.AddSingleton(postCreateCallback);
         return serverBuilder.WithTools<ApplicationMcpTools>();
     }
 }

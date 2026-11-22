@@ -1,5 +1,6 @@
 ﻿using Caliburn.Micro;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Ninject;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
@@ -150,11 +151,12 @@ namespace Pixel.Automation.Designer.ViewModels
                 Func<Pixel.Automation.Core.Models.ApplicationDescription, Task> postCreateCallback =
                     application => explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
                 mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
-                    kernel.Get<Pixel.Automation.Applications.ApplicationTypeRegistry>(),
-                    kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
-                    kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
-                    kernel.Get<Pixel.Automation.Applications.ApplicationCreationService>(),
-                    postCreateCallback,
+                    configureServices: services => services.AddApplicationMcpServices(
+                        kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
+                        kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
+                        kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>()),
+                    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback),
                     configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
                     cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)

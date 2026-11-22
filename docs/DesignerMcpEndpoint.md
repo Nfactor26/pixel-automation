@@ -1,6 +1,6 @@
 # Designer MCP endpoint
 
-Designer can expose application and control tools over the official MCP C# SDK's Streamable HTTP transport. The `Pixel.Automation.Mcp` library provides the reusable `McpEndpoint`, application tool adapters, result models and error formatting. The endpoint receives the running Designer's application services; it does not create a separate persistence manager.
+Designer can expose application and control tools over the official MCP C# SDK's Streamable HTTP transport. The `Pixel.Automation.Mcp` library provides the reusable `McpEndpoint`, application tool adapters, result models and error formatting. Designer registers its existing application services and tools with the endpoint; the endpoint itself only owns HTTP hosting and lifecycle.
 
 ## Enable and authenticate
 
@@ -40,7 +40,18 @@ Successful calls also include the same JSON in a text content block so clients c
 
 ## Tool organization
 
-`Pixel.Automation.Mcp.McpEndpoint` owns the reusable Streamable HTTP host, loopback binding, bearer authentication, and Host and Origin checks. `Pixel.Automation.Mcp.ApplicationMcpTools` and its result models live in the same library. `McpEndpointRegistration.AddApplicationMcpServices` accepts the already-configured application services, and `AddApplicationMcpTools` registers the application tool group. Hosts can add their own services and tool groups through the endpoint's explicit registration callbacks.
+`Pixel.Automation.Mcp.McpEndpoint` owns Streamable HTTP hosting, loopback binding, bearer authentication, Host and Origin checks, and endpoint lifecycle. It does not know about application services or tools. The calling host registers `ApplicationMcpTools` and supplies the existing services through its registration callbacks:
+
+```csharp
+await using var endpoint = await McpEndpoint.StartAsync(options,
+    configureServices: services => services.AddApplicationMcpServices(
+        applicationTypeRegistry, schemaService, queryService, creationService),
+    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
+        postCreateCallback: refreshExplorer),
+    configureHost: host => host.UseSerilog(logger, dispose: false));
+```
+
+`AddApplicationMcpTools` accepts the optional post-create callback. Designer passes an awaited callback that refreshes the explorer without changing selection; a headless host can omit it. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
 
 Designer keeps `DesignerMcpEndpointOptions`, configuration keys, the bearer-token environment variable, and startup and shutdown orchestration. It supplies the optional awaited post-create callback to refresh the explorer on the UI dispatcher without changing selection. `McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool groups can register alongside `ApplicationMcpTools` without adding Designer dependencies to `Pixel.Automation.Mcp`.
 
