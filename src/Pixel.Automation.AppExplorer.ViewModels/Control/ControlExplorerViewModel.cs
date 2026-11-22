@@ -318,7 +318,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                         await this.applicationDataManager.MoveControlToScreen(controlDescription.ControlDescription, this.ActiveApplication[moveToScreenViewModel.SelectedScreen].ScreenId);
                         this.ActiveApplication.MoveControlToScreen(controlDescription, this.ScreenCollection.SelectedScreen.ScreenName, moveToScreenViewModel.SelectedScreen);                       
                         this.Controls.Remove(controlDescription);                       
-                        this.applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
                         logger.Information("Moved control : {0} from screen {1} to {2} for application {3}", controlDescription.ControlName, this.ScreenCollection.SelectedScreen, moveToScreenViewModel.SelectedScreen, this.ActiveApplication.ApplicationName);
                         await notificationManager.ShowSuccessNotificationAsync($"Control : '{controlDescription.ControlName}' was moved to screen : '{moveToScreenViewModel.SelectedScreen}'");
                     }
@@ -449,7 +448,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                     await this.applicationDataManager.DeleteControlAsync(controlToDelete.ControlDescription);
                     this.ActiveApplication.DeleteControl(controlToDelete, this.ActiveApplication.ScreenCollection.SelectedScreen.ScreenName);
                     this.Controls.Remove(controlToDelete);
-                    this.applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
                     await notificationManager.ShowSuccessNotificationAsync($"Control : '{controlToDelete.ControlName}' was deleted");
                 }
                 catch (Exception ex)
@@ -640,7 +638,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                 this.ActiveApplication.AddControl(controlToAdd, screenName);            
                 this.Controls.Add(controlToAdd);
             }
-            this.applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
           
             var view = CollectionViewSource.GetDefaultView(Controls);
             view.Refresh();

@@ -1,11 +1,14 @@
 #nullable enable
 using NSubstitute;
+using Ninject;
+using Ninject.Modules;
 using NUnit.Framework;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.RunTime.Serialization;
 using Pixel.Persistence.Services.Client;
+using Pixel.Automation.Test.Runner.Modules;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -215,6 +218,62 @@ public sealed class ApplicationDataManagerReconciliationFixture
         Assert.That(File.Exists(ApplicationPath(setup.Settings, failedApplication.ApplicationId)), Is.False);
     }
 
+    [Test]
+    public async Task ScreenWriteReloadsCommittedSettingsInsteadOfSavingItsStaleApplicationSnapshot()
+    {
+        var setup = CreateManager(offline: true);
+        var original = CreateApplication("coordinated-screen-write");
+        original.Screens.Add(new ApplicationScreen("Home"));
+        setup.Manager.SaveApplicationToDisk(original);
+
+        var serializer = new JsonSerializer();
+        var savedPath = ApplicationPath(setup.Settings, original.ApplicationId);
+        var staleExplorerCopy = serializer.Deserialize<ApplicationDescription>(savedPath,
+            new List<Type> { typeof(ReconciliationApplication) });
+        var settingsUpdate = serializer.Deserialize<ApplicationDescription>(savedPath,
+            new List<Type> { typeof(ReconciliationApplication) });
+        ((ReconciliationApplication)settingsUpdate.ApplicationDetails).ExecutablePath = "C:\\updated.exe";
+        await setup.Manager.UpdateApplicationAsync(settingsUpdate);
+
+        await setup.Manager.AddApplicationScreen(staleExplorerCopy, new ApplicationScreen("Settings"));
+
+        var committed = setup.Manager.GetAllApplications().Single(application => application.ApplicationId == original.ApplicationId);
+        Assert.That(((ReconciliationApplication)committed.ApplicationDetails).ExecutablePath, Is.EqualTo("C:\\updated.exe"));
+        Assert.That(committed.Screens.Select(screen => screen.ScreenName), Is.EqualTo(new[] { "Home", "Settings" }));
+    }
+
+    [Test]
+    public void TestRunnerPersistenceModuleResolvesTheRealDataManagerAndCoordinator()
+    {
+        var runnerInventory = Path.Combine(inventoryRoot, "runner-di");
+        var settings = new ApplicationSettings
+        {
+            ApplicationDirectory = Path.Combine(runnerInventory, "Applications"),
+            AutomationDirectory = Path.Combine(runnerInventory, "Automations"),
+            IsOfflineMode = true
+        };
+        using var kernel = new StandardKernel(new RunnerDataManagerDependencies(settings), new PersistenceModules());
+
+        var manager = kernel.Get<IApplicationDataManager>();
+        var firstCoordinator = kernel.Get<IApplicationWriteCoordinator>();
+        var secondCoordinator = kernel.Get<IApplicationWriteCoordinator>();
+
+        Assert.That(manager, Is.TypeOf<ApplicationDataManager>());
+        Assert.That(firstCoordinator, Is.TypeOf<ApplicationWriteCoordinator>());
+        Assert.That(secondCoordinator, Is.SameAs(firstCoordinator), "Runner writes must share one coordinator instance.");
+    }
+
+    private sealed class RunnerDataManagerDependencies(ApplicationSettings settings) : NinjectModule
+    {
+        public override void Load()
+        {
+            Kernel.Bind<ISerializer>().To<Pixel.Automation.RunTime.Serialization.JsonSerializer>().InSingletonScope();
+            Kernel.Bind<ITypeProvider>().To<Pixel.Automation.RunTime.KnownTypeProvider>().InSingletonScope();
+            Kernel.Bind<ApplicationSettings>().ToConstant(settings);
+            Kernel.Bind<IApplicationFileSystem>().To<Pixel.Automation.Core.ApplicationFileSystem>().InSingletonScope();
+        }
+    }
+
     private ManagerSetup CreateManager(bool offline, ToggleWriteSerializer? serializer = null)
     {
         var settings = new ApplicationSettings
@@ -230,7 +289,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
         typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(ReconciliationApplication) });
         var fileSystem = new ApplicationFileSystem(settings);
         var manager = new ApplicationDataManager(serializer ?? new ToggleWriteSerializer(), typeProvider,
-            repository, controls, settings, fileSystem);
+            repository, controls, settings, fileSystem, new ApplicationWriteCoordinator());
         return new ManagerSetup(manager, repository, settings);
     }
 

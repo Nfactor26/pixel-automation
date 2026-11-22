@@ -51,7 +51,16 @@ public sealed record ApplicationScreenResult(
 public sealed record ApplicationDetailResult(
     [property: JsonPropertyName("application")] ApplicationSummaryResult Application,
     [property: JsonPropertyName("settings")] JsonElement Settings,
+    [property: JsonPropertyName("settingsRevision")] string SettingsRevision,
     [property: JsonPropertyName("screens")] IReadOnlyList<ApplicationScreenResult> Screens);
+
+public sealed record UpdatedApplicationResult(
+    [property: JsonPropertyName("applicationId")] string ApplicationId,
+    [property: JsonPropertyName("applicationName")] string ApplicationName,
+    [property: JsonPropertyName("settingsRevision")] string SettingsRevision,
+    [property: JsonPropertyName("settings")] JsonElement Settings,
+    [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
+    [property: JsonPropertyName("warning")] string? Warning);
 
 public sealed record ControlSummaryResult(
     [property: JsonPropertyName("applicationId")] string ApplicationId,

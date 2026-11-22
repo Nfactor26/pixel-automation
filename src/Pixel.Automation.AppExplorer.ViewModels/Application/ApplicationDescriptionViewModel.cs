@@ -13,7 +13,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
     /// </summary>
     public class ApplicationDescriptionViewModel : NotifyPropertyChanged
     {
-        private readonly ApplicationDescription applicationDescription;
+        private ApplicationDescription applicationDescription;
+        private string pendingApplicationName;
 
         /// <summary>
         /// Wrapped instance <see cref="ApplicationDescription"/>
@@ -40,6 +41,17 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             set
             {
                 applicationDescription.ApplicationName = value;
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Temporary name used by the inline rename editor until the update is committed.</summary>
+        public string PendingApplicationName
+        {
+            get => pendingApplicationName;
+            set
+            {
+                pendingApplicationName = value;
                 OnPropertyChanged();
             }
         }
@@ -103,6 +115,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         public ApplicationDescriptionViewModel(ApplicationDescription applicationDescription)
         {
             this.applicationDescription = Guard.Argument(applicationDescription).NotNull();
+            PendingApplicationName = applicationDescription.ApplicationName;
             this.ScreenCollection = new ApplicationScreenCollection(this);
         }       
 
@@ -114,6 +127,23 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         public bool ContainsScreen(string screenName)
         {
             return this.Screens.Any(s => s.ScreenName.Equals(screenName));
+        }
+
+        /// <summary>Replaces the committed model while retaining this view model and its selected screen.</summary>
+        public void ReplaceModel(ApplicationDescription application)
+        {
+            var selectedScreenId = ScreenCollection.SelectedScreen?.ScreenId;
+            applicationDescription = Guard.Argument(application, nameof(application)).NotNull();
+            PendingApplicationName = applicationDescription.ApplicationName;
+            ScreenCollection.RefreshScreens();
+            if (selectedScreenId != null)
+                ScreenCollection.SetActiveScreen(ScreenCollection.Screens.FirstOrDefault(screen => screen.ScreenId == selectedScreenId)?.ScreenName);
+            OnPropertyChanged(nameof(Model));
+            OnPropertyChanged(nameof(ApplicationId));
+            OnPropertyChanged(nameof(ApplicationName));
+            OnPropertyChanged(nameof(ApplicationType));
+            OnPropertyChanged(nameof(ApplicationDetails));
+            OnPropertyChanged(nameof(Screens));
         }
 
         /// <summary>

@@ -210,6 +210,48 @@ public sealed class ApplicationSchemaService
         }
     }
 
+    /// <summary>Validates a partial settings patch and applies it to a detached application instance.</summary>
+    /// <remarks>Omitted properties are left unchanged. ApplicationName is handled as a first-class field.</remarks>
+    public IApplication ApplyApplicationSettingsPatch(string typeKey, IApplication application, string? applicationName,
+        JsonElement? settingsPatch)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        var applicationType = typeRegistry.Resolve(typeKey).ApplicationType;
+        if (!applicationType.IsInstanceOfType(application))
+            throw new ArgumentException($"Application instance '{application.GetType().FullName}' does not match type key '{typeKey}'.", nameof(application));
+
+        try
+        {
+            JObject values;
+            if (settingsPatch.HasValue)
+            {
+                ValidateNoDuplicateProperties(settingsPatch.Value);
+                if (settingsPatch.Value.ValueKind != JsonValueKind.Object)
+                    throw new JsonSerializationException("Settings patch must be a JSON object.");
+                values = ParseObject(settingsPatch.Value, applicationType, Array.Empty<Type>(), applicationRoot: true);
+                if (values.Property(nameof(IApplication.ApplicationName), StringComparison.Ordinal) != null)
+                    throw new JsonSerializationException("ApplicationName is supplied separately and cannot be included in settings.");
+
+                var patchSchema = GetApplicationSettingsSchemaToken(typeKey, includeDefaults: false);
+                patchSchema.Remove("required");
+                ValidateInput(patchSchema, values);
+            }
+            else
+            {
+                values = new JObject();
+            }
+
+            if (applicationName != null)
+                values[nameof(IApplication.ApplicationName)] = applicationName;
+            ApplyValues(applicationType, application, values, applicationRoot: true, Array.Empty<Type>());
+            return application;
+        }
+        catch (Exception exception)
+        {
+            throw new ApplicationValueConversionException(applicationType, Unwrap(exception));
+        }
+    }
+
     /// <summary>Selects a registered identity using identityType and converts its JSON input.</summary>
     /// <remarks>A single registered identity can be selected implicitly when identityType is omitted.</remarks>
     public IControlIdentity CreateControlIdentity(string applicationTypeKey, JsonElement values)

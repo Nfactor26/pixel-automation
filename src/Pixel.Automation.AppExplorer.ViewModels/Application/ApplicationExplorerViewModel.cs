@@ -30,7 +30,10 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private readonly IEventAggregator eventAggregator;
         private readonly IApplicationTypeRegistry applicationTypeRegistry;
         private readonly IApplicationCreationService applicationCreationService;
+        private readonly IApplicationUpdateService applicationUpdateService;
+        private readonly IApplicationExplorerDispatcher applicationDispatcher;
         private readonly IApplicationDataManager applicationDataManager;
+        private readonly IApplicationWriteCoordinator writeCoordinator;
         private readonly IWindowManager windowManager;
         private readonly INotificationManager notificationManager;
 
@@ -64,6 +67,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         public BindableCollection<KnownApplication> KnownApplications { get; set; } = new BindableCollection<KnownApplication>();
 
         private ApplicationDescriptionViewModel selectedApplication;
+        private string renameExpectedRevision;
         /// <summary>
         /// Selected Application on the view
         /// </summary>
@@ -98,13 +102,18 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// <param name="childView"></param>
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
             IApplicationTypeRegistry applicationTypeRegistry, IApplicationCreationService applicationCreationService,
-            IEnumerable<IApplicationAware> childView, IWindowManager windowManager, INotificationManager notificationManager)
+            IApplicationUpdateService applicationUpdateService, IApplicationExplorerDispatcher applicationDispatcher,
+            IApplicationWriteCoordinator writeCoordinator, IEnumerable<IApplicationAware> childView,
+            IWindowManager windowManager, INotificationManager notificationManager)
         {
             this.DisplayName = "Application Explorer";
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value; ;
             this.applicationTypeRegistry = Guard.Argument(applicationTypeRegistry, nameof(applicationTypeRegistry)).NotNull().Value;
             this.applicationCreationService = Guard.Argument(applicationCreationService, nameof(applicationCreationService)).NotNull().Value;
+            this.applicationUpdateService = Guard.Argument(applicationUpdateService, nameof(applicationUpdateService)).NotNull().Value;
+            this.applicationDispatcher = Guard.Argument(applicationDispatcher, nameof(applicationDispatcher)).NotNull().Value;
             this.applicationDataManager = Guard.Argument(applicationDataManager, nameof(applicationDataManager)).NotNull().Value;
+            this.writeCoordinator = Guard.Argument(writeCoordinator, nameof(writeCoordinator)).NotNull().Value;
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).NotNull().Value;
             this.notificationManager = Guard.Argument(notificationManager, nameof(notificationManager)).NotNull().Value;
             this.ChildViews.AddRange(childView);
@@ -240,6 +249,10 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     applicationViewModel.ScreenCollection.SetActiveScreen("Home");
                     Applications.Add(applicationViewModel);
                 }
+                else
+                {
+                    applicationViewModel.ReplaceModel(application);
+                }
 
                 if (selectApplication)
                     SelectedApplication = applicationViewModel;
@@ -255,16 +268,57 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             return Task.CompletedTask;
         }
 
+        /// <summary>Refreshes a saved application on the UI thread and publishes its update notification.</summary>
+        public Task RefreshUpdatedApplicationAsync(ApplicationDescription application, string revision)
+        {
+            Guard.Argument(application, nameof(application)).NotNull();
+
+            return writeCoordinator.ExecuteAsync(application.ApplicationId, async () =>
+            {
+                try
+                {
+                    // Hold the per-application coordinator until the dispatcher applies this read. That prevents an
+                    // overlapping callback from applying a newer snapshot before this callback applies an older one.
+                    var committedApplication = await applicationDataManager.GetApplicationForReconciliationAsync(application.ApplicationId)
+                        .ConfigureAwait(false)
+                        ?? throw new InvalidOperationException($"Committed application '{application.ApplicationId}' was not found.");
+                    await applicationDispatcher.InvokeAsync(async () =>
+                    {
+                        // Read selection when this dispatched work runs; the user may have changed it while MCP awaited.
+                        var selectedApplicationId = SelectedApplication?.ApplicationId;
+                        var applicationViewModel = Applications.SingleOrDefault(item => item.ApplicationId == committedApplication.ApplicationId)
+                            ?? throw new InvalidOperationException($"Application '{committedApplication.ApplicationId}' is not present in the explorer.");
+                        applicationViewModel.ReplaceModel(committedApplication);
+                        Applications.Remove(applicationViewModel);
+                        Applications.Add(applicationViewModel);
+                        // Reassign only when the updated item itself is selected; assigning another selected item
+                        // fires the selection setter, which would replace an unrelated active property-grid edit.
+                        if (selectedApplicationId == committedApplication.ApplicationId)
+                            SelectedApplication = applicationViewModel;
+                        NotifyOfPropertyChange(() => Applications);
+                        await eventAggregator.PublishOnUIThreadAsync(new ApplicationUpdatedEventArgs(committedApplication.ApplicationId));
+                    }).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    throw new InvalidOperationException($"Application '{application.ApplicationId}' was saved at revision '{revision}', but the explorer could not refresh. Read it again before retrying.", exception);
+                }
+            });
+        }
+
         public async Task EditApplicationAsync(ApplicationDescriptionViewModel applicationDescriptionViewModel)
         {
-            await this.eventAggregator.PublishOnUIThreadAsync(new PropertyGridObjectEventArgs(applicationDescriptionViewModel.ApplicationDetails, 
+            var draft = await applicationUpdateService.GetDraftAsync(applicationDescriptionViewModel.ApplicationId);
+            await this.eventAggregator.PublishOnUIThreadAsync(new PropertyGridObjectEventArgs(draft.Application.ApplicationDetails,
                 async () => {
                     using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(EditApplicationAsync), ActivityKind.Internal))
                     {
                         try
                         {
-                            activity?.SetTag("ApplicationName", applicationDescriptionViewModel.ApplicationName);
-                            await UpdatApplicationAsync(applicationDescriptionViewModel);
+                            activity?.SetTag("ApplicationName", draft.Application.ApplicationName);
+                            var result = await applicationUpdateService.SaveDraftAsync(applicationDescriptionViewModel.ApplicationId,
+                                draft.Revision, draft.Application);
+                            await RefreshAfterUpdateAsync(result);
                             await notificationManager.ShowSuccessNotificationAsync("Application details were saved");
                         }
                         catch (Exception ex)
@@ -280,14 +334,18 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                 }));
         }
 
-        async Task UpdatApplicationAsync(ApplicationDescriptionViewModel applicationDescriptionViewModel)
+        private async Task UpdateApplicationAsync(ApplicationDescriptionViewModel applicationDescriptionViewModel,
+            string expectedRevision, string applicationName, System.Text.Json.JsonElement? settingsPatch)
         {
-            Guard.Argument(applicationDescriptionViewModel, nameof(applicationDescriptionViewModel)).NotNull();
-            await this.applicationDataManager.UpdateApplicationAsync(applicationDescriptionViewModel.Model);
-            logger.Information($"Saved application data for : {applicationDescriptionViewModel.ApplicationName}");
-            await this.eventAggregator.PublishOnUIThreadAsync(new ApplicationUpdatedEventArgs(applicationDescriptionViewModel.ApplicationId));
-            this.Applications.Remove(applicationDescriptionViewModel);
-            this.Applications.Add(applicationDescriptionViewModel);
+            var result = await applicationUpdateService.UpdateAsync(applicationDescriptionViewModel.ApplicationId,
+                expectedRevision, applicationName, settingsPatch);
+            await RefreshAfterUpdateAsync(result);
+        }
+
+        private async Task RefreshAfterUpdateAsync(ApplicationUpdateResult result)
+        {
+            await RefreshUpdatedApplicationAsync(result.Application, result.Revision);
+            logger.Information("Saved application data for {ApplicationId} at revision {Revision}", result.ApplicationId, result.Revision);
         }
 
         /// <summary>
@@ -341,7 +399,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                         var applicationScreen = new ApplicationScreen(applicationScreenViewModel.ScreenName);
                         await this.applicationDataManager.AddApplicationScreen(applicationDescription.Model, applicationScreen);
                         applicationDescription.AddScreen(applicationScreen);
-                        this.applicationDataManager.SaveApplicationToDisk(applicationDescription.Model);
                         applicationDescription.ScreenCollection.RefreshScreens();
                         applicationDescription.ScreenCollection.SetActiveScreen(applicationScreenViewModel.ScreenName);                    
                         logger.Information("Added screen : '{0}' to application : '{1}'", applicationScreenViewModel.ScreenName, applicationDescription);                     
@@ -378,7 +435,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                         applicationDescription.RenameScreen(activeScreen.ScreenName, renameScreenViewModel.NewScreenName);
                         applicationDescription.ScreenCollection.RefreshScreens();
                         applicationDescription.ScreenCollection.SetActiveScreen(renameScreenViewModel.NewScreenName);
-                        this.applicationDataManager.SaveApplicationToDisk(applicationDescription.Model);
                         logger.Information("Screen : '{0}' was renamed to : '{1}' for application : '{2}'", activeScreen, renameScreenViewModel.NewScreenName, applicationDescription.ApplicationName);
                     }
                 }
@@ -426,11 +482,22 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             }
         }
 
-        public void ToggleRename(ApplicationDescriptionViewModel targetItem)
+        public async Task ToggleRename(ApplicationDescriptionViewModel targetItem)
         {
             if (selectedApplication == targetItem)
             {
                 CanEdit = !CanEdit;
+                if (CanEdit)
+                {
+                    targetItem.PendingApplicationName = targetItem.ApplicationName;
+                    var revision = await applicationUpdateService.GetRevisionAsync(targetItem.ApplicationId);
+                    if (CanEdit && selectedApplication == targetItem)
+                        renameExpectedRevision = revision;
+                }
+                else
+                {
+                    renameExpectedRevision = null;
+                }
             }
         }
 
@@ -443,8 +510,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     KeyEventArgs keyArgs = context.EventArgs as KeyEventArgs;
                     if (keyArgs != null && keyArgs.Key == Key.Enter)
                     {
-                        string newName = (context.Source as System.Windows.Controls.TextBox).Text;
-                        if (this.Applications.Any(a => a.ApplicationName.Equals(newName)))
+                        string newName = applicationDescriptionViewModel.PendingApplicationName;
+                        if (this.Applications.Any(a => a != applicationDescriptionViewModel && a.ApplicationName.Equals(newName)))
                         {
                             logger.Warning($"An application already exists with name {newName}.");
                             await notificationManager.ShowErrorNotificationAsync($"An application already exists with name {newName}");
@@ -455,10 +522,10 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                             activity?.SetTag("CurrentApplicationName", applicationDescriptionViewModel.ApplicationName);
                             activity?.SetTag("NewApplicationName", newName);
                             var previousName = applicationDescriptionViewModel.ApplicationName;
-                            applicationDescriptionViewModel.ApplicationName = newName;
-                            applicationDescriptionViewModel.ApplicationDetails.ApplicationName = newName;
-                            await UpdatApplicationAsync(applicationDescriptionViewModel);
+                            var expectedRevision = renameExpectedRevision ?? await applicationUpdateService.GetRevisionAsync(applicationDescriptionViewModel.ApplicationId);
+                            await UpdateApplicationAsync(applicationDescriptionViewModel, expectedRevision, newName, settingsPatch: null);
                             CanEdit = false;
+                            renameExpectedRevision = null;
                             logger.Information($"Application : {previousName} renamed to : {applicationDescriptionViewModel.ApplicationName}");
                         }
                     }
@@ -467,6 +534,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                 {
                     logger.Error(ex, "There was an error while trying to rename application : '{0}'", applicationDescriptionViewModel.ApplicationName);
                     CanEdit = false;
+                    applicationDescriptionViewModel.PendingApplicationName = applicationDescriptionViewModel.ApplicationName;
+                    renameExpectedRevision = null;
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }

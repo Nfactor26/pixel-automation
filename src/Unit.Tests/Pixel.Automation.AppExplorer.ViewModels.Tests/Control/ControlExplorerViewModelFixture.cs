@@ -175,7 +175,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             await applicationDataManager.Received(1).AddControlToScreenAsync(Arg.Any<ControlDescription>(), Arg.Any<string>());         
             await applicationDataManager.Received(1).AddOrUpdateControlImageAsync(Arg.Any<ControlDescription>(), Arg.Any<Stream>());
-            applicationDataManager.Received(1).SaveApplicationToDisk(Arg.Any<ApplicationDescription>());
+            applicationDataManager.Received(0).SaveApplicationToDisk(Arg.Any<ApplicationDescription>());
         }
 
         /// <summary>
@@ -212,7 +212,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             Assert.That(controlExplorer.Controls.Count, Is.EqualTo(2));
             await applicationDataManager.Received(1).AddControlToScreenAsync(Arg.Any<ControlDescription>(), Arg.Any<string>());           
             await applicationDataManager.Received(1).AddOrUpdateControlImageAsync(Arg.Any<ControlDescription>(), Arg.Any<Stream>());
-            applicationDataManager.Received(1).SaveApplicationToDisk(Arg.Any<ApplicationDescription>());
+            applicationDataManager.Received(0).SaveApplicationToDisk(Arg.Any<ApplicationDescription>());
         }
 
         /// <summary>

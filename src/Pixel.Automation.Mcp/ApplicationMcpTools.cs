@@ -19,22 +19,28 @@ public sealed class ApplicationMcpTools
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
     private readonly IApplicationCreationService creationService;
-    private readonly Func<ApplicationDescription, Task>? postCreateCallback;
+    private readonly IApplicationUpdateService updateService;
+    private readonly ApplicationPostCreateCallback? postCreateCallback;
+    private readonly ApplicationPostUpdateCallback? postUpdateCallback;
     private readonly McpToolRunner toolRunner;
     private readonly ILogger<ApplicationMcpTools> logger;
 
     public ApplicationMcpTools(IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService,
+        IApplicationUpdateService updateService,
         McpToolRunner toolRunner, ILogger<ApplicationMcpTools> logger,
-        Func<ApplicationDescription, Task>? postCreateCallback = null)
+        ApplicationPostCreateCallback? postCreateCallback = null,
+        ApplicationPostUpdateCallback? postUpdateCallback = null)
     {
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
         this.creationService = creationService;
+        this.updateService = updateService;
         this.toolRunner = toolRunner;
         this.logger = logger;
         this.postCreateCallback = postCreateCallback;
+        this.postUpdateCallback = postUpdateCallback;
     }
 
     [McpServerTool(Name = "create_application", UseStructuredContent = true),
@@ -74,6 +80,38 @@ public sealed class ApplicationMcpTools
 
             return new CreatedApplicationResult(created.Application.ApplicationId, created.Application.ApplicationName,
                 typeKey, created.HomeScreenId, created.Settings, explorerUpdated, warning);
+        });
+
+    [McpServerTool(Name = "update_application", UseStructuredContent = true),
+        Description("Update an application's name and/or settings using the revision returned by get_application.")]
+    public Task<CallToolResult> UpdateApplication(
+        [Description("Explicit application ID.")] string applicationId,
+        [Description("Opaque settingsRevision read from get_application. Updates with stale revisions are rejected.")] string expectedRevision,
+        [Description("Optional new application name. Omit to preserve the current name.")] string? applicationName = null,
+        [Description("Optional partial settings object matching this application's settings schema.")] JsonElement? settingsPatch = null) =>
+        toolRunner.RunAsync("update_application", applicationId, async () =>
+        {
+            var updated = await updateService.UpdateAsync(applicationId, expectedRevision, applicationName, settingsPatch)
+                .ConfigureAwait(false);
+            bool? explorerUpdated = postUpdateCallback == null ? null : true;
+            string? warning = null;
+            if (postUpdateCallback != null)
+            {
+                try
+                {
+                    await postUpdateCallback(updated.Application, updated.Revision).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    explorerUpdated = false;
+                    warning = $"The application was saved, but the Designer explorer could not refresh. Retrieve application '{updated.ApplicationId}' and revision '{updated.Revision}'; do not repeat this update without reading it first.";
+                    logger.LogError(exception, "Post-update callback failed after application {ApplicationId} was saved at revision {Revision}.",
+                        updated.ApplicationId, updated.Revision);
+                }
+            }
+
+            return new UpdatedApplicationResult(updated.ApplicationId, updated.ApplicationName, updated.Revision,
+                updated.Settings, explorerUpdated, warning);
         });
 
     [McpServerTool(Name = "list_application_types", UseStructuredContent = true),
@@ -117,6 +155,7 @@ public sealed class ApplicationMcpTools
         {
             var detail = queryService.GetApplication(applicationId);
             return new ApplicationDetailResult(ToApplicationSummary(detail.Application), detail.Settings,
+                detail.SettingsRevision,
                 detail.Screens.Select(screen => new ApplicationScreenResult(screen.ScreenId, screen.Name, screen.ControlCount)).ToArray());
         });
 

@@ -19,7 +19,7 @@ public sealed record ApplicationSummary(string ApplicationId, string Name, strin
 public sealed record ApplicationScreenSummary(string ScreenId, string Name, int ControlCount);
 
 /// <summary>Application metadata, detached settings and screen summaries.</summary>
-public sealed record ApplicationDetail(ApplicationSummary Application, JsonElement Settings,
+public sealed record ApplicationDetail(ApplicationSummary Application, JsonElement Settings, string SettingsRevision,
     IReadOnlyList<ApplicationScreenSummary> Screens);
 
 /// <summary>Compact details for one active control and its single owning screen.</summary>
@@ -125,10 +125,11 @@ public sealed class ApplicationRepositoryQueryService
         }
 
         var settings = schemaService.GetApplicationSettingsValues(summary.TypeKey, application.ApplicationDetails);
+        var settingsRevision = ApplicationUpdateService.ComputeRevision(application, summary.TypeKey, settings);
         var revisions = new ControlRevisionSnapshot(this, application);
         var activeControlIds = revisions.GetActiveControls().Keys.ToHashSet(StringComparer.Ordinal);
         var screens = application.Screens.Select(screen => ToScreenSummary(screen, activeControlIds)).ToArray();
-        return new ApplicationDetail(summary, settings, screens);
+        return new ApplicationDetail(summary, settings, settingsRevision, screens);
     }
 
     /// <summary>Lists one latest, non-deleted revision for each control in an application or screen.</summary>

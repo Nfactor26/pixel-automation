@@ -10,6 +10,7 @@ using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Mcp;
 using Pixel.Persistence.Services.Client;
+using Newtonsoft.Json;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -60,7 +61,7 @@ public sealed class McpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application"
         }));
 
         var typeListResult = await client.CallToolAsync("list_application_types");
@@ -130,6 +131,26 @@ public sealed class McpEndpointFixture
         }));
         Assert.That(createdReadback.GetProperty("application").GetProperty("name").GetString(), Is.EqualTo("Created headlessly"));
         Assert.That(createdReadback.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
+
+        var revision = createdReadback.GetProperty("settingsRevision").GetString();
+        var updated = await client.CallToolAsync("update_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = createdId,
+            ["expectedRevision"] = revision,
+            ["settingsPatch"] = new Dictionary<string, object?> { ["Precision"] = 1.5e-27 }
+        });
+        Assert.That(updated.IsError, Is.Not.True);
+        var updateResult = GetStructuredJson(updated);
+        Assert.That(updateResult.GetProperty("settingsRevision").GetString(), Is.Not.EqualTo(revision));
+        Assert.That(updateResult.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-27));
+        var staleUpdate = await client.CallToolAsync("update_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = createdId,
+            ["expectedRevision"] = revision,
+            ["applicationName"] = "Stale update"
+        });
+        Assert.That(staleUpdate.IsError, Is.True);
+        Assert.That(GetToolError(staleUpdate).GetProperty("code").GetString(), Is.EqualTo("ApplicationRevisionConflict"));
 
         var missingApplication = await client.CallToolAsync("get_application", new Dictionary<string, object?>
         {
@@ -216,13 +237,20 @@ public sealed class McpEndpointFixture
         var schemas = new ApplicationSchemaService(registry);
         var queries = new ApplicationRepositoryQueryService(dataManager, registry, schemas);
         var creation = new ApplicationCreationService(registry, schemas, dataManager);
-        return new TestRepository(registry, schemas, queries, creation, description, homeScreen);
+        dataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
+        {
+            var saved = call.Arg<ApplicationDescription>();
+            applications[applications.FindIndex(item => item.ApplicationId == saved.ApplicationId)] = saved;
+            return Task.CompletedTask;
+        });
+        var updates = new ApplicationUpdateService(dataManager, registry, schemas, new FixtureSerializer(), new ApplicationWriteCoordinator());
+        return new TestRepository(registry, schemas, queries, creation, updates, description, homeScreen);
     }
 
     private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestRepository repository) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(repository.Registry,
-                repository.SchemaService, repository.QueryService, repository.CreationService),
+                repository.SchemaService, repository.QueryService, repository.CreationService, repository.UpdateService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools());
 
     private static int GetAvailablePort()
@@ -247,8 +275,18 @@ public sealed class McpEndpointFixture
     }
 
     private sealed record TestRepository(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
-        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService,
+        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, ApplicationUpdateService UpdateService,
         ApplicationDescription SeedApplication, ApplicationScreen HomeScreen);
+
+    private sealed class FixtureSerializer : ISerializer
+    {
+        private readonly JsonSerializerSettings settings = new() { TypeNameHandling = TypeNameHandling.Auto };
+        public string Serialize<T>(T model, List<Type>? knownTypes = null) => JsonConvert.SerializeObject(model, settings);
+        public T DeserializeContent<T>(string content, List<Type>? knownTypes = null) where T : new() =>
+            JsonConvert.DeserializeObject<T>(content, settings)!;
+        public void Serialize<T>(string path, T model, List<Type>? knownTypes = null) => throw new NotSupportedException();
+        public T Deserialize<T>(string path, List<Type>? knownTypes = null) where T : new() => throw new NotSupportedException();
+    }
 }
 
 [DataContract]

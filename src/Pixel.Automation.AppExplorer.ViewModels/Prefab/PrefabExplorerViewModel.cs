@@ -170,7 +170,15 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Prefab
                     {
                         await this.prefabDataManager.MovePrefabToScreen(prefabProject.PrefabProject, this.ActiveApplication[moveToScreenViewModel.SelectedScreen].ScreenId);
                         this.ActiveApplication.MovePrefabToScreen(prefabProject, this.ScreenCollection.SelectedScreen.ScreenName, moveToScreenViewModel.SelectedScreen);                        
-                        applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
+                        var applicationId = this.ActiveApplication.ApplicationId;
+                        var prefabId = prefabProject.PrefabId;
+                        var destinationScreenId = this.ActiveApplication[moveToScreenViewModel.SelectedScreen].ScreenId;
+                        await applicationDataManager.UpdateApplicationDocumentAsync(applicationId, savedApplication =>
+                        {
+                            foreach (var screen in savedApplication.Screens)
+                                screen.AvailablePrefabs.RemoveAll(id => id == prefabId);
+                            savedApplication.Screens.Single(screen => screen.ScreenId == destinationScreenId).AvailablePrefabs.Add(prefabId);
+                        });
                         this.Prefabs.Remove(prefabProject);
                         logger.Information("Moved prefab : {0} from screen {1} to {2} for application {3}", prefabProject.PrefabName, this.ScreenCollection.SelectedScreen, moveToScreenViewModel.SelectedScreen, this.ActiveApplication.ApplicationName);
                         await notificationManager.ShowSuccessNotificationAsync($"Prefab : '{prefabProject.PrefabName}' was moved to screen : '{moveToScreenViewModel.SelectedScreen}'");
@@ -198,7 +206,15 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Prefab
                         var prefabViewModel = new PrefabProjectViewModel(newPrefabViewModel.NewProject);
                         this.Prefabs.Add(prefabViewModel);
                         this.ActiveApplication.AddPrefab(prefabViewModel, this.ScreenCollection.SelectedScreen.ScreenName);
-                        this.applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
+                        var applicationId = this.ActiveApplication.ApplicationId;
+                        var screenId = this.ActiveApplication[this.ScreenCollection.SelectedScreen.ScreenName].ScreenId;
+                        var prefabId = prefabViewModel.PrefabId;
+                        await this.applicationDataManager.UpdateApplicationDocumentAsync(applicationId, savedApplication =>
+                        {
+                            var screen = savedApplication.Screens.Single(item => item.ScreenId == screenId);
+                            if (!screen.AvailablePrefabs.Contains(prefabId))
+                                screen.AvailablePrefabs.Add(prefabId);
+                        });
                         //all the required files will be created when prefab is opened for the first time. We immediately do a save to make sure
                         //files are added to the database if working online
                         await EditPrefab(prefabViewModel, prefabViewModel.PrefabProject.LatestActiveVersion); 
@@ -339,7 +355,13 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Prefab
                     await this.prefabDataManager.DeletePrefbAsync(prefabToDelete.PrefabProject);
                     this.ActiveApplication.DeletePrefab(prefabToDelete, this.ActiveApplication.ScreenCollection.SelectedScreen.ScreenName);
                     this.Prefabs.Remove(prefabToDelete);
-                    this.applicationDataManager.SaveApplicationToDisk(this.ActiveApplication.Model);
+                    var applicationId = this.ActiveApplication.ApplicationId;
+                    var screenId = this.ActiveApplication.ScreenCollection.SelectedScreen.ScreenId;
+                    var prefabId = prefabToDelete.PrefabId;
+                    await this.applicationDataManager.UpdateApplicationDocumentAsync(applicationId, savedApplication =>
+                    {
+                        savedApplication.Screens.Single(item => item.ScreenId == screenId).AvailablePrefabs.RemoveAll(id => id == prefabId);
+                    });
                     await notificationManager.ShowSuccessNotificationAsync($"Prefab : '{prefabToDelete.PrefabName}' was deleted");
                 }
                 catch (Exception ex)

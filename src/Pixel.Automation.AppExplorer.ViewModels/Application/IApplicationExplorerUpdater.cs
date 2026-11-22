@@ -8,4 +8,7 @@ public interface IApplicationExplorerUpdater
     /// <param name="application">Persisted application description to display.</param>
     /// <param name="selectApplication">Select the new application, or preserve the current selection.</param>
     Task AddCreatedApplicationAsync(ApplicationDescription application, bool selectApplication);
+
+    /// <summary>Refreshes an existing committed application and notifies open automation editors.</summary>
+    Task RefreshUpdatedApplicationAsync(ApplicationDescription application, string revision);
 }

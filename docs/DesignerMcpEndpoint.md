@@ -33,6 +33,7 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `list_controls`: lists active controls by application or screen, with one owner screen per control.
 - `get_control`: reads a control by ID, optionally for an exact version.
 - `create_application`: validates settings against the selected installed type, saves the application and its Home screen, then refreshes the explorer without changing selection.
+- `update_application`: applies an optional name and settings patch if `expectedRevision` still matches the saved application.
 
 Successful calls return ordinary structured JSON with stable camel-case fields. Query failures return an MCP tool error whose text is JSON containing `code`, `message` and `targetId`. A malformed exact version returns `InvalidVersion`. Unexpected exceptions are logged with details in Designer; the client receives a generic `InternalError` response.
 
@@ -47,9 +48,9 @@ The MCP adapter uses typed C# records for known result structure such as summari
 ```csharp
 await using var endpoint = await McpEndpoint.StartAsync(options,
     configureServices: services => services.AddApplicationMcpServices(
-        applicationTypeRegistry, schemaService, queryService, creationService),
+        applicationTypeRegistry, schemaService, queryService, creationService, updateService),
     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
-        postCreateCallback: refreshExplorer),
+        postCommitCallback: refreshExplorer),
     configureHost: host => host.UseSerilog(logger, dispose: false));
 ```
 
@@ -98,6 +99,18 @@ var tools = await client.ListToolsAsync();
 ## Create an application
 
 `create_application` takes the stable `typeKey`, a first-class `applicationName`, and an optional `settings` object. The settings object must match the schema returned by `list_application_types` for that type. Do not put `ApplicationName` inside `settings`.
+
+`get_application` returns an opaque `settingsRevision`. Supply it as `expectedRevision` to update the name and/or a partial settings object. Omitted settings remain unchanged; explicit `null` is accepted only for nullable schema fields. A stale revision returns `ApplicationRevisionConflict` with the application ID. Read the application again and decide how to reapply the change; do not retry the stale patch blindly.
+
+Designer property-grid edits use the same update service. The grid edits a detached draft and submits it with the revision captured when editing began, so a draft opened before an MCP update receives a revision conflict instead of overwriting the newer save. In Designer, successful updates refresh the explorer on its dispatcher and publish `ApplicationUpdatedEventArgs` so open automation editors reload the application. MCP update callbacks run only after persistence succeeds; a callback failure returns the committed application ID and revision with a warning. Headless hosts can omit the update callback.
+
+```json
+{"applicationId":"app-123"}
+```
+
+```json
+{"applicationId":"app-123","expectedRevision":"sha256:...","settingsPatch":{"TargetUri":"https://example.test"}}
+```
 
 Example MCP tool request for Playwright:
 

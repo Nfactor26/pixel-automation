@@ -22,6 +22,7 @@ namespace Pixel.Persistence.Services.Client
         private readonly ITypeProvider typeProvider;
         private readonly ApplicationSettings applicationSettings;
         private readonly IApplicationFileSystem applicationFileSystem;
+        private readonly IApplicationWriteCoordinator writeCoordinator;
         private readonly DateTime lastUpdated;
 
         bool IsOnlineMode
@@ -32,7 +33,8 @@ namespace Pixel.Persistence.Services.Client
         #region Constructor
 
         public ApplicationDataManager(ISerializer serializer, ITypeProvider typeProvider, IApplicationRepositoryClient appRepositoryClient,
-            IControlRepositoryClient controlRepositoryClient, ApplicationSettings applicationSettings, IApplicationFileSystem applicationFileSystem)
+            IControlRepositoryClient controlRepositoryClient, ApplicationSettings applicationSettings, IApplicationFileSystem applicationFileSystem,
+            IApplicationWriteCoordinator writeCoordinator)
         {
             this.serializer = Guard.Argument(serializer).NotNull().Value;
             this.typeProvider = Guard.Argument(typeProvider).NotNull().Value;            
@@ -40,6 +42,7 @@ namespace Pixel.Persistence.Services.Client
             this.controlRepositoryClient = Guard.Argument(controlRepositoryClient).NotNull().Value;            
             this.applicationSettings = Guard.Argument(applicationSettings).NotNull();
             this.applicationFileSystem = Guard.Argument(applicationFileSystem).NotNull().Value;            
+            this.writeCoordinator = Guard.Argument(writeCoordinator).NotNull().Value;
             
             CreateLocalDataDirectories();
 
@@ -111,19 +114,26 @@ namespace Pixel.Persistence.Services.Client
         /// <inheritdoc/>     
         public async Task AddApplicationAsync(ApplicationDescription applicationDescription)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(applicationDescription.ApplicationId, async () =>
             {
-                await this.appRepositoryClient.AddApplication(applicationDescription);
-            }
+                if (IsOnlineMode)
+                    await this.appRepositoryClient.AddApplication(applicationDescription);
 
-            Directory.CreateDirectory(Path.Combine(applicationSettings.ApplicationDirectory, applicationDescription.ApplicationId));
-            Directory.CreateDirectory(Path.Combine(applicationSettings.ApplicationDirectory, applicationDescription.ApplicationId, Constants.ControlsDirectory));   
-            SaveApplicationToDisk(applicationDescription);                 
+                Directory.CreateDirectory(Path.Combine(applicationSettings.ApplicationDirectory, applicationDescription.ApplicationId));
+                Directory.CreateDirectory(Path.Combine(applicationSettings.ApplicationDirectory, applicationDescription.ApplicationId, Constants.ControlsDirectory));
+                SaveApplicationToDisk(applicationDescription);
+            }).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>
 #nullable enable
         public async Task<ApplicationDescription?> GetApplicationForReconciliationAsync(string applicationId)
+        {
+            return await writeCoordinator.ExecuteAsync(applicationId, () =>
+                GetApplicationForReconciliationCoreAsync(applicationId)).ConfigureAwait(false);
+        }
+
+        private async Task<ApplicationDescription?> GetApplicationForReconciliationCoreAsync(string applicationId)
         {
             if (string.IsNullOrWhiteSpace(applicationId) || Path.GetFileName(applicationId) != applicationId)
                 throw new ArgumentException("Application ID must be a single path-safe identifier.", nameof(applicationId));
@@ -135,30 +145,36 @@ namespace Pixel.Persistence.Services.Client
             if (!applicationFile.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Application ID resolves outside the configured inventory.", nameof(applicationId));
 
-            ApplicationDescription? localApplication = null;
-            Exception? localReadFailure = null;
-            try
+            // The serializer and file checks are synchronous; keep them off callers such as the WPF dispatcher.
+            var (localApplication, localReadFailure) = await Task.Run(() =>
             {
-                var attributes = File.GetAttributes(applicationFile);
-                if ((attributes & FileAttributes.Directory) != 0)
-                    throw new InvalidDataException($"Application path '{applicationFile}' is a directory, not an application file.");
-                if (new FileInfo(applicationFile).Length == 0)
-                    throw new InvalidDataException($"Application file '{applicationFile}' is empty.");
+                ApplicationDescription? candidate = null;
+                Exception? failure = null;
+                try
+                {
+                    var attributes = File.GetAttributes(applicationFile);
+                    if ((attributes & FileAttributes.Directory) != 0)
+                        throw new InvalidDataException($"Application path '{applicationFile}' is a directory, not an application file.");
+                    if (new FileInfo(applicationFile).Length == 0)
+                        throw new InvalidDataException($"Application file '{applicationFile}' is empty.");
 
-                var candidate = serializer.Deserialize<ApplicationDescription>(applicationFile, typeProvider.GetKnownTypes());
-                if (candidate == null || candidate.ApplicationId != applicationId)
-                    throw new InvalidDataException($"Application file '{applicationFile}' did not contain the requested ID.");
+                    var deserialized = serializer.Deserialize<ApplicationDescription>(applicationFile, typeProvider.GetKnownTypes());
+                    if (deserialized == null || deserialized.ApplicationId != applicationId)
+                        throw new InvalidDataException($"Application file '{applicationFile}' did not contain the requested ID.");
 
-                // Do not make a mismatched local record eligible for the successful-return path.
-                localApplication = candidate;
-            }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
-            catch (Exception exception)
-            {
-                localReadFailure = exception;
-                logger.Warning(exception, "Could not read local application {ApplicationId} during reconciliation.", applicationId);
-            }
+                    // Do not make a mismatched local record eligible for the successful-return path.
+                    candidate = deserialized;
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                catch (Exception exception)
+                {
+                    failure = exception;
+                    logger.Warning(exception, "Could not read local application {ApplicationId} during reconciliation.", applicationId);
+                }
+
+                return (candidate, failure);
+            }).ConfigureAwait(false);
 
             if (localApplication != null)
                 return localApplication;
@@ -194,43 +210,55 @@ namespace Pixel.Persistence.Services.Client
         /// <inheritdoc/>     
         public async Task UpdateApplicationAsync(ApplicationDescription applicationDescription)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(applicationDescription.ApplicationId, async () =>
             {
-                await this.appRepositoryClient.UpdateApplication(applicationDescription);
-            }           
-            SaveApplicationToDisk(applicationDescription);
+                if (IsOnlineMode)
+                    await this.appRepositoryClient.UpdateApplication(applicationDescription);
+                SaveApplicationToDisk(applicationDescription);
+            }).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>     
         public async Task DeleteApplicationAsync(ApplicationDescription applicationDescription)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(applicationDescription.ApplicationId, async () =>
             {
-                await this.appRepositoryClient.DeleteApplicationAsync(applicationDescription);
-            }
-            applicationDescription.IsDeleted = true;
-            SaveApplicationToDisk(applicationDescription);
+                var current = ReadSavedApplication(applicationDescription.ApplicationId);
+                if (IsOnlineMode)
+                    await this.appRepositoryClient.DeleteApplicationAsync(current);
+                current.IsDeleted = true;
+                applicationDescription.IsDeleted = true;
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
             logger.Information("Application : '{0}; was deleted", applicationDescription.ApplicationName);
         }
 
         /// <inheritdoc/>     
         public async Task AddApplicationScreen(ApplicationDescription applicationDescription, ApplicationScreen applicationScreen)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(applicationDescription.ApplicationId, async () =>
             {
-                await this.appRepositoryClient.AddApplicationScreen(applicationDescription.ApplicationId, applicationScreen);
-            }
-            SaveApplicationToDisk(applicationDescription);            
+                var current = ReadSavedApplication(applicationDescription.ApplicationId);
+                if (IsOnlineMode)
+                    await this.appRepositoryClient.AddApplicationScreen(applicationDescription.ApplicationId, applicationScreen);
+                if (current.Screens.All(screen => screen.ScreenId != applicationScreen.ScreenId))
+                    current.Screens.Add(applicationScreen);
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>     
         public async Task RenameApplicationScreen(ApplicationDescription applicationDescription, ApplicationScreen screen, string newName)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(applicationDescription.ApplicationId, async () =>
             {
-                await this.appRepositoryClient.RenameApplicationScreen(applicationDescription.ApplicationId, screen.ScreenId, newName);
-            }
-            SaveApplicationToDisk(applicationDescription);          
+                var current = ReadSavedApplication(applicationDescription.ApplicationId);
+                var currentScreen = current.Screens.Single(saved => saved.ScreenId == screen.ScreenId);
+                if (IsOnlineMode)
+                    await this.appRepositoryClient.RenameApplicationScreen(applicationDescription.ApplicationId, screen.ScreenId, newName);
+                currentScreen.ScreenName = newName;
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
         }
 
         public async Task DownloadApplicationsWithControlsAsync()
@@ -292,6 +320,24 @@ namespace Pixel.Persistence.Services.Client
         /// <inheritdoc/>    
         public string SaveApplicationToDisk(ApplicationDescription application)
         {
+            return writeCoordinator.Execute(application.ApplicationId, () => SaveApplicationCore(application));
+        }
+
+        /// <summary>Loads current committed state before applying a local document-only membership change.</summary>
+        public Task UpdateApplicationDocumentAsync(string applicationId, Action<ApplicationDescription> applyChange)
+        {
+            ArgumentNullException.ThrowIfNull(applyChange);
+            return writeCoordinator.ExecuteAsync(applicationId, () =>
+            {
+                var current = ReadSavedApplication(applicationId);
+                applyChange(current);
+                SaveApplicationToDisk(current);
+                return Task.CompletedTask;
+            });
+        }
+
+        private string SaveApplicationCore(ApplicationDescription application)
+        {
             string appDirectory = this.applicationFileSystem.GetApplicationDirectory(application);
             if (!Directory.Exists(appDirectory))
             {
@@ -314,21 +360,34 @@ namespace Pixel.Persistence.Services.Client
 
         /// <inheritdoc/>   
         public async Task AddControlToScreenAsync(ControlDescription controlDescription, string screenId)
-        {            
-            if (IsOnlineMode)
+        {
+            await writeCoordinator.ExecuteAsync(controlDescription.ApplicationId, async () =>
             {
-                await controlRepositoryClient.AddControlToScreen(controlDescription, screenId);
-            }
-            SaveControlToDisk(controlDescription);
+                var current = ReadSavedApplication(controlDescription.ApplicationId);
+                var screen = current.Screens.Single(item => item.ScreenId == screenId);
+                if (IsOnlineMode)
+                    await controlRepositoryClient.AddControlToScreen(controlDescription, screenId);
+                SaveControlToDisk(controlDescription);
+                if (!screen.AvailableControls.Contains(controlDescription.ControlId))
+                    screen.AvailableControls.Add(controlDescription.ControlId);
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
         }
 
         /// <inheritdoc/> 
         public async Task MoveControlToScreen(ControlDescription controlDescription, string targetScreenId)
         {
-            if (IsOnlineMode)
+            await writeCoordinator.ExecuteAsync(controlDescription.ApplicationId, async () =>
             {
-                await appRepositoryClient.MoveControlToScreen(controlDescription, targetScreenId);
-            }
+                var current = ReadSavedApplication(controlDescription.ApplicationId);
+                var target = current.Screens.Single(item => item.ScreenId == targetScreenId);
+                if (IsOnlineMode)
+                    await appRepositoryClient.MoveControlToScreen(controlDescription, targetScreenId);
+                foreach (var screen in current.Screens)
+                    screen.AvailableControls.RemoveAll(id => id == controlDescription.ControlId);
+                target.AvailableControls.Add(controlDescription.ControlId);
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
         }
 
         /// <inheritdoc/> 
@@ -343,13 +402,18 @@ namespace Pixel.Persistence.Services.Client
 
         /// <inheritdoc/>      
         public async Task DeleteControlAsync(ControlDescription controlDescription)
-        {         
-            if (IsOnlineMode)
+        {
+            await writeCoordinator.ExecuteAsync(controlDescription.ApplicationId, async () =>
             {
-                await controlRepositoryClient.DeleteControl(controlDescription);
-            }
-            controlDescription.IsDeleted = true;
-            SaveControlToDisk(controlDescription);
+                var current = ReadSavedApplication(controlDescription.ApplicationId);
+                if (IsOnlineMode)
+                    await controlRepositoryClient.DeleteControl(controlDescription);
+                controlDescription.IsDeleted = true;
+                SaveControlToDisk(controlDescription);
+                foreach (var screen in current.Screens)
+                    screen.AvailableControls.RemoveAll(id => id == controlDescription.ControlId);
+                SaveApplicationToDisk(current);
+            }).ConfigureAwait(false);
             logger.Information("Control {0} was deleted", controlDescription.ControlName);
         }
 
@@ -456,6 +520,15 @@ namespace Pixel.Persistence.Services.Client
             }
             serializer.Serialize<ControlDescription>(fileToCreate, controlDescription);
             return fileToCreate;
+        }
+
+        /// <summary>Reads one committed application directly for coordinated read-modify-write operations.</summary>
+        private ApplicationDescription ReadSavedApplication(string applicationId)
+        {
+            var path = Path.Combine(applicationSettings.ApplicationDirectory, applicationId, $"{applicationId}.app");
+            if (!File.Exists(path))
+                throw new FileNotFoundException($"Saved application '{applicationId}' was not found.", path);
+            return serializer.Deserialize<ApplicationDescription>(path, typeProvider.GetKnownTypes());
         }
 
         private string GetControlFile(ControlDescription controlItem)

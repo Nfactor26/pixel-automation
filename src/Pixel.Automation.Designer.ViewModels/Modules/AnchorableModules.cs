@@ -25,6 +25,9 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
             Kernel.Bind<ApplicationSchemaService>().ToSelf().InSingletonScope();
             Kernel.Bind<ApplicationCreationService>().ToSelf().InSingletonScope();
             Kernel.Bind<IApplicationCreationService>().ToMethod(ctx => ctx.Kernel.Get<ApplicationCreationService>()).InSingletonScope();
+            Kernel.Bind<ApplicationUpdateService>().ToSelf().InSingletonScope();
+            Kernel.Bind<IApplicationUpdateService>().ToMethod(ctx => ctx.Kernel.Get<ApplicationUpdateService>()).InSingletonScope();
+            Kernel.Bind<IApplicationExplorerDispatcher>().To<ApplicationExplorerDispatcher>().InSingletonScope();
             Kernel.Bind<ApplicationRepositoryQueryService>().ToSelf().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<PropertyGridViewModel>().InSingletonScope();
             Kernel.Bind<IAnchorable>().To<ComponentToolBoxViewModel>().InSingletonScope();        

@@ -8,6 +8,7 @@ namespace Pixel.Automation.Test.Runner.Modules
     {
         public override void Load()
         {
+            Kernel.Bind<IApplicationWriteCoordinator>().To<ApplicationWriteCoordinator>().InSingletonScope();
             Kernel.Bind<IRestClientFactory>().To<RestClientFactory>().InSingletonScope();           
             Kernel.Bind<IApplicationRepositoryClient>().To<ApplicationRepositoryClient>();
             Kernel.Bind<IControlRepositoryClient>().To<ControlRepositoryClient>();

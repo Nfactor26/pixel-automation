@@ -77,7 +77,7 @@ public sealed class DesignerMcpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application"
         }));
 
         var typeList = await client.CallToolAsync("list_application_types");
@@ -229,6 +229,68 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(readableSavedApplication.IsError, Is.Not.True);
         Assert.That(GetStructuredJson(readableSavedApplication).GetProperty("application").GetProperty("name").GetString(),
             Is.EqualTo("Saved despite refresh failure"));
+
+        var updateRefreshFailureApplication = new WebApplication
+        {
+            ApplicationId = setup.Application.ApplicationId,
+            ApplicationName = "Saved update despite refresh failure",
+            TargetUri = new Uri("https://example.com/updated")
+        };
+        var updatedDescription = new ApplicationDescription(updateRefreshFailureApplication)
+        {
+            ApplicationType = setup.Application.ApplicationType,
+            SupportedPlatforms = setup.Application.SupportedPlatforms
+        };
+        foreach (var existingScreen in setup.Application.Screens)
+        {
+            var screenCopy = new Pixel.Automation.Core.Models.ApplicationScreen
+            {
+                ScreenId = existingScreen.ScreenId,
+                ScreenName = existingScreen.ScreenName
+            };
+            screenCopy.AvailableControls.AddRange(existingScreen.AvailableControls);
+            updatedDescription.Screens.Add(screenCopy);
+        }
+        setup.UpdateService.UpdateAsync(setup.Application.ApplicationId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<JsonElement?>())
+            .Returns(_ =>
+            {
+                setup.SavedApplications[0] = updatedDescription;
+                return Task.FromResult(new ApplicationUpdateResult(updatedDescription.ApplicationId,
+                    updatedDescription.ApplicationName, "saved-revision-42",
+                    setup.SchemaService.GetApplicationSettingsValues(playwrightKey, updateRefreshFailureApplication), updatedDescription));
+            });
+        setup.ExplorerUpdater.RefreshUpdatedApplicationAsync(
+            Arg.Is<ApplicationDescription>(application => application.ApplicationId == setup.Application.ApplicationId),
+            Arg.Any<string>())
+            .Returns(Task.FromException(new InvalidOperationException("Synthetic update refresh failure.")));
+        var updateRefreshFailure = await client.CallToolAsync("update_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["expectedRevision"] = "read-revision",
+            ["applicationName"] = "Saved update despite refresh failure"
+        });
+        Assert.That(updateRefreshFailure.IsError, Is.Not.True);
+        var updateRefreshResult = GetStructuredJson(updateRefreshFailure);
+        Assert.That(updateRefreshResult.GetProperty("applicationId").GetString(), Is.EqualTo(setup.Application.ApplicationId));
+        Assert.That(updateRefreshResult.GetProperty("settingsRevision").GetString(), Is.EqualTo("saved-revision-42"));
+        Assert.That(updateRefreshResult.GetProperty("explorerUpdated").GetBoolean(), Is.False);
+        Assert.That(updateRefreshResult.GetProperty("warning").GetString(), Does.Contain("saved-revision-42"));
+
+        var updateCallbackCallsBeforeRejection = setup.ExplorerUpdater.ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name == nameof(IApplicationExplorerUpdater.RefreshUpdatedApplicationAsync));
+        setup.UpdateService.UpdateAsync(setup.Application.ApplicationId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<JsonElement?>())
+            .Returns(_ => Task.FromException<ApplicationUpdateResult>(new ApplicationUpdateException(
+                "ApplicationRevisionConflict", setup.Application.ApplicationId, "The revision is stale.")));
+        var rejectedUpdate = await client.CallToolAsync("update_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["expectedRevision"] = "stale-revision",
+            ["applicationName"] = "Must not publish"
+        });
+        Assert.That(rejectedUpdate.IsError, Is.True);
+        var updateCallbackCallsAfterRejection = setup.ExplorerUpdater.ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name == nameof(IApplicationExplorerUpdater.RefreshUpdatedApplicationAsync));
+        Assert.That(updateCallbackCallsAfterRejection, Is.EqualTo(updateCallbackCallsBeforeRejection));
 
         var beforeInvalidCreates = GetStructuredJson(await client.CallToolAsync("list_applications"))
             .GetProperty("totalCount").GetInt32();
@@ -431,10 +493,13 @@ public sealed class DesignerMcpEndpointFixture
         var schemaService = new ApplicationSchemaService(registry);
         var queryService = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
         var creationService = new ApplicationCreationService(registry, schemaService, dataManager);
+        var updateService = Substitute.For<IApplicationUpdateService>();
         var explorerUpdater = Substitute.For<IApplicationExplorerUpdater>();
         Func<ApplicationDescription, Task> postCreateCallback = application =>
             explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
-        return new TestServices(registry, schemaService, queryService, creationService, explorerUpdater, postCreateCallback,
+        Func<ApplicationDescription, string, Task> postUpdateCallback = (application, revision) =>
+            explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
+        return new TestServices(registry, schemaService, queryService, creationService, updateService, explorerUpdater, postCreateCallback, postUpdateCallback,
             dataManager, applications, description, screen);
     }
 
@@ -442,13 +507,16 @@ public sealed class DesignerMcpEndpointFixture
         bool includePostCreateCallback = true) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(setup.Registry,
-                setup.SchemaService, setup.QueryService, setup.CreationService),
+                setup.SchemaService, setup.QueryService, setup.CreationService, setup.UpdateService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
-                includePostCreateCallback ? setup.PostCreateCallback : null));
+                includePostCreateCallback ? setup.PostCreateCallback : null,
+                includePostCreateCallback ? setup.PostUpdateCallback : null));
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
-        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationExplorerUpdater ExplorerUpdater,
+        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationUpdateService UpdateService,
+        IApplicationExplorerUpdater ExplorerUpdater,
         Func<ApplicationDescription, Task> PostCreateCallback,
+        Func<ApplicationDescription, string, Task> PostUpdateCallback,
         IApplicationDataManager DataManager, List<ApplicationDescription> SavedApplications,
         ApplicationDescription Application, ApplicationScreen Screen);
 }

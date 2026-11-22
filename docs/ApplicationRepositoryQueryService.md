@@ -7,7 +7,7 @@ The registry, query service, schema service and application creation service liv
 ## Queries
 
 - `ListApplications(nameFilter, page, pageSize)` returns compact summaries of non-deleted applications, ordered by name and then ID. The optional name filter is a case-insensitive substring.
-- `GetApplication(applicationId)` returns application metadata, detached persisted settings, and each screen with its active control count.
+- `GetApplication(applicationId)` returns application metadata, detached persisted settings, an opaque `SettingsRevision`, and each screen with its active control count.
 - `ListControls(applicationId, screenId, nameFilter, page, pageSize)` returns compact summaries for an application or one of its screens. The optional name filter is a case-insensitive substring. Each control result includes its single owning `ScreenId` and `ScreenName`.
 - `GetControl(applicationId, controlId, exactVersion)` returns one control revision and a detached identity projection. Omit `exactVersion` to read the latest active revision; supply a `Version` to select that exact revision.
 
@@ -16,6 +16,10 @@ The registry, query service, schema service and application creation service liv
 A control belongs to one screen at a time. Repeating a control ID inside one screen's membership list is treated as one membership. If the same ID appears on two distinct screens, the repository is inconsistent; `ListControls` and `GetControl` throw `RepositoryQueryException` with code `InconsistentControlMembership`. The message includes the application ID, control ID and all conflicting screen IDs and names. The service does not choose an owner. A committed move removes the ID from the source screen and adds it to the destination, after which the next query reports only the destination.
 
 ## Revisions, deleted controls and counts
+
+Application settings revisions are opaque SHA-256 tokens derived from the saved application settings and screen membership. Read `SettingsRevision` from `GetApplication`, then supply it to `IApplicationUpdateService.UpdateAsync` with an optional name and partial JSON settings patch. Designer property-grid editing uses `GetDraft` and `SaveDraftAsync`: the grid edits a detached application copy, and save submits that copy with the revision captured when editing began. The update service projects its settings through the schema service and runs both entry points through the same revision check and persistence path. A stale value raises `ApplicationRevisionConflict`; callers should query the latest application and reconcile the desired change.
+
+Updates and Designer application-document writes share a host-scoped `IApplicationWriteCoordinator`, keyed by application ID. It covers the whole read-modify-write operation so a screen or control membership change cannot save an older application snapshot over a settings update. Screen creation and rename, application deletion, and control registration, move and deletion reload the current local application document inside that operation before changing and saving it. The coordinator is reentrant so the update service can call the configured data manager while retaining the same application lock. The lock is in-memory and applies only within one running Designer host; remote repository concurrency between separate hosts is governed by the repository service.
 
 Control revisions are selected by numeric `Version` ordering, so `1.10` follows `1.9`. A requested exact version is matched against that version; a missing version produces `VersionNotFound`. A deleted latest revision makes the control inactive, so the control is omitted from listings and its detail query returns `UnknownControl`. Memberships with no saved revisions are also omitted. Application screen counts use the same active-control rule and count distinct IDs once.
 
@@ -44,6 +48,9 @@ RepositoryPage<ApplicationSummary> applications = queries.ListApplications(
     nameFilter: "Store", page: 0, pageSize: 20);
 
 ApplicationDetail application = queries.GetApplication(applicationId);
+string revision = application.SettingsRevision;
+ApplicationUpdateResult update = await updates.UpdateAsync(applicationId, revision,
+    settingsPatch: JsonDocument.Parse("{\"TargetUri\":\"https://store.example\"}").RootElement);
 
 RepositoryPage<ControlSummary> controls = queries.ListControls(
     applicationId, screenId: checkoutScreenId, page: 0, pageSize: 50);

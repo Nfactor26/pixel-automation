@@ -58,6 +58,14 @@ public sealed class McpToolRunner
                     creationException.TargetId, creationException.Code);
             return ErrorResult(new ToolErrorResult(creationException.Code, creationException.Message, creationException.TargetId));
         }
+        if (exception is ApplicationUpdateException updateException)
+        {
+            if (updateException.InnerException != null)
+                logger.LogError(updateException.InnerException,
+                    "Application update failed for target {TargetId} with code {ErrorCode}.",
+                    updateException.TargetId, updateException.Code);
+            return ErrorResult(new ToolErrorResult(updateException.Code, updateException.Message, updateException.TargetId));
+        }
         if (exception is ApplicationSchemaException schemaException)
         {
             logger.LogError(schemaException, "Schema generation failed in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);

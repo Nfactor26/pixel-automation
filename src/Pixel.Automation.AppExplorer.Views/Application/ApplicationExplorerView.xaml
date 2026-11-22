@@ -244,7 +244,7 @@
                                             cal:Action.TargetWithoutContext="{Binding Path=DataContext, RelativeSource={RelativeSource AncestorType={x:Type Grid}}}"
                                             cal:Message.Attach="[Event MouseDoubleClick] = [Action OpenApplication($dataContext)];"
                                             Margin="2" Width="40" Height="40" ToolTip="{Binding ApplicationDetails.ApplicationName}"></ContentControl>
-                            <TextBox x:Name="Name" Text="{Binding ApplicationDetails.ApplicationName}"   Margin="5"  IsHitTestVisible="True"  Style="{StaticResource label}" Height="20" Width="90"
+                            <TextBox x:Name="Name" Text="{Binding PendingApplicationName, UpdateSourceTrigger=PropertyChanged}"   Margin="5"  IsHitTestVisible="True"  Style="{StaticResource label}" Height="20" Width="90"
                                          cal:Action.TargetWithoutContext="{Binding Path=DataContext, RelativeSource={RelativeSource AncestorType={x:Type Grid}}}"
                                          cal:Message.Attach="[Event KeyDown] = [Action RenameApplication($executionContext,$dataContext)];
                                          [Event MouseDoubleClick] = [Action ToggleRename($dataContext)];"

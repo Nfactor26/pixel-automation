@@ -150,13 +150,16 @@ namespace Pixel.Automation.Designer.ViewModels
                 var explorerUpdater = kernel.Get<Pixel.Automation.AppExplorer.ViewModels.Application.IApplicationExplorerUpdater>();
                 Func<Pixel.Automation.Core.Models.ApplicationDescription, Task> postCreateCallback =
                     application => explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
+                Func<Pixel.Automation.Core.Models.ApplicationDescription, string, Task> postUpdateCallback =
+                    (application, revision) => explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
                 mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
                     configureServices: services => services.AddApplicationMcpServices(
                         kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
                         kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
                         kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>()),
-                    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>(),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>()),
+                    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback, postUpdateCallback),
                     configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
                     cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)

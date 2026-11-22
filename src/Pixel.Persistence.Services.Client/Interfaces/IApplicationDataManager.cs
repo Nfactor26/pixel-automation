@@ -77,6 +77,9 @@ namespace Pixel.Persistence.Services.Client
         /// <returns></returns>
         string SaveApplicationToDisk(ApplicationDescription application);
 
+        /// <summary>Applies an application-document change to the latest saved model under its write coordinator.</summary>
+        Task UpdateApplicationDocumentAsync(string applicationId, System.Action<ApplicationDescription> applyChange);
+
         /// <summary>
         /// Add a new screen to the application
         /// </summary>
