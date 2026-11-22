@@ -3,6 +3,7 @@ using NSubstitute;
 using Ninject;
 using Ninject.Modules;
 using NUnit.Framework;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
@@ -219,6 +220,109 @@ public sealed class ApplicationDataManagerReconciliationFixture
     }
 
     [Test]
+    public async Task CreatedScreenSurvivesReloadThroughTheConfiguredDataManager()
+    {
+        var setup = CreateManager(offline: true);
+        var application = CreateApplication("screen-reload");
+        application.Screens.Add(new ApplicationScreen("Home"));
+        await setup.Manager.AddApplicationAsync(application);
+        var screenService = new ApplicationScreenCreationService(setup.Manager, setup.WriteCoordinator);
+
+        var result = await screenService.CreateAsync(application.ApplicationId, "Checkout");
+        var reloadedApplication = setup.Manager.GetAllApplications().Single(saved => saved.ApplicationId == application.ApplicationId);
+
+        Assert.That(result.ApplicationId, Is.EqualTo(application.ApplicationId));
+        Assert.That(reloadedApplication.Screens.Count(screen => screen.ScreenId == result.ScreenId), Is.EqualTo(1));
+        Assert.That(reloadedApplication.Screens.Single(screen => screen.ScreenId == result.ScreenId).ScreenName, Is.EqualTo("Checkout"));
+    }
+
+    [Test]
+    public async Task RemoteScreenAddIsReconciledAfterLocalSaveFailsWithoutRepeatingTheAdd()
+    {
+        var serializer = new ToggleWriteSerializer();
+        var setup = CreateManager(offline: false, serializer);
+        var application = CreateApplication("remote-screen-recovery");
+        application.Screens.Add(new ApplicationScreen("Home"));
+        await setup.Manager.AddApplicationAsync(application);
+        var remoteApplication = CreateApplication("remote-screen-recovery");
+        remoteApplication.ApplicationDetails.ApplicationId = application.ApplicationId;
+        remoteApplication.Screens.Add(new ApplicationScreen("Home") { ScreenId = application.Screens.Single().ScreenId });
+        setup.Repository.GetApplication(application.ApplicationId).Returns(_ => Task.FromResult(remoteApplication));
+        setup.Repository.AddApplicationScreen(application.ApplicationId, Arg.Any<ApplicationScreen>()).Returns(call =>
+        {
+            remoteApplication.Screens.Add(call.Arg<ApplicationScreen>());
+            return Task.CompletedTask;
+        });
+        serializer.FailNextWrite = true;
+        var service = new ApplicationScreenCreationService(setup.Manager, setup.WriteCoordinator);
+
+        var result = await service.CreateAsync(application.ApplicationId, "Checkout");
+        var reloaded = setup.Manager.GetAllApplications().Single(saved => saved.ApplicationId == application.ApplicationId);
+
+        Assert.That(result.PersistenceOutcome, Is.EqualTo(nameof(ApplicationScreenSaveOutcome.ConfirmedSaved)));
+        Assert.That(result.Warning, Does.Contain("repository confirmed"));
+        Assert.That(remoteApplication.Screens.Count(screen => screen.ScreenId == result.ScreenId), Is.EqualTo(1));
+        Assert.That(reloaded.Screens.Count(screen => screen.ScreenId == result.ScreenId), Is.EqualTo(1));
+        await setup.Repository.Received(1).AddApplicationScreen(application.ApplicationId,
+            Arg.Is<ApplicationScreen>(screen => screen.ScreenId == result.ScreenId));
+        await setup.Repository.Received(1).GetApplication(application.ApplicationId);
+    }
+
+    [Test]
+    public async Task UnavailableRemoteScreenLookupReturnsUnknownOutcomeAndAssignedIds()
+    {
+        var serializer = new ToggleWriteSerializer();
+        var setup = CreateManager(offline: false, serializer);
+        var application = CreateApplication("remote-screen-unknown");
+        application.Screens.Add(new ApplicationScreen("Home"));
+        await setup.Manager.AddApplicationAsync(application);
+        setup.Repository.GetApplication(application.ApplicationId).Returns<Task<ApplicationDescription>>(_ =>
+            Task.FromException<ApplicationDescription>(new IOException("Remote lookup unavailable.")));
+        serializer.FailNextWrite = true;
+        var service = new ApplicationScreenCreationService(setup.Manager, setup.WriteCoordinator);
+
+        var exception = await Assert.ThrowsAsync<ApplicationScreenCreationException>(async () =>
+            await service.CreateAsync(application.ApplicationId, "Checkout"));
+
+        Assert.That(exception!.TargetId, Is.EqualTo(application.ApplicationId));
+        Assert.That(exception.ScreenId, Is.Not.Empty);
+        Assert.That(exception.PersistenceOutcome, Is.EqualTo(nameof(ApplicationScreenSaveOutcome.Unknown)));
+        Assert.That(exception.Message, Does.Contain("outcome: Unknown"));
+        await setup.Repository.Received(1).AddApplicationScreen(application.ApplicationId, Arg.Any<ApplicationScreen>());
+        await setup.Repository.Received(1).GetApplication(application.ApplicationId);
+    }
+
+    [Test]
+    public async Task RemoteLookupCanConfirmScreenAddWasAbsentAndPreserveAssignedIds()
+    {
+        var serializer = new ToggleWriteSerializer();
+        var setup = CreateManager(offline: false, serializer);
+        var application = CreateApplication("remote-screen-absent");
+        application.Screens.Add(new ApplicationScreen("Home"));
+        await setup.Manager.AddApplicationAsync(application);
+        var remoteApplication = CreateApplication("remote-screen-absent");
+        remoteApplication.ApplicationDetails.ApplicationId = application.ApplicationId;
+        remoteApplication.Screens.Add(new ApplicationScreen("Home") { ScreenId = application.Screens.Single().ScreenId });
+        setup.Repository.GetApplication(application.ApplicationId).Returns(Task.FromResult(remoteApplication));
+        setup.Repository.AddApplicationScreen(application.ApplicationId, Arg.Any<ApplicationScreen>())
+            .Returns(Task.FromException(new IOException("Remote add failed before saving.")));
+        var service = new ApplicationScreenCreationService(setup.Manager, setup.WriteCoordinator);
+
+        var exception = await Assert.ThrowsAsync<ApplicationScreenCreationException>(async () =>
+            await service.CreateAsync(application.ApplicationId, "Checkout"));
+
+        Assert.That(exception!.TargetId, Is.EqualTo(application.ApplicationId));
+        Assert.That(exception.ScreenId, Is.Not.Empty);
+        Assert.That(exception.PersistenceOutcome, Is.EqualTo(nameof(ApplicationScreenSaveOutcome.ConfirmedAbsent)));
+        Assert.That(exception.Message, Does.Contain("ConfirmedAbsent"));
+        await setup.Repository.Received(1).AddApplicationScreen(application.ApplicationId,
+            Arg.Is<ApplicationScreen>(screen => screen.ScreenId == exception.ScreenId));
+        await setup.Repository.Received(1).GetApplication(application.ApplicationId);
+        var repaired = setup.Manager.GetAllApplications().Single(saved => saved.ApplicationId == application.ApplicationId);
+        Assert.That(repaired.Screens.Any(screen => screen.ScreenId == exception.ScreenId), Is.False);
+    }
+
+    [Test]
     public async Task ScreenWriteReloadsCommittedSettingsInsteadOfSavingItsStaleApplicationSnapshot()
     {
         var setup = CreateManager(offline: true);
@@ -288,9 +392,10 @@ public sealed class ApplicationDataManagerReconciliationFixture
         var typeProvider = Substitute.For<ITypeProvider>();
         typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(ReconciliationApplication) });
         var fileSystem = new ApplicationFileSystem(settings);
+        var coordinator = new ApplicationWriteCoordinator();
         var manager = new ApplicationDataManager(serializer ?? new ToggleWriteSerializer(), typeProvider,
-            repository, controls, settings, fileSystem, new ApplicationWriteCoordinator());
-        return new ManagerSetup(manager, repository, settings);
+            repository, controls, settings, fileSystem, coordinator);
+        return new ManagerSetup(manager, repository, settings, coordinator);
     }
 
     private static ApplicationDescription CreateApplication(string name) => new(new ReconciliationApplication { ApplicationName = name })
@@ -310,15 +415,21 @@ public sealed class ApplicationDataManagerReconciliationFixture
     }
 
     private sealed record ManagerSetup(ApplicationDataManager Manager, IApplicationRepositoryClient Repository,
-        ApplicationSettings Settings);
+        ApplicationSettings Settings, IApplicationWriteCoordinator WriteCoordinator);
 
     private sealed class ToggleWriteSerializer : ISerializer
     {
         private readonly JsonSerializer inner = new();
         public bool FailWrites { get; set; }
+        public bool FailNextWrite { get; set; }
 
         public void Serialize<T>(string path, T model, List<Type>? knownTypes = null)
         {
+            if (FailNextWrite)
+            {
+                FailNextWrite = false;
+                throw new IOException("Synthetic one-time local save failure.");
+            }
             if (FailWrites) throw new IOException("Synthetic local save failure.");
             inner.Serialize(path, model, knownTypes);
         }

@@ -1,4 +1,5 @@
 ﻿using Dawn;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Editor.Core;
 
 namespace Pixel.Automation.AppExplorer.ViewModels.Application
@@ -39,26 +40,21 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         {
             get
             {
-                return !this.HasErrors && !string.IsNullOrEmpty(this.ScreenName) && IsNameAvailable(this.ScreenName);
+                return !this.HasErrors && ApplicationScreenNamePolicy.Validate(ScreenName, ExistingScreenNames()) == null;
             }         
         }
 
         private void ValidateScreenName(string screenName)
         {
             ClearErrors(nameof(ScreenName));
-            ValidateRequiredProperty(nameof(ScreenName), screenName);
-            ValidatePattern("[A-Za-z]{3,}", nameof(ScreenName), screenName, "Name must contain only alphabets and should be atleast 3 characters in length.");
-            if (!IsNameAvailable(screenName))
-            {
-                this.AddOrAppendErrors(nameof(ScreenName), $"Screen already exists with name {ScreenName}");
-            }
+            var validationError = ApplicationScreenNamePolicy.Validate(screenName, ExistingScreenNames());
+            if (validationError != null)
+                AddOrAppendErrors(nameof(ScreenName), validationError.Message);
 
         }
 
-        private bool IsNameAvailable(string screenName)
-        {
-            return !this.applicationDescriptionViewModel.ScreenCollection.Screens.Any(a => a.Equals(screenName));
-        }
+        private IEnumerable<string> ExistingScreenNames() =>
+            applicationDescriptionViewModel.Screens.Select(screen => screen.ScreenName);
 
         public async void Cancel()
         {

@@ -30,6 +30,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private readonly IEventAggregator eventAggregator;
         private readonly IApplicationTypeRegistry applicationTypeRegistry;
         private readonly IApplicationCreationService applicationCreationService;
+        private readonly IApplicationScreenCreationService screenCreationService;
         private readonly IApplicationUpdateService applicationUpdateService;
         private readonly IApplicationExplorerDispatcher applicationDispatcher;
         private readonly IApplicationDataManager applicationDataManager;
@@ -102,6 +103,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// <param name="childView"></param>
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
             IApplicationTypeRegistry applicationTypeRegistry, IApplicationCreationService applicationCreationService,
+            IApplicationScreenCreationService screenCreationService,
             IApplicationUpdateService applicationUpdateService, IApplicationExplorerDispatcher applicationDispatcher,
             IApplicationWriteCoordinator writeCoordinator, IEnumerable<IApplicationAware> childView,
             IWindowManager windowManager, INotificationManager notificationManager)
@@ -110,6 +112,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value; ;
             this.applicationTypeRegistry = Guard.Argument(applicationTypeRegistry, nameof(applicationTypeRegistry)).NotNull().Value;
             this.applicationCreationService = Guard.Argument(applicationCreationService, nameof(applicationCreationService)).NotNull().Value;
+            this.screenCreationService = Guard.Argument(screenCreationService, nameof(screenCreationService)).NotNull().Value;
             this.applicationUpdateService = Guard.Argument(applicationUpdateService, nameof(applicationUpdateService)).NotNull().Value;
             this.applicationDispatcher = Guard.Argument(applicationDispatcher, nameof(applicationDispatcher)).NotNull().Value;
             this.applicationDataManager = Guard.Argument(applicationDataManager, nameof(applicationDataManager)).NotNull().Value;
@@ -306,6 +309,33 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             });
         }
 
+        /// <summary>Refreshes an application after a screen was committed without changing selection.</summary>
+        public Task RefreshAddedScreenAsync(string applicationId, string screenId) =>
+            RefreshCreatedScreenAsync(applicationId, screenId, selectScreen: false);
+
+        private Task RefreshCreatedScreenAsync(string applicationId, string screenId, bool selectScreen)
+        {
+            return writeCoordinator.ExecuteAsync(applicationId, async () =>
+            {
+                var committedApplication = await applicationDataManager.GetApplicationForReconciliationAsync(applicationId)
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"Committed application '{applicationId}' was not found.");
+                var createdScreen = committedApplication.Screens.SingleOrDefault(screen => screen.ScreenId == screenId)
+                    ?? throw new InvalidOperationException(
+                        $"Screen '{screenId}' was saved on application '{applicationId}', but is missing from the committed local snapshot.");
+                await applicationDispatcher.InvokeAsync(() =>
+                {
+                    var applicationViewModel = Applications.SingleOrDefault(item => item.ApplicationId == applicationId)
+                        ?? throw new InvalidOperationException($"Application '{applicationId}' is not present in the explorer.");
+                    applicationViewModel.ReplaceModel(committedApplication);
+                    if (selectScreen)
+                        applicationViewModel.ScreenCollection.SetActiveScreen(createdScreen.ScreenName);
+                    NotifyOfPropertyChange(() => Applications);
+                    return Task.CompletedTask;
+                }).ConfigureAwait(false);
+            });
+        }
+
         public async Task EditApplicationAsync(ApplicationDescriptionViewModel applicationDescriptionViewModel)
         {
             var draft = await applicationUpdateService.GetDraftAsync(applicationDescriptionViewModel.ApplicationId);
@@ -396,11 +426,9 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     {
                         activity?.SetTag("ApplicationName", applicationDescription.ApplicationName);
                         activity?.SetTag("ScreenName", applicationScreenViewModel.ScreenName);
-                        var applicationScreen = new ApplicationScreen(applicationScreenViewModel.ScreenName);
-                        await this.applicationDataManager.AddApplicationScreen(applicationDescription.Model, applicationScreen);
-                        applicationDescription.AddScreen(applicationScreen);
-                        applicationDescription.ScreenCollection.RefreshScreens();
-                        applicationDescription.ScreenCollection.SetActiveScreen(applicationScreenViewModel.ScreenName);                    
+                        var createdScreen = await screenCreationService.CreateAsync(applicationDescription.ApplicationId,
+                            applicationScreenViewModel.ScreenName);
+                        await RefreshCreatedScreenAsync(createdScreen.ApplicationId, createdScreen.ScreenId, selectScreen: true);
                         logger.Information("Added screen : '{0}' to application : '{1}'", applicationScreenViewModel.ScreenName, applicationDescription);                     
                     }
                 }
@@ -424,14 +452,15 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             {
                 try
                 {
-                    var renameScreenViewModel = new RenameScreenViewModel(applicationDescription, activeScreen.ScreenName);
+                    var renameScreenViewModel = new RenameScreenViewModel(applicationDescription, activeScreen);
                     var result = await windowManager.ShowDialogAsync(renameScreenViewModel);
                     if (result.GetValueOrDefault())
                     {
                         activity?.SetTag("ApplicationName", applicationDescription.ApplicationName);
                         activity?.SetTag("CurrentScreenName", renameScreenViewModel.ScreenName);
                         activity?.SetTag("NewScreenName", renameScreenViewModel.NewScreenName);
-                        await this.applicationDataManager.RenameApplicationScreen(applicationDescription.Model, applicationDescription[activeScreen.ScreenName], renameScreenViewModel.NewScreenName);
+                        await this.screenCreationService.RenameAsync(applicationDescription.ApplicationId,
+                            activeScreen.ScreenId, renameScreenViewModel.NewScreenName);
                         applicationDescription.RenameScreen(activeScreen.ScreenName, renameScreenViewModel.NewScreenName);
                         applicationDescription.ScreenCollection.RefreshScreens();
                         applicationDescription.ScreenCollection.SetActiveScreen(renameScreenViewModel.NewScreenName);

@@ -88,6 +88,9 @@ namespace Pixel.Persistence.Services.Client
         /// <returns></returns>
         Task AddApplicationScreen(ApplicationDescription applicationDescription, ApplicationScreen applicationScreen);
 
+        /// <summary>Checks an uncertain screen add against the configured authority without replaying the add.</summary>
+        Task<ApplicationScreenSaveReconciliation> ReconcileApplicationScreenAddAsync(string applicationId, string screenId);
+
         /// <summary>
         /// Rename an existing application screen
         /// </summary>

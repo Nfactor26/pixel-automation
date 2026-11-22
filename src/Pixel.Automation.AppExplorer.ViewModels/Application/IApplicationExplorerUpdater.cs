@@ -11,4 +11,9 @@ public interface IApplicationExplorerUpdater
 
     /// <summary>Refreshes an existing committed application and notifies open automation editors.</summary>
     Task RefreshUpdatedApplicationAsync(ApplicationDescription application, string revision);
+
+    /// <summary>Reloads committed screen membership after verifying the assigned screen ID, without changing selection.</summary>
+    /// <param name="applicationId">ID of the application whose committed snapshot is reloaded.</param>
+    /// <param name="screenId">Assigned ID that must be present before the explorer model is replaced.</param>
+    Task RefreshAddedScreenAsync(string applicationId, string screenId);
 }

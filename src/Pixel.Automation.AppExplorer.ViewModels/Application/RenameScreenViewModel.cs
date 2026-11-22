@@ -1,4 +1,6 @@
 ﻿using Dawn;
+using Pixel.Automation.Applications;
+using Pixel.Automation.Core.Models;
 using Pixel.Automation.Editor.Core;
 using System.Linq;
 using System.Threading.Tasks;
@@ -8,6 +10,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
     public class RenameScreenViewModel : SmartScreen
     {
         private readonly ApplicationDescriptionViewModel applicationDescriptionViewModel;
+        private readonly string screenId;
 
       
         public string ScreenName { get; private set; }
@@ -33,10 +36,21 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// <param name="applicationDescriptionViewModel"></param>
         /// <param name="screenName"></param>
         public RenameScreenViewModel(ApplicationDescriptionViewModel applicationDescriptionViewModel, string screenName)
+            : this(applicationDescriptionViewModel, screenName, null)
+        {
+        }
+
+        public RenameScreenViewModel(ApplicationDescriptionViewModel applicationDescriptionViewModel, ApplicationScreen screen)
+            : this(applicationDescriptionViewModel, Guard.Argument(screen).NotNull().Value.ScreenName, screen.ScreenId)
+        {
+        }
+
+        private RenameScreenViewModel(ApplicationDescriptionViewModel applicationDescriptionViewModel, string screenName, string screenId)
         {
             this.DisplayName = "Rename Screen";
             this.applicationDescriptionViewModel = Guard.Argument(applicationDescriptionViewModel).NotNull();
             this.ScreenName = Guard.Argument(screenName).NotNull().NotEmpty();
+            this.screenId = screenId;
         }
 
         /// <summary>
@@ -58,7 +72,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         {
             get
             {
-                return !this.HasErrors && !string.IsNullOrEmpty(this.NewScreenName) && IsNameAvailable(this.NewScreenName);
+                return !this.HasErrors && ApplicationScreenNamePolicy.Validate(NewScreenName, ExistingScreenNames()) == null;
             }
         }
 
@@ -69,12 +83,9 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private void ValidateScreenName(string newScreenName)
         {
             ClearErrors(nameof(NewScreenName));
-            ValidateRequiredProperty(nameof(NewScreenName), newScreenName);
-            ValidatePattern("[A-Za-z]{3,}", nameof(NewScreenName), newScreenName, "Name must contain only alphabets and should be atleast 3 characters in length.");
-            if (!IsNameAvailable(newScreenName))
-            {
-                this.AddOrAppendErrors(nameof(NewScreenName), $"Screen already exists with name {NewScreenName}");
-            }
+            var validationError = ApplicationScreenNamePolicy.Validate(newScreenName, ExistingScreenNames());
+            if (validationError != null)
+                AddOrAppendErrors(nameof(NewScreenName), validationError.Message);
         }
 
         /// <summary>
@@ -82,10 +93,11 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         /// </summary>
         /// <param name="screenName"></param>
         /// <returns></returns>
-        private bool IsNameAvailable(string screenName)
-        {
-            return !this.applicationDescriptionViewModel.ScreenCollection.Screens.Any(a => a.Equals(screenName));
-        }
+        private IEnumerable<string> ExistingScreenNames() => applicationDescriptionViewModel.Screens
+            .Where(screen => screenId != null
+                ? screen.ScreenId != screenId
+                : !string.Equals(screen.ScreenName, ScreenName, StringComparison.OrdinalIgnoreCase))
+            .Select(screen => screen.ScreenName);
 
         /// <summary>
         /// Cancel rename screen operation

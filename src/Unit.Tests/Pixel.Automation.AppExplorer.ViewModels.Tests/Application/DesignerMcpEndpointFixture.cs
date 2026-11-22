@@ -15,6 +15,7 @@ using Pixel.Automation.UIA.Components;
 using Pixel.Persistence.Services.Client;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -28,6 +29,54 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
 public sealed class DesignerMcpEndpointFixture
 {
     private const string BearerToken = "test-only-designer-token-value";
+
+    [Test]
+    public async Task ConfirmedScreenSaveWithStaleLocalSnapshotReturnsIdsAndRefreshWarning()
+    {
+        var setup = CreateServices();
+        const string localRepairWarning = "Repository confirmed the screen, but local repair failed.";
+        setup.DataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(),
+            Arg.Is<ApplicationScreen>(screen => screen.ScreenName == "StaleLocal"))
+            .Returns(_ => Task.FromException(new IOException("Synthetic local save failure.")));
+        setup.DataManager.ReconcileApplicationScreenAddAsync(setup.Application.ApplicationId, Arg.Any<string>())
+            .Returns(_ => Task.FromResult(new ApplicationScreenSaveReconciliation(
+                ApplicationScreenSaveOutcome.ConfirmedSaved, false, localRepairWarning)));
+        setup.ExplorerUpdater.RefreshAddedScreenAsync(setup.Application.ApplicationId, Arg.Any<string>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("Screen is missing from committed local snapshot.")));
+
+        var port = GetAvailablePort();
+        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), setup);
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = endpoint!.EndpointUri,
+            TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+        });
+        var client = await McpClient.CreateAsync(transport);
+
+        var result = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenName"] = "StaleLocal"
+        });
+
+        Assert.That(result.IsError, Is.Not.True, "A repository-confirmed save remains successful when local refresh fails.");
+        var savedResult = GetStructuredJson(result);
+        var screenId = savedResult.GetProperty("screenId").GetString();
+        Assert.That(savedResult.GetProperty("applicationId").GetString(), Is.EqualTo(setup.Application.ApplicationId));
+        Assert.That(screenId, Is.Not.Empty);
+        Assert.That(savedResult.GetProperty("persistenceOutcome").GetString(), Is.EqualTo("ConfirmedSaved"));
+        Assert.That(savedResult.GetProperty("explorerUpdated").GetBoolean(), Is.False);
+        var warning = savedResult.GetProperty("warning").GetString();
+        Assert.That(warning, Does.Contain(localRepairWarning));
+        Assert.That(warning, Does.Contain("could not refresh the committed snapshot"));
+        Assert.That(setup.Application.Screens.Any(screen => screen.ScreenId == screenId), Is.False,
+            "The readable local snapshot intentionally remains stale for this regression.");
+        await setup.ExplorerUpdater.Received(1).RefreshAddedScreenAsync(setup.Application.ApplicationId, screenId!);
+        await setup.DataManager.Received(1).AddApplicationScreen(setup.Application,
+            Arg.Is<ApplicationScreen>(screen => screen.ScreenId == screenId));
+        await setup.DataManager.Received(1).ReconcileApplicationScreenAddAsync(setup.Application.ApplicationId, screenId!);
+    }
 
     [Test]
     public async Task StreamableHttpClientDiscoversToolsReadsJsonAndMapsQueryErrors()
@@ -77,7 +126,7 @@ public sealed class DesignerMcpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen"
         }));
 
         var typeList = await client.CallToolAsync("list_application_types");
@@ -106,6 +155,58 @@ public sealed class DesignerMcpEndpointFixture
         var applicationDetailJson = GetStructuredJson(applicationRead);
         Assert.That(applicationDetailJson.GetProperty("settings").GetProperty("TargetUri").GetString(), Is.EqualTo("https://www.bing.com"));
         Assert.That(applicationDetailJson.GetProperty("screens")[0].GetProperty("name").GetString(), Is.EqualTo("Home"));
+
+        var addedScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenName"] = "Checkout"
+        });
+        Assert.That(addedScreen.IsError, Is.Not.True);
+        var addedScreenResult = GetStructuredJson(addedScreen);
+        Assert.That(addedScreenResult.GetProperty("screenId").GetString(), Is.Not.Empty);
+        Assert.That(addedScreenResult.GetProperty("explorerUpdated").GetBoolean(), Is.True);
+        var readWithNewScreen = await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId
+        });
+        Assert.That(GetStructuredJson(readWithNewScreen).GetProperty("screens").EnumerateArray()
+            .Select(screen => screen.GetProperty("name").GetString()), Does.Contain("Checkout"));
+        await setup.ExplorerUpdater.Received(1).RefreshAddedScreenAsync(setup.Application.ApplicationId,
+            addedScreenResult.GetProperty("screenId").GetString()!);
+
+        var invalidScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenName"] = "2bad"
+        });
+        Assert.That(invalidScreen.IsError, Is.True);
+        Assert.That(GetToolError(invalidScreen).GetProperty("code").GetString(), Is.EqualTo("InvalidScreenName"));
+        var duplicateScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenName"] = "checkout"
+        });
+        Assert.That(duplicateScreen.IsError, Is.True);
+        Assert.That(GetToolError(duplicateScreen).GetProperty("code").GetString(), Is.EqualTo("DuplicateScreenName"));
+
+        setup.ExplorerUpdater.RefreshAddedScreenAsync(setup.Application.ApplicationId, Arg.Any<string>())
+            .Returns(Task.FromException(new InvalidOperationException("Synthetic screen refresh failure.")));
+        var screenRefreshFailure = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenName"] = "Billing"
+        });
+        Assert.That(screenRefreshFailure.IsError, Is.Not.True);
+        var screenRefreshFailureResult = GetStructuredJson(screenRefreshFailure);
+        Assert.That(screenRefreshFailureResult.GetProperty("screenId").GetString(), Is.Not.Empty);
+        Assert.That(screenRefreshFailureResult.GetProperty("explorerUpdated").GetBoolean(), Is.False);
+        Assert.That(screenRefreshFailureResult.GetProperty("warning").GetString(), Does.Contain("Read application"));
+        var billingRead = await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId
+        });
+        Assert.That(GetStructuredJson(billingRead).GetProperty("screens").EnumerateArray()
+            .Select(screen => screen.GetProperty("name").GetString()), Does.Contain("Billing"));
 
         var controls = await client.CallToolAsync("list_controls", new Dictionary<string, object?>
         {
@@ -472,6 +573,14 @@ public sealed class DesignerMcpEndpointFixture
         var applications = new List<ApplicationDescription> { description };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
+            Task.FromResult(applications.SingleOrDefault(item => item.ApplicationId == call.Arg<string>())));
+        dataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(), Arg.Any<ApplicationScreen>()).Returns(call =>
+        {
+            var current = applications.Single(item => item.ApplicationId == call.Arg<ApplicationDescription>().ApplicationId);
+            current.Screens.Add(call.Arg<ApplicationScreen>());
+            return Task.CompletedTask;
+        });
         dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
         {
             applications.Add(call.Arg<ApplicationDescription>());
@@ -493,13 +602,18 @@ public sealed class DesignerMcpEndpointFixture
         var schemaService = new ApplicationSchemaService(registry);
         var queryService = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
         var creationService = new ApplicationCreationService(registry, schemaService, dataManager);
+        var writeCoordinator = new ApplicationWriteCoordinator();
+        var screenCreationService = new ApplicationScreenCreationService(dataManager, writeCoordinator);
         var updateService = Substitute.For<IApplicationUpdateService>();
         var explorerUpdater = Substitute.For<IApplicationExplorerUpdater>();
         Func<ApplicationDescription, Task> postCreateCallback = application =>
             explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
         Func<ApplicationDescription, string, Task> postUpdateCallback = (application, revision) =>
             explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
-        return new TestServices(registry, schemaService, queryService, creationService, updateService, explorerUpdater, postCreateCallback, postUpdateCallback,
+        Func<string, string, Task> postScreenCreateCallback = (applicationId, screenId) =>
+            explorerUpdater.RefreshAddedScreenAsync(applicationId, screenId);
+        return new TestServices(registry, schemaService, queryService, creationService, screenCreationService, updateService,
+            explorerUpdater, postCreateCallback, postUpdateCallback, postScreenCreateCallback,
             dataManager, applications, description, screen);
     }
 
@@ -507,16 +621,19 @@ public sealed class DesignerMcpEndpointFixture
         bool includePostCreateCallback = true) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(setup.Registry,
-                setup.SchemaService, setup.QueryService, setup.CreationService, setup.UpdateService),
+                setup.SchemaService, setup.QueryService, setup.CreationService, setup.UpdateService, setup.ScreenCreationService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
                 includePostCreateCallback ? setup.PostCreateCallback : null,
-                includePostCreateCallback ? setup.PostUpdateCallback : null));
+                includePostCreateCallback ? setup.PostUpdateCallback : null,
+                includePostCreateCallback ? setup.PostScreenCreateCallback : null));
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
-        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, IApplicationUpdateService UpdateService,
+        ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService,
+        ApplicationScreenCreationService ScreenCreationService, IApplicationUpdateService UpdateService,
         IApplicationExplorerUpdater ExplorerUpdater,
         Func<ApplicationDescription, Task> PostCreateCallback,
         Func<ApplicationDescription, string, Task> PostUpdateCallback,
+        Func<string, string, Task> PostScreenCreateCallback,
         IApplicationDataManager DataManager, List<ApplicationDescription> SavedApplications,
         ApplicationDescription Application, ApplicationScreen Screen);
 }

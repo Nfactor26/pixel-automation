@@ -15,6 +15,7 @@
 
   <ItemGroup>
 		<ProjectReference Include="..\..\Pixel.Automation.Test.Runner\Pixel.Automation.Test.Runner.csproj" />
+		<ProjectReference Include="..\..\Pixel.Automation.Applications\Pixel.Automation.Applications.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.Core\Pixel.Automation.Core.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.RunTime\Pixel.Automation.RunTime.csproj" />
     <ProjectReference Include="..\..\Pixel.Persistence.Services.Client\Pixel.Persistence.Services.Client.csproj" />

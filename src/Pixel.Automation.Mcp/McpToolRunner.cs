@@ -66,6 +66,15 @@ public sealed class McpToolRunner
                     updateException.TargetId, updateException.Code);
             return ErrorResult(new ToolErrorResult(updateException.Code, updateException.Message, updateException.TargetId));
         }
+        if (exception is ApplicationScreenOperationException screenException)
+        {
+            if (screenException.InnerException != null)
+                logger.LogError(screenException.InnerException,
+                    "Application screen creation failed for target {TargetId} with code {ErrorCode}.",
+                    screenException.TargetId, screenException.Code);
+            return ErrorResult(new ToolErrorResult(screenException.Code, screenException.Message, screenException.TargetId,
+                screenException.ScreenId, screenException.PersistenceOutcome, screenException.TargetId));
+        }
         if (exception is ApplicationSchemaException schemaException)
         {
             logger.LogError(schemaException, "Schema generation failed in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
@@ -104,7 +113,10 @@ public sealed class McpToolRunner
 public sealed record ToolErrorResult(
     [property: JsonPropertyName("code")] string Code,
     [property: JsonPropertyName("message")] string Message,
-    [property: JsonPropertyName("targetId")] string? TargetId);
+    [property: JsonPropertyName("targetId")] string? TargetId,
+    [property: JsonPropertyName("screenId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ScreenId = null,
+    [property: JsonPropertyName("persistenceOutcome"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PersistenceOutcome = null,
+    [property: JsonPropertyName("applicationId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApplicationId = null);
 
 public sealed record PageResult<T>(
     [property: JsonPropertyName("items")] IReadOnlyList<T> Items,

@@ -247,6 +247,75 @@ namespace Pixel.Persistence.Services.Client
             }).ConfigureAwait(false);
         }
 
+        /// <inheritdoc/>
+        public Task<ApplicationScreenSaveReconciliation> ReconcileApplicationScreenAddAsync(string applicationId, string screenId)
+        {
+            return writeCoordinator.ExecuteAsync(applicationId, async () =>
+            {
+                if (IsOnlineMode)
+                {
+                    ApplicationDescription? remoteApplication;
+                    try
+                    {
+                        // Always ask the authority. A stale local file cannot prove a remote add failed.
+                        remoteApplication = await appRepositoryClient.GetApplication(applicationId).ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.Warning(exception, "Could not verify screen {ScreenId} on application {ApplicationId} after an uncertain save.",
+                            screenId, applicationId);
+                        return new ApplicationScreenSaveReconciliation(ApplicationScreenSaveOutcome.Unknown, false,
+                            "The repository could not confirm whether the screen was saved.");
+                    }
+
+                    if (remoteApplication == null || remoteApplication.ApplicationId != applicationId)
+                    {
+                        logger.Warning("Repository lookup for application {ApplicationId} could not establish screen {ScreenId} state.",
+                            applicationId, screenId);
+                        return new ApplicationScreenSaveReconciliation(ApplicationScreenSaveOutcome.Unknown, false,
+                            "The repository did not return the requested application, so the screen save outcome is unknown.");
+                    }
+
+                    var screenWasSaved = remoteApplication.Screens.Any(screen => screen.ScreenId == screenId);
+                    try
+                    {
+                        SaveApplicationToDisk(remoteApplication);
+                        return new ApplicationScreenSaveReconciliation(screenWasSaved
+                            ? ApplicationScreenSaveOutcome.ConfirmedSaved
+                            : ApplicationScreenSaveOutcome.ConfirmedAbsent, true);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.Warning(exception, "Could not repair local application {ApplicationId} after screen save reconciliation.",
+                            applicationId);
+                        return new ApplicationScreenSaveReconciliation(screenWasSaved
+                            ? ApplicationScreenSaveOutcome.ConfirmedSaved
+                            : ApplicationScreenSaveOutcome.ConfirmedAbsent, false,
+                            "The repository established the screen outcome, but the local application copy could not be repaired.");
+                    }
+                }
+
+                try
+                {
+                    var localApplication = await GetApplicationForReconciliationAsync(applicationId).ConfigureAwait(false);
+                    if (localApplication == null || localApplication.IsDeleted)
+                        return new ApplicationScreenSaveReconciliation(ApplicationScreenSaveOutcome.Unknown, false,
+                            "The local application could not establish the screen save outcome.");
+
+                    return new ApplicationScreenSaveReconciliation(localApplication.Screens.Any(screen => screen.ScreenId == screenId)
+                        ? ApplicationScreenSaveOutcome.ConfirmedSaved
+                        : ApplicationScreenSaveOutcome.ConfirmedAbsent, true);
+                }
+                catch (Exception exception)
+                {
+                    logger.Warning(exception, "Could not verify local screen {ScreenId} on application {ApplicationId} after an uncertain save.",
+                        screenId, applicationId);
+                    return new ApplicationScreenSaveReconciliation(ApplicationScreenSaveOutcome.Unknown, false,
+                        "The local application could not confirm whether the screen was saved.");
+                }
+            });
+        }
+
         /// <inheritdoc/>     
         public async Task RenameApplicationScreen(ApplicationDescription applicationDescription, ApplicationScreen screen, string newName)
         {

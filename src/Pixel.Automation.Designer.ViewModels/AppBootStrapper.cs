@@ -152,14 +152,18 @@ namespace Pixel.Automation.Designer.ViewModels
                     application => explorerUpdater.AddCreatedApplicationAsync(application, selectApplication: false);
                 Func<Pixel.Automation.Core.Models.ApplicationDescription, string, Task> postUpdateCallback =
                     (application, revision) => explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
+                Func<string, string, Task> postScreenCreateCallback = (applicationId, screenId) =>
+                    explorerUpdater.RefreshAddedScreenAsync(applicationId, screenId);
                 mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
                     configureServices: services => services.AddApplicationMcpServices(
                         kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
                         kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
                         kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
                         kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>()),
-                    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback, postUpdateCallback),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>(),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationScreenCreationService>()),
+                    configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback,
+                        postUpdateCallback, postScreenCreateCallback),
                     configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
                     cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)

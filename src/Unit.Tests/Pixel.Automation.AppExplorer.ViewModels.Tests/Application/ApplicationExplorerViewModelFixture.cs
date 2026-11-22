@@ -28,6 +28,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         private IEventAggregator eventAggregator;
         private IApplicationTypeRegistry applicationTypeRegistry;
         private IApplicationCreationService applicationCreationService;
+        private IApplicationScreenCreationService screenCreationService;
         private IApplicationUpdateService applicationUpdateService;
         private IApplicationExplorerDispatcher applicationDispatcher;
         private IApplicationDataManager applicationDataManager;
@@ -57,6 +58,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
                 new ApplicationTypeInfo(typeKey, typeof(MockApplication), "Mock Application", "Mock application description", new[] { "WINDOWS" })
             });
             applicationCreationService = Substitute.For<IApplicationCreationService>();
+            screenCreationService = Substitute.For<IApplicationScreenCreationService>();
             applicationUpdateService = Substitute.For<IApplicationUpdateService>();
             applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
             applicationDispatcher.InvokeAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
@@ -68,6 +70,12 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
                     System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), editModel)));
             applicationCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>())
                 .Returns(_ => Task.FromResult(CreateCreationResult()));
+            screenCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(call =>
+            {
+                var applicationId = call.ArgAt<string>(0);
+                var screenName = call.ArgAt<string>(1);
+                return Task.FromResult(new ApplicationScreenCreationResult(applicationId, "created-screen-id", screenName));
+            });
             applicationUpdateService.ClearReceivedCalls();
 
             eventAggregator.HandlerExistsFor(Arg.Is<Type>(typeof(RepositoryApplicationOpenedEventArgs))).Returns(true);
@@ -84,8 +92,11 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
                 .Returns(Task.FromResult<ApplicationDescription>(null));
             applicationTypeRegistry.ClearReceivedCalls();
             applicationCreationService.ClearReceivedCalls();
+            screenCreationService.ClearReceivedCalls();
             applicationCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<System.Text.Json.JsonElement?>())
                 .Returns(_ => Task.FromResult(CreateCreationResult()));
+            screenCreationService.CreateAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(call =>
+                Task.FromResult(new ApplicationScreenCreationResult(call.ArgAt<string>(0), "created-screen-id", call.ArgAt<string>(1))));
             childScreen.ClearReceivedCalls();
             notificationManager.ClearReceivedCalls();
         }
@@ -466,6 +477,141 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             }
         }
 
+        [Test]
+        public void ScreenDialogUsesTheSharedNameAndDuplicateRules()
+        {
+            var application = CreateApplicationDescription();
+            application.Screens.Add(new ApplicationScreen("Home"));
+            var screenDialog = new ApplicationScreenViewModel(new ApplicationDescriptionViewModel(application));
+
+            screenDialog.ScreenName = "Home";
+            Assert.That(screenDialog.CanCreateScreen, Is.False);
+            screenDialog.ScreenName = "ab";
+            Assert.That(screenDialog.CanCreateScreen, Is.False);
+            screenDialog.ScreenName = "Checkout";
+            Assert.That(screenDialog.CanCreateScreen, Is.True);
+        }
+
+        [Test]
+        public void RenameScreenDialogUsesFullStringRuleAndExcludesItsOwnScreen()
+        {
+            var application = CreateApplicationDescription();
+            var home = new ApplicationScreen("Home");
+            application.Screens.Add(home);
+            application.Screens.Add(new ApplicationScreen("Checkout"));
+            var renameDialog = new RenameScreenViewModel(new ApplicationDescriptionViewModel(application), home);
+
+            renameDialog.NewScreenName = "Home\n";
+            Assert.That(renameDialog.CanRenameScreen, Is.False);
+            renameDialog.NewScreenName = "CHECKOUT";
+            Assert.That(renameDialog.CanRenameScreen, Is.False);
+            renameDialog.NewScreenName = "HOME";
+            Assert.That(renameDialog.CanRenameScreen, Is.True);
+        }
+
+        [Test]
+        public async Task DesignerScreenDialogUsesSharedCreationServiceAndSelectsCreatedScreen()
+        {
+            var savedApplication = CreateApplicationDescription();
+            var homeScreen = new ApplicationScreen("Home");
+            var createdScreen = new ApplicationScreen("Checkout") { ScreenId = "created-checkout-id" };
+            savedApplication.Screens.Add(homeScreen);
+            savedApplication.Screens.Add(createdScreen);
+            applicationDataManager.GetAllApplications().Returns(new[] { CreateApplicationDescription() });
+            applicationDataManager.GetApplicationForReconciliationAsync(savedApplication.ApplicationId)
+                .Returns(Task.FromResult<ApplicationDescription>(savedApplication));
+            screenCreationService.CreateAsync(savedApplication.ApplicationId, "Checkout")
+                .Returns(Task.FromResult(new ApplicationScreenCreationResult(savedApplication.ApplicationId,
+                    createdScreen.ScreenId, createdScreen.ScreenName)));
+            windowManager.ShowDialogAsync(Arg.Any<ApplicationScreenViewModel>()).Returns(call =>
+            {
+                call.Arg<ApplicationScreenViewModel>().ScreenName = "Checkout";
+                return Task.FromResult<bool?>(true);
+            });
+            var explorer = CreateViewModel();
+            var applicationViewModel = explorer.Applications.Single();
+
+            await explorer.CreateScreen(applicationViewModel);
+
+            await screenCreationService.Received(1).CreateAsync(savedApplication.ApplicationId, "Checkout");
+            Assert.That(applicationViewModel.ScreenCollection.SelectedScreen.ScreenId, Is.EqualTo(createdScreen.ScreenId));
+        }
+
+        [Test]
+        public async Task RefreshingScreenOnUnselectedApplicationPreservesSelectionScreenAndEdit()
+        {
+            var selectedDescription = CreateApplicationDescription("Selected", "selected-app");
+            selectedDescription.Screens.Add(new ApplicationScreen("Home"));
+            selectedDescription.Screens.Add(new ApplicationScreen("Details"));
+            var targetDescription = CreateApplicationDescription("Target", "target-app");
+            targetDescription.Screens.Add(new ApplicationScreen("Home"));
+            ApplicationDescription[] committedApplications = { selectedDescription, targetDescription };
+            applicationDataManager.GetAllApplications().Returns(_ => committedApplications);
+            applicationDataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
+                Task.FromResult(committedApplications.SingleOrDefault(candidate => candidate.ApplicationId == call.Arg<string>())));
+            var explorer = CreateViewModel();
+            var selectedItem = explorer.Applications.Single(item => item.ApplicationId == selectedDescription.ApplicationId);
+            var targetItem = explorer.Applications.Single(item => item.ApplicationId == targetDescription.ApplicationId);
+            selectedItem.ScreenCollection.SetActiveScreen("Details");
+            var selectedScreenId = selectedItem.ScreenCollection.SelectedScreen.ScreenId;
+            var targetScreenId = targetItem.ScreenCollection.SelectedScreen.ScreenId;
+            explorer.SelectedApplication = selectedItem;
+            await explorer.ToggleRename(selectedItem);
+            selectedItem.PendingApplicationName = "pending rename";
+            await explorer.EditApplicationAsync(selectedItem);
+            var propertyGridRequest = eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<Pixel.Automation.Editor.Notifications.PropertyGridObjectEventArgs>()
+                .Single(request => !request.IsReadOnly);
+            var propertyGridObject = (MockApplication)propertyGridRequest.ObjectToDisplay;
+            propertyGridObject.ExecutablePath = "C:\\pending-edit.exe";
+            var notificationsBefore = eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<Pixel.Automation.Editor.Notifications.PropertyGridObjectEventArgs>().Count();
+
+            var committedTarget = CreateApplicationDescription("Target", targetDescription.ApplicationId);
+            committedTarget.Screens.AddRange(targetDescription.Screens);
+            var addedScreen = new ApplicationScreen("Checkout");
+            committedTarget.Screens.Add(addedScreen);
+            committedApplications = new[] { selectedDescription, committedTarget };
+
+            await explorer.RefreshAddedScreenAsync(targetDescription.ApplicationId, addedScreen.ScreenId);
+
+            Assert.That(explorer.SelectedApplication, Is.SameAs(selectedItem));
+            Assert.That(selectedItem.ScreenCollection.SelectedScreen.ScreenId, Is.EqualTo(selectedScreenId));
+            Assert.That(targetItem.ScreenCollection.SelectedScreen.ScreenId, Is.EqualTo(targetScreenId));
+            Assert.That(targetItem.ScreenCollection.Screens.Select(screen => screen.ScreenName), Does.Contain("Checkout"));
+            Assert.That(explorer.CanEdit, Is.True);
+            Assert.That(selectedItem.PendingApplicationName, Is.EqualTo("pending rename"));
+            Assert.That(propertyGridRequest.ObjectToDisplay, Is.SameAs(propertyGridObject));
+            Assert.That(propertyGridObject.ExecutablePath, Is.EqualTo("C:\\pending-edit.exe"));
+            Assert.That(eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<Pixel.Automation.Editor.Notifications.PropertyGridObjectEventArgs>().Count(), Is.EqualTo(notificationsBefore));
+        }
+
+        [Test]
+        public async Task MissingScreenIdInCommittedSnapshotDoesNotReplaceExplorerModel()
+        {
+            var displayedApplication = CreateApplicationDescription("Displayed", "screen-refresh-app");
+            displayedApplication.Screens.Add(new ApplicationScreen("Home"));
+            var committedApplication = CreateApplicationDescription("Committed but missing screen", "screen-refresh-app");
+            committedApplication.Screens.Add(new ApplicationScreen("Home"));
+            applicationDataManager.GetAllApplications().Returns(new[] { displayedApplication });
+            applicationDataManager.GetApplicationForReconciliationAsync(displayedApplication.ApplicationId)
+                .Returns(Task.FromResult<ApplicationDescription>(committedApplication));
+            var explorer = CreateViewModel();
+            var applicationViewModel = explorer.Applications.Single();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await explorer.RefreshAddedScreenAsync(displayedApplication.ApplicationId, "confirmed-screen-id"));
+
+            Assert.That(exception!.Message, Does.Contain("confirmed-screen-id"));
+            Assert.That(applicationViewModel.ApplicationName, Is.EqualTo("Displayed"));
+            Assert.That(applicationViewModel.ScreenCollection.Screens.Select(screen => screen.ScreenName),
+                Is.EqualTo(new[] { "Home" }));
+        }
+
         /// <summary>
         /// Double clicking the name of an application on view toggles the CanEdit state so that there is an editable text box visible to rename the application
         /// </summary>
@@ -495,7 +641,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         ApplicationExplorerViewModel CreateViewModel()
         {
             return new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, applicationTypeRegistry, applicationCreationService,
-                applicationUpdateService, applicationDispatcher, writeCoordinator, new[] { childScreen }, windowManager, notificationManager);
+                screenCreationService, applicationUpdateService, applicationDispatcher, writeCoordinator, new[] { childScreen }, windowManager, notificationManager);
         }
 
         private sealed class ControlledApplicationExplorerDispatcher : IApplicationExplorerDispatcher

@@ -61,7 +61,7 @@ public sealed class McpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen"
         }));
 
         var typeListResult = await client.CallToolAsync("list_application_types");
@@ -88,6 +88,51 @@ public sealed class McpEndpointFixture
 
         var applicationList = GetStructuredJson(await client.CallToolAsync("list_applications"));
         Assert.That(applicationList.GetProperty("items")[0].GetProperty("name").GetString(), Is.EqualTo("Seed application"));
+
+        var createdScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = repository.SeedApplication.ApplicationId,
+            ["screenName"] = "Checkout"
+        });
+        Assert.That(createdScreen.IsError, Is.Not.True);
+        var createdScreenResult = GetStructuredJson(createdScreen);
+        Assert.That(createdScreenResult.GetProperty("screenId").GetString(), Is.Not.Empty);
+        Assert.That(createdScreenResult.GetProperty("explorerUpdated").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        var appAfterScreen = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = repository.SeedApplication.ApplicationId
+        }));
+        Assert.That(appAfterScreen.GetProperty("screens").EnumerateArray().Select(screen => screen.GetProperty("name").GetString()),
+            Does.Contain("Checkout"));
+
+        var duplicateScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = repository.SeedApplication.ApplicationId,
+            ["screenName"] = "checkout"
+        });
+        Assert.That(duplicateScreen.IsError, Is.True);
+        Assert.That(GetToolError(duplicateScreen).GetProperty("code").GetString(), Is.EqualTo("DuplicateScreenName"));
+        var unknownScreenApplication = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = "missing-application",
+            ["screenName"] = "Checkout"
+        });
+        Assert.That(unknownScreenApplication.IsError, Is.True);
+        Assert.That(GetToolError(unknownScreenApplication).GetProperty("code").GetString(), Is.EqualTo("UnknownApplication"));
+
+        var uncertainScreen = await client.CallToolAsync("add_screen", new Dictionary<string, object?>
+        {
+            ["applicationId"] = repository.SeedApplication.ApplicationId,
+            ["screenName"] = "UnknownOutcome"
+        });
+        var uncertainScreenError = GetToolError(uncertainScreen);
+        Assert.That(uncertainScreen.IsError, Is.True);
+        Assert.That(uncertainScreenError.GetProperty("applicationId").GetString(),
+            Is.EqualTo(repository.SeedApplication.ApplicationId));
+        Assert.That(uncertainScreenError.GetProperty("targetId").GetString(),
+            Is.EqualTo(repository.SeedApplication.ApplicationId));
+        Assert.That(uncertainScreenError.GetProperty("screenId").GetString(), Is.Not.Empty);
+        Assert.That(uncertainScreenError.GetProperty("persistenceOutcome").GetString(), Is.EqualTo("Unknown"));
 
         var application = repository.SeedApplication;
         var applicationDetail = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
@@ -237,20 +282,37 @@ public sealed class McpEndpointFixture
         var schemas = new ApplicationSchemaService(registry);
         var queries = new ApplicationRepositoryQueryService(dataManager, registry, schemas);
         var creation = new ApplicationCreationService(registry, schemas, dataManager);
+        dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
+            Task.FromResult(applications.SingleOrDefault(item => item.ApplicationId == call.Arg<string>())));
+        dataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(), Arg.Any<ApplicationScreen>()).Returns(call =>
+        {
+            var application = applications.Single(item => item.ApplicationId == call.Arg<ApplicationDescription>().ApplicationId);
+            application.Screens.Add(call.Arg<ApplicationScreen>());
+            return Task.CompletedTask;
+        });
+        var coordinator = new ApplicationWriteCoordinator();
+        var screenCreation = new ApplicationScreenCreationService(dataManager, coordinator);
+        dataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(),
+            Arg.Is<ApplicationScreen>(screen => screen.ScreenName == "UnknownOutcome"))
+            .Returns(_ => Task.FromException(new IOException("Synthetic persistence failure.")));
+        dataManager.ReconcileApplicationScreenAddAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(_ => Task.FromResult(new ApplicationScreenSaveReconciliation(
+                ApplicationScreenSaveOutcome.Unknown, false, "Repository lookup unavailable.")));
         dataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
         {
             var saved = call.Arg<ApplicationDescription>();
             applications[applications.FindIndex(item => item.ApplicationId == saved.ApplicationId)] = saved;
             return Task.CompletedTask;
         });
-        var updates = new ApplicationUpdateService(dataManager, registry, schemas, new FixtureSerializer(), new ApplicationWriteCoordinator());
-        return new TestRepository(registry, schemas, queries, creation, updates, description, homeScreen);
+        var updates = new ApplicationUpdateService(dataManager, registry, schemas, new FixtureSerializer(), coordinator);
+        return new TestRepository(registry, schemas, queries, creation, updates, screenCreation, description, homeScreen);
     }
 
     private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestRepository repository) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(repository.Registry,
-                repository.SchemaService, repository.QueryService, repository.CreationService, repository.UpdateService),
+                repository.SchemaService, repository.QueryService, repository.CreationService, repository.UpdateService,
+                repository.ScreenCreationService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools());
 
     private static int GetAvailablePort()
@@ -276,6 +338,7 @@ public sealed class McpEndpointFixture
 
     private sealed record TestRepository(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, ApplicationUpdateService UpdateService,
+        ApplicationScreenCreationService ScreenCreationService,
         ApplicationDescription SeedApplication, ApplicationScreen HomeScreen);
 
     private sealed class FixtureSerializer : ISerializer

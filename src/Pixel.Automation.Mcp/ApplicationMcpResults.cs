@@ -62,6 +62,14 @@ public sealed record UpdatedApplicationResult(
     [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
     [property: JsonPropertyName("warning")] string? Warning);
 
+public sealed record CreatedScreenResult(
+    [property: JsonPropertyName("applicationId")] string ApplicationId,
+    [property: JsonPropertyName("screenId")] string ScreenId,
+    [property: JsonPropertyName("screenName")] string ScreenName,
+    [property: JsonPropertyName("persistenceOutcome")] string PersistenceOutcome,
+    [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
+    [property: JsonPropertyName("warning")] string? Warning);
+
 public sealed record ControlSummaryResult(
     [property: JsonPropertyName("applicationId")] string ApplicationId,
     [property: JsonPropertyName("controlId")] string ControlId,

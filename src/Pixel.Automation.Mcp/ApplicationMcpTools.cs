@@ -19,28 +19,33 @@ public sealed class ApplicationMcpTools
     private readonly ApplicationSchemaService schemaService;
     private readonly ApplicationRepositoryQueryService queryService;
     private readonly IApplicationCreationService creationService;
+    private readonly IApplicationScreenCreationService screenCreationService;
     private readonly IApplicationUpdateService updateService;
     private readonly ApplicationPostCreateCallback? postCreateCallback;
     private readonly ApplicationPostUpdateCallback? postUpdateCallback;
+    private readonly ApplicationPostScreenCreateCallback? postScreenCreateCallback;
     private readonly McpToolRunner toolRunner;
     private readonly ILogger<ApplicationMcpTools> logger;
 
     public ApplicationMcpTools(IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService,
-        IApplicationUpdateService updateService,
+        IApplicationUpdateService updateService, IApplicationScreenCreationService screenCreationService,
         McpToolRunner toolRunner, ILogger<ApplicationMcpTools> logger,
         ApplicationPostCreateCallback? postCreateCallback = null,
-        ApplicationPostUpdateCallback? postUpdateCallback = null)
+        ApplicationPostUpdateCallback? postUpdateCallback = null,
+        ApplicationPostScreenCreateCallback? postScreenCreateCallback = null)
     {
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
         this.creationService = creationService;
+        this.screenCreationService = screenCreationService;
         this.updateService = updateService;
         this.toolRunner = toolRunner;
         this.logger = logger;
         this.postCreateCallback = postCreateCallback;
         this.postUpdateCallback = postUpdateCallback;
+        this.postScreenCreateCallback = postScreenCreateCallback;
     }
 
     [McpServerTool(Name = "create_application", UseStructuredContent = true),
@@ -112,6 +117,36 @@ public sealed class ApplicationMcpTools
 
             return new UpdatedApplicationResult(updated.ApplicationId, updated.ApplicationName, updated.Revision,
                 updated.Settings, explorerUpdated, warning);
+        });
+
+    [McpServerTool(Name = "add_screen", UseStructuredContent = true),
+        Description("Create and persist a screen on an application using the Designer screen naming rules.")]
+    public Task<CallToolResult> AddScreen(
+        [Description("Explicit application ID. The current application selection is not required.")] string applicationId,
+          [Description("Screen name: the full value must contain at least three ASCII letters and be unique without regard to case.")] string screenName) =>
+        toolRunner.RunAsync("add_screen", applicationId, async () =>
+        {
+            var created = await screenCreationService.CreateAsync(applicationId, screenName).ConfigureAwait(false);
+            bool? explorerUpdated = postScreenCreateCallback == null ? null : true;
+            string? warning = created.Warning;
+            if (postScreenCreateCallback != null)
+            {
+                try
+                {
+                    await postScreenCreateCallback(created.ApplicationId, created.ScreenId).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    explorerUpdated = false;
+                    warning = AppendWarning(warning,
+                        $"The screen was saved with ID '{created.ScreenId}', but the Designer explorer could not refresh the committed snapshot. Read application '{created.ApplicationId}' before retrying.");
+                    logger.LogError(exception, "Post-screen callback failed after screen {ScreenId} was saved on application {ApplicationId}.",
+                        created.ScreenId, created.ApplicationId);
+                }
+            }
+
+            return new CreatedScreenResult(created.ApplicationId, created.ScreenId, created.ScreenName,
+                created.PersistenceOutcome, explorerUpdated, warning);
         });
 
     [McpServerTool(Name = "list_application_types", UseStructuredContent = true),
@@ -198,4 +233,7 @@ public sealed class ApplicationMcpTools
 
     private static PageResult<TResult> ToPage<TSource, TResult>(RepositoryPage<TSource> page, Func<TSource, TResult> convert) =>
         new(page.Items.Select(convert).ToArray(), page.Page, page.PageSize, page.TotalCount, page.HasMore);
+
+    private static string AppendWarning(string? current, string next) =>
+        string.IsNullOrWhiteSpace(current) ? next : $"{current} {next}";
 }

@@ -34,6 +34,7 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `get_control`: reads a control by ID, optionally for an exact version.
 - `create_application`: validates settings against the selected installed type, saves the application and its Home screen, then refreshes the explorer without changing selection.
 - `update_application`: applies an optional name and settings patch if `expectedRevision` still matches the saved application.
+- `add_screen`: validates a screen name, persists it on the application by ID, and refreshes the explorer without changing selection.
 
 Successful calls return ordinary structured JSON with stable camel-case fields. Query failures return an MCP tool error whose text is JSON containing `code`, `message` and `targetId`. A malformed exact version returns `InvalidVersion`. Unexpected exceptions are logged with details in Designer; the client receives a generic `InternalError` response.
 
@@ -48,27 +49,29 @@ The MCP adapter uses typed C# records for known result structure such as summari
 ```csharp
 await using var endpoint = await McpEndpoint.StartAsync(options,
     configureServices: services => services.AddApplicationMcpServices(
-        applicationTypeRegistry, schemaService, queryService, creationService, updateService),
+        applicationTypeRegistry, schemaService, queryService, creationService, updateService, screenCreationService),
     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
-        postCommitCallback: refreshExplorer),
+        postCreateCallback: refreshCreatedApplication,
+        postUpdateCallback: refreshUpdatedApplication,
+        postScreenCreateCallback: (applicationId, screenId) => refreshAddedScreen(applicationId, screenId)),
     configureHost: host => host.UseSerilog(logger, dispose: false));
 ```
 
-`AddApplicationMcpTools` accepts the optional post-create callback. Designer passes an awaited callback that refreshes the explorer without changing selection; a headless host can omit it. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
+`AddApplicationMcpTools` accepts optional post-create, post-update and post-screen-create callbacks. The screen callback receives both the application ID and the assigned screen ID. Designer reads the committed application, verifies that it contains that exact screen ID, and only then replaces the explorer model on its dispatcher. Screen creation preserves the selected application, screen and unrelated edits. The create-application command can still select its new application. A headless host can omit these callbacks. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
 
 Designer keeps `DesignerMcpEndpointOptions`, configuration keys, the bearer-token environment variable, and startup and shutdown orchestration. It supplies the optional awaited post-create callback to refresh the explorer on the UI dispatcher without changing selection. `McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool groups can register alongside `ApplicationMcpTools` without adding Designer dependencies to `Pixel.Automation.Mcp`.
 
-When a host does not supply the callback, `create_application` still persists and returns the application. The existing `explorerUpdated` response field is `null` because no explorer was attached. Designer clients retain its `true`/`false` meaning, and refresh failures return the saved IDs with a warning.
+When a host does not supply callbacks, the tools still persist and return their results. The `explorerUpdated` response field is `null` because no explorer was attached. Designer clients retain its `true`/`false` meaning. If the repository confirms a screen save but the readable local snapshot does not yet contain its assigned ID, the add remains successful, `explorerUpdated` is `false`, and the result keeps both IDs. Any local repair warning is retained alongside the refresh warning; the remote add is never replayed.
 
 ## Verification
 
-The cross-platform `Pixel.Automation.Mcp.Tests` project targets `net10.0` and references `Pixel.Automation.Mcp`, `Pixel.Automation.Applications`, Core and Persistence.Services.Client only. Its `McpEndpointFixture` starts the shared endpoint without an explorer callback and uses the official SDK client to discover and call all six tools, create and read an application, validate ordinary JSON results, check query and version errors, reject missing authentication and unexpected Host or Origin values, and confirm the port is released. The test application is a lightweight Core-derived type, so the fixture does not load desktop plugins.
+The cross-platform `Pixel.Automation.Mcp.Tests` project targets `net10.0` and references `Pixel.Automation.Mcp`, `Pixel.Automation.Applications`, Core and Persistence.Services.Client only. Its `McpEndpointFixture` starts the shared endpoint without an explorer callback and uses the official SDK client to discover and call the application tools, create and read an application and screen, validate ordinary JSON results, check query and version errors, reject missing authentication and unexpected Host or Origin values, and confirm the port is released. The test application is a lightweight Core-derived type, so the fixture does not load desktop plugins.
 
 The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed application ID and warning while the application remains readable. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
 
 The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
 
-At the end of the refactor, all 81 tests passed across four suites. Applications passed 38 tests, Persistence Client passed 10, AppExplorer passed 32, and the headless MCP suite passed one. Designer built with seven package warnings. The live smoke run below took place before the refactor.
+Earlier verification counts below predate the `add_screen` tool and are retained as historical refactor results. Current task-specific verification is recorded in the implementation report.
 
 A live Designer smoke run used a disposable offline data directory. It opened with no automation project, connected an SDK client, discovered all six tools, created Playwright and Windows applications, queried each saved application, showed both in the explorer, saved a UI rename and read the new name through MCP. Closing the window released the configured port. The process remained alive without a window after graceful close and required explicit termination; investigate that process lifetime separately if a fully clean process exit is required.
 
@@ -132,6 +135,18 @@ Creation settings are projected and serialized before persistence. If the save s
 If persistence reports a failure, the tool returns an error with the assigned application ID. Reconciliation reads only that application's configured local file, then consults the remote repository in online mode if the local file is absent or unreadable. A remote result is checked against the requested ID and repairs the local copy where possible. A damaged unrelated application file cannot block reconciliation. If reconciliation cannot establish the result, the error identifies the ID and says its state is unknown; check that ID before issuing another create request. Creation is never replayed during reconciliation.
 
 Application listings skip directories without an `.app` file, including empty directories left by a failed save.
+
+## Add a screen
+
+`add_screen` takes an explicit `applicationId` and `screenName`. Names must contain at least three ASCII letters and be unique without regard to case within that application. Invalid names return `InvalidScreenName`, duplicate names return `DuplicateScreenName`, and missing applications return `UnknownApplication`.
+
+```json
+{"applicationId":"app-123","screenName":"Checkout"}
+```
+
+The result contains `applicationId`, the assigned `screenId`, `screenName`, `persistenceOutcome`, `explorerUpdated`, and an optional `warning`. Screen names must match the entire string and contain at least three ASCII letters; trailing line breaks are invalid. Duplicate checks use current saved names under the per-application write coordinator, including when a rename races with `add_screen`. A rename may reuse its own current name, including a case-only change.
+
+If an online add fails during local persistence, the service queries the authoritative repository for the application and assigned screen ID. A confirmed screen is returned as saved and the local file is repaired where possible. A confirmed absence or unknown outcome is returned as a tool error with both IDs and `persistenceOutcome`; unknown means the caller should read the application before retrying. Reconciliation never repeats the add. A refresh failure after a confirmed save still returns the successful result and screen ID with a warning. Designer refresh preserves the current application and screen selection. A headless host can omit the screen refresh callback.
 
 ## Example client configuration
 
