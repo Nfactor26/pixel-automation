@@ -205,6 +205,21 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             }
         }
 
+        /// <summary>Replaces cached revisions for a control after reading its committed revision.</summary>
+        public void ReplaceControl(ControlDescriptionViewModel controlDescription, string screenName)
+        {
+            var screen = this.Screens.Single(s => s.ScreenName.Equals(screenName));
+            foreach (var previousRevision in this.ControlsCollection
+                .Where(existing => existing.ControlId == controlDescription.ControlId).ToArray())
+            {
+                this.ControlsCollection.Remove(previousRevision);
+            }
+
+            if (!screen.AvailableControls.Contains(controlDescription.ControlId))
+                screen.AvailableControls.Add(controlDescription.ControlId);
+            this.ControlsCollection.Add(controlDescription);
+        }
+
         /// <summary>
         /// Remove an existing control from the application
         /// </summary>

@@ -4,6 +4,7 @@ using Microsoft.Win32;
 using Notifications.Wpf.Core;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
+using Pixel.Automation.Applications;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Controls;
@@ -35,6 +36,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
         private readonly IWindowManager windowManager;
         private readonly INotificationManager notificationManager;
         private readonly IApplicationDataManager applicationDataManager;
+        private readonly IApplicationControlRegistrationService controlRegistrationService;
+        private readonly IApplicationExplorerDispatcher applicationDispatcher;
 
         private ApplicationDescriptionViewModel activeApplication;
 
@@ -79,7 +82,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
         /// <param name="controlEditor"></param>
         /// <param name="applicationDataManager"></param>
         public ControlExplorerViewModel(IWindowManager windowManager, INotificationManager notificationManager, IEventAggregator eventAggregator, 
-            IControlEditorFactory controlEditorFactory, IApplicationDataManager applicationDataManager)
+            IControlEditorFactory controlEditorFactory, IApplicationDataManager applicationDataManager,
+            IApplicationControlRegistrationService controlRegistrationService, IApplicationExplorerDispatcher applicationDispatcher)
         {
             this.DisplayName = "Control Explorer";
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).Value;
@@ -88,6 +92,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             this.eventAggregator.SubscribeOnPublishedThread(this);
             this.controlEditorFactory = controlEditorFactory;
             this.applicationDataManager = applicationDataManager;
+            this.controlRegistrationService = controlRegistrationService;
+            this.applicationDispatcher = applicationDispatcher;
 
             CreateCollectionView();
         }
@@ -550,21 +556,25 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                 try
                 {
                     activity?.SetTag("ControlName", controlToClone.ControlName);
+                    var owningApplication = this.ActiveApplication;
+                    var targetScreenId = this.ScreenCollection.SelectedScreen.ScreenId;
                     var clonedControl = controlToClone.ControlDescription.Clone() as ControlDescription;
                     var controlDescriptionViewModel = new ControlDescriptionViewModel(clonedControl);
                     controlDescriptionViewModel.ControlName = Path.GetRandomFileName();
-                    if (!string.IsNullOrEmpty(controlDescriptionViewModel.ControlImage))
+                    using var preparedImage = !string.IsNullOrEmpty(controlDescriptionViewModel.ControlImage)
+                        ? PrepareBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource)
+                        : null;
+                    var registration = await AddControlDetails(owningApplication, targetScreenId, controlDescriptionViewModel, preparedImage);
+
+                    if (registration.SavedControl != null)
                     {
-                        await SaveBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource);
+                        logger.Information("Created a clone of control : {0}", controlToClone.ControlDescription);
+                        await notificationManager.ShowSuccessNotificationAsync($"Copy of control : '{controlToClone.ControlName}' was created");
                     }
-                    await AddControlDetails(this.ScreenCollection.SelectedScreen.ScreenName, controlDescriptionViewModel);
-                 
-                    logger.Information("Created a clone of control : {0}", controlToClone.ControlDescription);
-                    await notificationManager.ShowSuccessNotificationAsync($"Copy of control : '{controlToClone.ControlName}' was created");
                 }
                 catch (Exception ex)
                 {
-                    logger.Error(ex, "There was an error while trying to clone control : {0}", selectedControl.ControlName);
+                    logger.Error(ex, "There was an error while trying to clone control : {0}", controlToClone.ControlName);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }
@@ -583,21 +593,27 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                 try
                 {                   
                     activity?.SetTag("ControlName", control.ControlName);
+                    var owningApplication = this.ActiveApplication;
+                    var targetScreenId = this.ScreenCollection.SelectedScreen.ScreenId;
                     var clonedControl = control.ControlDescription.Clone() as ControlDescription;
                     clonedControl.ControlId = control.ControlId;
                     clonedControl.Version = new Version(control.Version.Major + 1, 0);
                  
                     var controlDescriptionViewModel = new ControlDescriptionViewModel(clonedControl);
-                    await AddControlDetails(this.ScreenCollection.SelectedScreen.ScreenName, controlDescriptionViewModel);
-                    await SaveBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource);
-                    this.Controls.Remove(control); //Remove current version from controls collection
+                    using var preparedImage = !string.IsNullOrEmpty(controlDescriptionViewModel.ControlImage)
+                        ? PrepareBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource)
+                        : null;
+                    var registration = await AddControlDetails(owningApplication, targetScreenId, controlDescriptionViewModel, preparedImage);
 
-                    logger.Information("Created a new revision for control : {0}", control.ControlDescription);
-                    await notificationManager.ShowSuccessNotificationAsync($"Version of control : '{control.ControlName}' was incremented to : '{clonedControl.Version}'");
+                    if (registration.SavedControl != null)
+                    {
+                        logger.Information("Created a new revision for control : {0}", control.ControlDescription);
+                        await notificationManager.ShowSuccessNotificationAsync($"Version of control : '{control.ControlName}' was incremented to : '{clonedControl.Version}'");
+                    }
                 }
                 catch (Exception ex)
                 {
-                    logger.Error(ex, "There was an error while creating revision of control : {0}", selectedControl.ControlName);
+                    logger.Error(ex, "There was an error while creating revision of control : {0}", control.ControlName);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }
@@ -621,29 +637,75 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             logger.Information("Control '{0}' was updated for application : '{1}'", controlToSave.ControlName, this.ActiveApplication.ApplicationName);
         }
 
-        private readonly object locker = new object();
-
         /// <summary>
         /// Add a new control detail to selected screen of application
         /// </summary>
         /// <param name="screenName"></param>
         /// <param name="controlToAdd"></param>
         /// <returns></returns>
-        internal async Task AddControlDetails(string screenName, ControlDescriptionViewModel controlToAdd)
+        internal Task<ApplicationControlRegistrationResult> AddControlDetails(string screenName,
+            ControlDescriptionViewModel controlToAdd, Stream preparedImage = null) =>
+            AddControlDetails(this.ActiveApplication, this.ActiveApplication[screenName].ScreenId, controlToAdd, preparedImage);
+
+        /// <summary>Registers a control on an explicit screen and updates the owning application's cached projection.</summary>
+        internal async Task<ApplicationControlRegistrationResult> AddControlDetails(string applicationId, string screenId,
+            ControlDescriptionViewModel controlToAdd, Stream preparedImage = null)
         {                                
-            await this.applicationDataManager.AddControlToScreenAsync(controlToAdd.ControlDescription, this.ActiveApplication[screenName].ScreenId);
+            var owningApplication = ActiveApplication?.ApplicationId == applicationId ? ActiveApplication : null;
+            return await AddControlDetails(owningApplication, applicationId, screenId, controlToAdd, preparedImage);
+        }
            
-            lock (locker)
+        private Task<ApplicationControlRegistrationResult> AddControlDetails(ApplicationDescriptionViewModel owningApplication,
+            string screenId, ControlDescriptionViewModel controlToAdd, Stream preparedImage = null) =>
+            AddControlDetails(owningApplication, owningApplication.ApplicationId, screenId, controlToAdd, preparedImage);
+
+        private async Task<ApplicationControlRegistrationResult> AddControlDetails(ApplicationDescriptionViewModel owningApplication,
+            string applicationId, string screenId, ControlDescriptionViewModel controlToAdd, Stream preparedImage)
+        {
+            var registration = await controlRegistrationService.RegisterAsync(applicationId, screenId,
+                controlToAdd.ControlDescription, preparedImage);
+            if (registration.SavedControl == null)
             {
-                this.ActiveApplication.AddControl(controlToAdd, screenName);            
-                this.Controls.Add(controlToAdd);
+                var warning = $"Control '{registration.ControlId}' version '{registration.Version}' was saved with outcome '{registration.PersistenceOutcome}', but could not be read from the local repository. {registration.Warning ?? "The explorer projection was left unchanged; read the control before retrying."}";
+                logger.Warning("{Warning}", warning);
+                await notificationManager.ShowWarningNotificationAsync(warning);
+                return registration;
             }
           
-            var view = CollectionViewSource.GetDefaultView(Controls);
-            view.Refresh();
-            NotifyOfPropertyChange(() => Controls);
+            if (!string.IsNullOrWhiteSpace(registration.Warning))
+            {
+                var warning = $"Control '{registration.ControlId}' version '{registration.Version}' was saved with outcome '{registration.PersistenceOutcome}'. {registration.Warning}";
+                logger.Warning("{Warning}", warning);
+                await notificationManager.ShowWarningNotificationAsync(warning);
+            }
 
-            logger.Information("Control '{0}' was added to application : '{1}'", controlToAdd.ControlName, this.ActiveApplication.ApplicationName);
+            var committedControl = new ControlDescriptionViewModel(registration.SavedControl);
+            await applicationDispatcher.InvokeAsync(() =>
+            {
+                // Keep the inactive application's cache current without changing the user's current selection.
+                if (owningApplication == null || owningApplication.ApplicationId != applicationId)
+                    return Task.CompletedTask;
+
+                var screen = owningApplication.Screens.SingleOrDefault(savedScreen => savedScreen.ScreenId == screenId)
+                    ?? throw new InvalidOperationException($"Screen '{screenId}' is no longer in application '{applicationId}'.");
+                owningApplication.ReplaceControl(committedControl, screen.ScreenName);
+
+                // Controls is the active screen projection. A completion for another app or screen must not replace it.
+                if (ActiveApplication?.ApplicationId == applicationId && ScreenCollection.SelectedScreen?.ScreenId == screenId)
+                {
+                    foreach (var previousRevision in Controls.Where(control => control.ControlId == registration.ControlId).ToArray())
+                        Controls.Remove(previousRevision);
+                    Controls.Add(committedControl);
+                    var view = CollectionViewSource.GetDefaultView(Controls);
+                    view.Refresh();
+                    NotifyOfPropertyChange(() => Controls);
+                }
+                return Task.CompletedTask;
+            });
+
+            logger.Information("Control '{0}' was added to application '{1}' on screen '{2}'.",
+                controlToAdd.ControlName, applicationId, screenId);
+            return registration;
         }
 
         private BitmapImage ConvertToImageSource(byte[] controlImage)
@@ -655,29 +717,23 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             return image;
         }
 
-        private async Task SaveBitMapSource(ControlDescription controlDescription, ImageSource imageSource)
+        private MemoryStream PrepareBitMapSource(ControlDescription controlDescription, ImageSource imageSource)
         {
             if (imageSource is BitmapImage image)
             {
-                using (var stream = new MemoryStream())
-                {
-                    BitmapEncoder encoder = new PngBitmapEncoder();
-                    encoder.Frames.Add(BitmapFrame.Create(image));
-                    encoder.Save(stream);
-                    controlDescription.ControlImage = await this.applicationDataManager.AddOrUpdateControlImageAsync(controlDescription, stream);
-                    if (controlDescription.ControlDetails is IImageControlIdentity imageControlIdentity)
+                var stream = new MemoryStream();
+                BitmapEncoder encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                encoder.Save(stream);
+                stream.Position = 0;
+                if (controlDescription.ControlDetails is IImageControlIdentity imageControlIdentity)
+                    imageControlIdentity.AddImage(new ImageDescription
                     {
-                        var imageDescription = new ImageDescription()
-                        {
-                            ControlImage = controlDescription.ControlImage,
-                            PivotPoint = Core.Enums.Pivots.Center,
-                            ScreenWidth = (short)SystemParameters.PrimaryScreenWidth,
-                            ScreenHeight = (short)SystemParameters.PrimaryScreenHeight
-                        };
-                        imageControlIdentity.AddImage(imageDescription);
-                    }
-                }
-                return;
+                        PivotPoint = Core.Enums.Pivots.Center,
+                        ScreenWidth = (short)SystemParameters.PrimaryScreenWidth,
+                        ScreenHeight = (short)SystemParameters.PrimaryScreenHeight
+                    });
+                return stream;
             }
             throw new ArgumentException($"{nameof(imageSource)} must be a BitmapImage");
         }
@@ -711,15 +767,27 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                 throw new InvalidOperationException("There is no active application in Application explorer");
             }
 
+            // Capture the owner and target before asynchronous persistence can outlive a selection change.
+            var owningApplication = this.ActiveApplication;
+            var targetScreen = this.ScreenCollection.SelectedScreen;
+            var targetScreenId = targetScreen?.ScreenId
+                ?? throw new InvalidOperationException("There is no active screen in Application explorer");
+            var captureBatch = captureControls.ToList();
+            var originalScreen = owningApplication.Screens.Single(screen => screen.ScreenId == targetScreenId);
+            var originalScreenControlCount = originalScreen.AvailableControls.Count;
+            Type captureBuilderType = null;
+            var captureBuilderTypeResolved = false;
+
             using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(HandleAsync), ActivityKind.Internal))
             {
                 try
                 {
-                    logger.Information("Received {count} scraped controls to process", captureControls.Count());
-                    activity?.SetTag("ApplicationName", this.activeApplication.ApplicationName);
-                    activity?.SetTag("ControlCount", captureControls.Count());               
-                    foreach (ScrapedControl scrapedControl in captureControls)
+                    logger.Information("Received {count} scraped controls to process", captureBatch.Count);
+                    activity?.SetTag("ApplicationName", owningApplication.ApplicationName);
+                    activity?.SetTag("ControlCount", captureBatch.Count);
+                    for (var captureIndex = 0; captureIndex < captureBatch.Count; captureIndex++)
                     {
+                        var scrapedControl = captureBatch[captureIndex];
                         try
                         {
 
@@ -730,23 +798,21 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                             {
                                 control = controlIdentity;
                             }
-                            //the scraped control data needs to be processed by a IControlIdentityBuilder of active application to IControlIdentity
+                            // Resolve conversion metadata from the original owner, even if selection changes mid-batch.
                             else
                             {
-                                var ownerApplication = this.ActiveApplication.ApplicationDetails;
-                                var controlBuilderType = TypeDescriptor.GetAttributes(ownerApplication.GetType()).OfType<BuilderAttribute>()?.FirstOrDefault()?.Builder
-                                    ?? throw new Exception("No control builder available to process scraped control");
-                                var controlBuilder = Activator.CreateInstance(controlBuilderType) as IControlIdentityBuilder;
-                                control = controlBuilder.CreateFromData(scrapedControl.ControlData);
-                            }
+                                if (!captureBuilderTypeResolved)
+                                {
+                                    captureBuilderType = TypeDescriptor.GetAttributes(owningApplication.ApplicationDetails.GetType())
+                                        .OfType<BuilderAttribute>().FirstOrDefault()?.Builder;
+                                    captureBuilderTypeResolved = true;
+                                }
 
-                            //update the application id for each control identity in hierarchy
-                            control.ApplicationId = this.ActiveApplication.ApplicationId;
-                            IControlIdentity current = control;
-                            while (current.Next != null)
-                            {
-                                current = current.Next;
-                                current.ApplicationId = this.ActiveApplication.ApplicationId;
+                                if (captureBuilderType == null)
+                                    throw new InvalidOperationException("No control builder is registered for the original application type.");
+                                var controlBuilder = Activator.CreateInstance(captureBuilderType) as IControlIdentityBuilder
+                                    ?? throw new InvalidOperationException($"Capture builder '{captureBuilderType.FullName}' does not implement {nameof(IControlIdentityBuilder)}.");
+                                control = controlBuilder.CreateFromData(scrapedControl.ControlData);
                             }
 
                             //create an instance of ControlToolBoxItem to display in the toolbox
@@ -755,17 +821,20 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
                                 Version = new Version(1, 0)
                             };
                             ControlDescriptionViewModel controlDescriptionViewModel = new ControlDescriptionViewModel(controlDescription);
-                            controlDescriptionViewModel.ControlName = (this.Controls.Count() + 1).ToString();
+                            controlDescriptionViewModel.ControlName = (originalScreenControlCount + captureIndex + 1).ToString();
                             if (scrapedControl.ControlImage != null)
                             {
                                 controlDescriptionViewModel.ImageSource = ConvertToImageSource(scrapedControl.ControlImage);
-                                await SaveBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource);
                             }
 
-                            //save the captured control details                            
-                            await AddControlDetails(this.ScreenCollection.SelectedScreen.ScreenName, controlDescriptionViewModel);                          
-
-                            logger.Information("Capture control details for control : '{0}'", controlDescription.ToString());
+                            // Encode images in Designer, then let the shared service persist them with the control.
+                            using var preparedImage = scrapedControl.ControlImage != null
+                                ? PrepareBitMapSource(controlDescriptionViewModel.ControlDescription, controlDescriptionViewModel.ImageSource)
+                                : null;
+                            var registration = await AddControlDetails(owningApplication, targetScreenId,
+                                controlDescriptionViewModel, preparedImage);
+                            if (registration.SavedControl != null)
+                                logger.Information("Capture control details for control : '{0}'", controlDescription.ToString());
                         }
                         catch (Exception ex)
                         {

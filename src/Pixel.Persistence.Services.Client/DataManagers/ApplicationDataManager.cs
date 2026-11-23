@@ -316,6 +316,106 @@ namespace Pixel.Persistence.Services.Client
             });
         }
 
+        /// <inheritdoc/>
+        public Task<ApplicationControlRegistrationReconciliation> ReconcileControlRegistrationAsync(
+            ApplicationDescription application, ControlDescription controlDescription, string screenId)
+        {
+            ArgumentNullException.ThrowIfNull(application);
+            ArgumentNullException.ThrowIfNull(controlDescription);
+            return writeCoordinator.ExecuteAsync(application.ApplicationId, async () =>
+            {
+                if (IsOnlineMode)
+                {
+                    ApplicationDescription remoteApplication;
+                    IEnumerable<ControlDescription> remoteControls;
+                    try
+                    {
+                        remoteApplication = await appRepositoryClient.GetApplication(application.ApplicationId).ConfigureAwait(false);
+                        if (remoteApplication == null || remoteApplication.ApplicationId != application.ApplicationId)
+                            return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                                false, "The repository did not return the requested application.");
+
+                        remoteControls = await controlRepositoryClient.GetControls(application.ApplicationId, DateTime.MinValue)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.Warning(exception, "Could not verify control {ControlId} version {Version} on application {ApplicationId}.",
+                            controlDescription.ControlId, controlDescription.Version, application.ApplicationId);
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                            false, "The repository could not confirm whether the control was registered.");
+                    }
+
+                    var remoteScreen = remoteApplication.Screens.SingleOrDefault(screen => screen.ScreenId == screenId);
+                    var hasMembership = remoteScreen?.AvailableControls.Contains(controlDescription.ControlId) == true;
+                    var remoteControl = remoteControls.SingleOrDefault(saved => saved.ControlId == controlDescription.ControlId &&
+                        saved.Version.Equals(controlDescription.Version));
+                    if (!hasMembership && remoteControl == null)
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.ConfirmedAbsent,
+                            false, "The repository confirmed that neither the control revision nor its screen membership was saved.");
+                    if (!hasMembership || remoteControl == null)
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                            false, "The repository has only part of the control registration; its complete state is unknown.");
+
+                    try
+                    {
+                        SaveControlToDisk(remoteControl);
+                        SaveApplicationToDisk(remoteApplication);
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.ConfirmedSaved, true);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.Warning(exception, "Could not repair local control {ControlId} after confirming its repository save.",
+                            controlDescription.ControlId);
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.ConfirmedSaved,
+                            false, "The repository confirmed the control save, but the local copy could not be repaired.");
+                    }
+                }
+
+                var controlFile = GetControlFile(controlDescription);
+                if (!File.Exists(controlFile))
+                    return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.ConfirmedAbsent,
+                        false, "No local control revision was saved for the assigned ID.");
+
+                ControlDescription savedControl;
+                try
+                {
+                    savedControl = serializer.Deserialize<ControlDescription>(controlFile);
+                }
+                catch (Exception exception)
+                {
+                    logger.Warning(exception, "Could not read local control {ControlId} while reconciling its membership.",
+                        controlDescription.ControlId);
+                    return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                        false, "The local control revision exists but could not be read.");
+                }
+
+                if (savedControl.ControlId != controlDescription.ControlId || savedControl.ApplicationId != application.ApplicationId ||
+                    !savedControl.Version.Equals(controlDescription.Version))
+                    return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                        false, "The local control file does not match the assigned control ID and revision.");
+
+                try
+                {
+                    var localScreen = application.Screens.SingleOrDefault(screen => screen.ScreenId == screenId);
+                    if (localScreen == null)
+                        return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                            false, "The previously validated screen is no longer available for local repair.");
+                    if (!localScreen.AvailableControls.Contains(controlDescription.ControlId))
+                        localScreen.AvailableControls.Add(controlDescription.ControlId);
+                    SaveApplicationToDisk(application);
+                    return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.ConfirmedSaved, true);
+                }
+                catch (Exception exception)
+                {
+                    logger.Warning(exception, "Could not repair local application {ApplicationId} membership for control {ControlId}.",
+                        application.ApplicationId, controlDescription.ControlId);
+                    return new ApplicationControlRegistrationReconciliation(ApplicationControlRegistrationOutcome.Unknown,
+                        false, "The local control was saved, but its screen membership could not be repaired.");
+                }
+            });
+        }
+
         /// <inheritdoc/>     
         public async Task RenameApplicationScreen(ApplicationDescription applicationDescription, ApplicationScreen screen, string newName)
         {

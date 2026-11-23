@@ -5,6 +5,7 @@ using Ninject.Modules;
 using NUnit.Framework;
 using Pixel.Automation.Applications;
 using Pixel.Automation.Core;
+using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.RunTime.Serialization;
@@ -237,6 +238,92 @@ public sealed class ApplicationDataManagerReconciliationFixture
     }
 
     [Test]
+    public async Task PartialControlRegistrationRepairsMembershipUsingTheOriginalControlId()
+    {
+        var serializer = new ToggleWriteSerializer();
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("control-partial-save");
+        var home = new ApplicationScreen("Home");
+        application.Screens.Add(home);
+        await setup.Manager.AddApplicationAsync(application);
+        serializer.FailNextApplicationWrite = true;
+        var identity = new ReconciliationControlIdentity { Name = "SaveButton" };
+        var child = new ReconciliationControlIdentity { Name = "SubmitButton" };
+        identity.Next = child;
+        var control = new ControlDescription(identity)
+        {
+            ControlName = "Save",
+            Version = new Version(1, 0)
+        };
+        var service = new ApplicationControlRegistrationService(setup.Manager, setup.WriteCoordinator);
+
+        var result = await service.RegisterAsync(application.ApplicationId, home.ScreenId, control);
+
+        var savedApplication = await setup.Manager.GetApplicationForReconciliationAsync(application.ApplicationId);
+        var controlsOnHome = setup.Manager.GetControlsForScreen(savedApplication!, "Home").ToArray();
+        var savedControl = controlsOnHome.Single(item => item.ControlId == result.ControlId);
+        Assert.That(result.ControlId, Is.EqualTo(control.ControlId));
+        Assert.That(result.ScreenId, Is.EqualTo(home.ScreenId));
+        Assert.That(result.Version, Is.EqualTo(new Version(1, 0)));
+        Assert.That(savedApplication!.Screens.Single(screen => screen.ScreenId == home.ScreenId).AvailableControls,
+            Does.Contain(result.ControlId));
+        Assert.That(savedControl.ControlName, Is.EqualTo("Save"));
+        Assert.That(savedControl.ControlDetails.ApplicationId, Is.EqualTo(application.ApplicationId));
+        Assert.That(savedControl.ControlDetails.Next.ApplicationId, Is.EqualTo(application.ApplicationId));
+        Assert.That(savedControl.ControlDetails.GetControlName(), Is.EqualTo("SaveButton"));
+    }
+
+    [Test]
+    public async Task ConfirmedRemoteControlSaveWithFailedLocalRepairKeepsAssignedIdsAndReportsUnreadableLocalCopy()
+    {
+        var serializer = new ToggleWriteSerializer();
+        var setup = CreateManager(offline: false, serializer);
+        var application = CreateApplication("remote-control-repair-failure");
+        var home = new ApplicationScreen("Home");
+        application.Screens.Add(home);
+        await setup.Manager.AddApplicationAsync(application);
+
+        var remoteApplication = CreateApplication("remote-control-repair-failure");
+        remoteApplication.ApplicationDetails.ApplicationId = application.ApplicationId;
+        remoteApplication.Screens.Add(new ApplicationScreen("Home") { ScreenId = home.ScreenId });
+        var remoteControls = new List<ControlDescription>();
+        setup.Repository.GetApplication(application.ApplicationId).Returns(_ => Task.FromResult(remoteApplication));
+        setup.Controls.GetControls(application.ApplicationId, Arg.Any<DateTime>())
+            .Returns(_ => Task.FromResult<IEnumerable<ControlDescription>>(remoteControls));
+        setup.Controls.AddControlToScreen(Arg.Any<ControlDescription>(), home.ScreenId).Returns(call =>
+        {
+            var savedControl = call.Arg<ControlDescription>();
+            remoteApplication.Screens.Single(screen => screen.ScreenId == home.ScreenId)
+                .AvailableControls.Add(savedControl.ControlId);
+            remoteControls.Add(savedControl);
+            return Task.CompletedTask;
+        });
+
+        var control = new ControlDescription(new ReconciliationControlIdentity { Name = "Submit" })
+        {
+            ControlName = "Submit",
+            Version = new Version(1, 0)
+        };
+        serializer.FailWrites = true;
+        var service = new ApplicationControlRegistrationService(setup.Manager, setup.WriteCoordinator);
+
+        var result = await service.RegisterAsync(application.ApplicationId, home.ScreenId, control);
+
+        Assert.That(result.PersistenceOutcome, Is.EqualTo(nameof(ApplicationControlRegistrationOutcome.ConfirmedSaved)));
+        Assert.That(result.ControlId, Is.EqualTo(control.ControlId));
+        Assert.That(result.ScreenId, Is.EqualTo(home.ScreenId));
+        Assert.That(result.Version, Is.EqualTo(new Version(1, 0)));
+        Assert.That(result.SavedControl, Is.Null);
+        Assert.That(result.Warning, Does.Contain("local copy could not be repaired"));
+        Assert.That(result.Warning, Does.Contain("expected screen membership"));
+        var savedApplication = await setup.Manager.GetApplicationForReconciliationAsync(application.ApplicationId);
+        Assert.That(savedApplication!.Screens.Single(screen => screen.ScreenId == home.ScreenId).AvailableControls,
+            Does.Not.Contain(control.ControlId));
+        await setup.Controls.Received(1).AddControlToScreen(control, home.ScreenId);
+        await setup.Repository.Received(1).GetApplication(application.ApplicationId);
+    }
+
+    [Test]
     public async Task RemoteScreenAddIsReconciledAfterLocalSaveFailsWithoutRepeatingTheAdd()
     {
         var serializer = new ToggleWriteSerializer();
@@ -395,7 +482,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
         var coordinator = new ApplicationWriteCoordinator();
         var manager = new ApplicationDataManager(serializer ?? new ToggleWriteSerializer(), typeProvider,
             repository, controls, settings, fileSystem, coordinator);
-        return new ManagerSetup(manager, repository, settings, coordinator);
+        return new ManagerSetup(manager, repository, settings, coordinator, controls);
     }
 
     private static ApplicationDescription CreateApplication(string name) => new(new ReconciliationApplication { ApplicationName = name })
@@ -415,16 +502,22 @@ public sealed class ApplicationDataManagerReconciliationFixture
     }
 
     private sealed record ManagerSetup(ApplicationDataManager Manager, IApplicationRepositoryClient Repository,
-        ApplicationSettings Settings, IApplicationWriteCoordinator WriteCoordinator);
+        ApplicationSettings Settings, IApplicationWriteCoordinator WriteCoordinator, IControlRepositoryClient Controls);
 
     private sealed class ToggleWriteSerializer : ISerializer
     {
         private readonly JsonSerializer inner = new();
         public bool FailWrites { get; set; }
         public bool FailNextWrite { get; set; }
+        public bool FailNextApplicationWrite { get; set; }
 
         public void Serialize<T>(string path, T model, List<Type>? knownTypes = null)
         {
+            if (FailNextApplicationWrite && model is ApplicationDescription)
+            {
+                FailNextApplicationWrite = false;
+                throw new IOException("Synthetic application membership save failure.");
+            }
             if (FailNextWrite)
             {
                 FailNextWrite = false;
@@ -438,4 +531,10 @@ public sealed class ApplicationDataManagerReconciliationFixture
         public T Deserialize<T>(string path, List<Type>? knownTypes = null) where T : new() => inner.Deserialize<T>(path, knownTypes);
         public T DeserializeContent<T>(string content, List<Type>? knownTypes = null) where T : new() => inner.DeserializeContent<T>(content, knownTypes);
     }
+}
+
+[DataContract]
+public sealed class ReconciliationControlIdentity : ControlIdentity
+{
+    public override object Clone() => new ReconciliationControlIdentity { ApplicationId = ApplicationId, Name = Name };
 }

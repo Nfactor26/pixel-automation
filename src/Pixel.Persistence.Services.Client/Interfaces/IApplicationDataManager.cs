@@ -91,6 +91,10 @@ namespace Pixel.Persistence.Services.Client
         /// <summary>Checks an uncertain screen add against the configured authority without replaying the add.</summary>
         Task<ApplicationScreenSaveReconciliation> ReconcileApplicationScreenAddAsync(string applicationId, string screenId);
 
+        /// <summary>Verifies a partially persisted control registration and repairs committed local data without replaying creation.</summary>
+        Task<ApplicationControlRegistrationReconciliation> ReconcileControlRegistrationAsync(
+            ApplicationDescription application, ControlDescription controlDescription, string screenId);
+
         /// <summary>
         /// Rename an existing application screen
         /// </summary>
