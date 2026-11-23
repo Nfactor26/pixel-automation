@@ -9,6 +9,8 @@ namespace Pixel.Automation.Mcp;
 public delegate Task ApplicationPostCreateCallback(ApplicationDescription application);
 public delegate Task ApplicationPostUpdateCallback(ApplicationDescription application, string revision);
 public delegate Task ApplicationPostScreenCreateCallback(string applicationId, string screenId);
+public delegate Task<bool> ApplicationPostControlCreateCallback(string applicationId, string screenId,
+    string controlId, Version version);
 
 /// <summary>Registers the reusable application services and MCP tool group.</summary>
 public static class McpEndpointRegistration
@@ -17,7 +19,8 @@ public static class McpEndpointRegistration
     public static IServiceCollection AddApplicationMcpServices(this IServiceCollection services,
         IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService,
-        IApplicationUpdateService updateService, IApplicationScreenCreationService screenCreationService)
+        IApplicationUpdateService updateService, IApplicationScreenCreationService screenCreationService,
+        IApplicationControlRegistrationService controlRegistrationService)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddSingleton(typeRegistry);
@@ -26,6 +29,7 @@ public static class McpEndpointRegistration
         services.AddSingleton(creationService);
         services.AddSingleton(updateService);
         services.AddSingleton(screenCreationService);
+        services.AddSingleton(controlRegistrationService);
         services.AddSingleton<McpToolRunner>();
         return services;
     }
@@ -34,7 +38,8 @@ public static class McpEndpointRegistration
     public static IMcpServerBuilder AddApplicationMcpTools(this IMcpServerBuilder serverBuilder,
         Func<ApplicationDescription, Task>? postCreateCallback = null,
         Func<ApplicationDescription, string, Task>? postUpdateCallback = null,
-        Func<string, string, Task>? postScreenCreateCallback = null)
+        Func<string, string, Task>? postScreenCreateCallback = null,
+        Func<string, string, string, Version, Task<bool>>? postControlCreateCallback = null)
     {
         ArgumentNullException.ThrowIfNull(serverBuilder);
         if (postCreateCallback != null)
@@ -43,6 +48,8 @@ public static class McpEndpointRegistration
             serverBuilder.Services.AddSingleton(new ApplicationPostUpdateCallback(postUpdateCallback));
         if (postScreenCreateCallback != null)
             serverBuilder.Services.AddSingleton(new ApplicationPostScreenCreateCallback(postScreenCreateCallback));
+        if (postControlCreateCallback != null)
+            serverBuilder.Services.AddSingleton(new ApplicationPostControlCreateCallback(postControlCreateCallback));
         return serverBuilder.WithTools<ApplicationMcpTools>();
     }
 }

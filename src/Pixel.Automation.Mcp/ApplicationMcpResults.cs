@@ -70,6 +70,15 @@ public sealed record CreatedScreenResult(
     [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
     [property: JsonPropertyName("warning")] string? Warning);
 
+public sealed record RegisteredControlResult(
+    [property: JsonPropertyName("applicationId")] string ApplicationId,
+    [property: JsonPropertyName("screenId")] string ScreenId,
+    [property: JsonPropertyName("controlId")] string ControlId,
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("persistenceOutcome")] string PersistenceOutcome,
+    [property: JsonPropertyName("explorerUpdated")] bool? ExplorerUpdated,
+    [property: JsonPropertyName("warning")] string? Warning);
+
 public sealed record ControlSummaryResult(
     [property: JsonPropertyName("applicationId")] string ApplicationId,
     [property: JsonPropertyName("controlId")] string ControlId,

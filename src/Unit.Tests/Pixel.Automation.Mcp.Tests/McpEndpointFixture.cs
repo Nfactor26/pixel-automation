@@ -61,7 +61,7 @@ public sealed class McpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen", "add_control"
         }));
 
         var typeListResult = await client.CallToolAsync("list_application_types");
@@ -157,6 +157,74 @@ public sealed class McpEndpointFixture
         }));
         Assert.That(controlDetail.GetProperty("identity").GetProperty("Selector").GetString(), Is.EqualTo("#seed"));
 
+        var savedControlCount = repository.Controls.Count;
+        var addedControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["screenId"] = repository.HomeScreen.ScreenId,
+            ["controlName"] = "New headless control",
+            ["identity"] = new Dictionary<string, object?>
+            {
+                ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessIdentity)),
+                ["Selector"] = "[data-test=save]",
+                ["Next"] = new Dictionary<string, object?>
+                {
+                    ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSecondaryIdentity)),
+                    ["Selector"] = "child-selector"
+                }
+            }
+        });
+        Assert.That(addedControl.IsError, Is.Not.True);
+        var addedControlResult = GetStructuredJson(addedControl);
+        var addedControlId = addedControlResult.GetProperty("controlId").GetString();
+        Assert.That(addedControlResult.GetProperty("applicationId").GetString(), Is.EqualTo(application.ApplicationId));
+        Assert.That(addedControlResult.GetProperty("screenId").GetString(), Is.EqualTo(repository.HomeScreen.ScreenId));
+        Assert.That(addedControlResult.GetProperty("version").GetString(), Is.EqualTo("1.0"));
+        Assert.That(addedControlResult.GetProperty("explorerUpdated").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
+        var addedControlReadback = await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["controlId"] = addedControlId,
+            ["version"] = "1.0"
+        });
+        Assert.That(GetStructuredJson(addedControlReadback).GetProperty("identity").GetProperty("Selector").GetString(),
+            Is.EqualTo("[data-test=save]"));
+        var addedIdentity = GetStructuredJson(addedControlReadback).GetProperty("identity");
+        Assert.That(addedIdentity.GetProperty("Next").GetProperty("identityType").GetString(),
+            Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSecondaryIdentity))));
+        Assert.That(addedIdentity.GetProperty("Next").GetProperty("Selector").GetString(), Is.EqualTo("child-selector"));
+
+        var invalidControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["screenId"] = repository.HomeScreen.ScreenId,
+            ["controlName"] = "Invalid",
+            ["identity"] = new Dictionary<string, object?>
+            {
+                ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessIdentity)),
+                ["Selector"] = 17
+            }
+        });
+        Assert.That(invalidControl.IsError, Is.True);
+        Assert.That(GetToolError(invalidControl).GetProperty("code").GetString(), Is.EqualTo("InvalidControlIdentity"));
+        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
+
+        var unknownIdentityKind = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["screenId"] = repository.HomeScreen.ScreenId,
+            ["controlName"] = "Unknown identity",
+            ["identity"] = new Dictionary<string, object?>
+            {
+                ["identityType"] = "another-plugin:Identity",
+                ["Selector"] = "#invalid"
+            }
+        });
+        Assert.That(unknownIdentityKind.IsError, Is.True);
+        Assert.That(GetToolError(unknownIdentityKind).GetProperty("code").GetString(), Is.EqualTo("UnknownIdentityKind"));
+        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
+
         var created = await client.CallToolAsync("create_application", new Dictionary<string, object?>
         {
             ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessApplication)),
@@ -169,6 +237,18 @@ public sealed class McpEndpointFixture
         Assert.That(createdId, Is.Not.Empty);
         Assert.That(createdResult.GetProperty("explorerUpdated").ValueKind, Is.EqualTo(JsonValueKind.Null));
         Assert.That(createdResult.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
+
+        var wrongOwnerScreenId = createdResult.GetProperty("homeScreenId").GetString();
+        var wrongOwnerControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = application.ApplicationId,
+            ["screenId"] = wrongOwnerScreenId,
+            ["controlName"] = "Wrong owner",
+            ["identity"] = new Dictionary<string, object?> { ["Selector"] = "#wrong" }
+        });
+        Assert.That(wrongOwnerControl.IsError, Is.True);
+        Assert.That(GetToolError(wrongOwnerControl).GetProperty("code").GetString(), Is.EqualTo("ScreenNotInApplication"));
+        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
 
         var createdReadback = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
         {
@@ -266,6 +346,7 @@ public sealed class McpEndpointFixture
             Version = new Version(1, 0)
         };
         var applications = new List<ApplicationDescription> { description };
+        var controls = new List<ControlDescription> { control };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
         dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
@@ -273,8 +354,8 @@ public sealed class McpEndpointFixture
             applications.Add(call.Arg<ApplicationDescription>());
             return Task.CompletedTask;
         });
-        dataManager.GetAllVersionsOfControl(description.ApplicationId, control.ControlId)
-            .Returns(_ => new[] { control });
+        dataManager.GetAllVersionsOfControl(Arg.Any<string>(), Arg.Any<string>()).Returns(call => controls
+            .Where(saved => saved.ApplicationId == call.ArgAt<string>(0) && saved.ControlId == call.ArgAt<string>(1)).ToArray());
 
         var typeProvider = Substitute.For<ITypeProvider>();
         typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(HeadlessApplication) });
@@ -290,7 +371,19 @@ public sealed class McpEndpointFixture
             application.Screens.Add(call.Arg<ApplicationScreen>());
             return Task.CompletedTask;
         });
+        dataManager.AddControlToScreenAsync(Arg.Any<ControlDescription>(), Arg.Any<string>()).Returns(call =>
+        {
+            var savedControl = call.Arg<ControlDescription>();
+            var application = applications.Single(item => item.ApplicationId == savedControl.ApplicationId);
+            var screenId = call.ArgAt<string>(1);
+            var screen = application.Screens.Single(item => item.ScreenId == screenId);
+            if (!screen.AvailableControls.Contains(savedControl.ControlId))
+                screen.AvailableControls.Add(savedControl.ControlId);
+            controls.Add(savedControl);
+            return Task.CompletedTask;
+        });
         var coordinator = new ApplicationWriteCoordinator();
+        var controlRegistration = new ApplicationControlRegistrationService(dataManager, coordinator);
         var screenCreation = new ApplicationScreenCreationService(dataManager, coordinator);
         dataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(),
             Arg.Is<ApplicationScreen>(screen => screen.ScreenName == "UnknownOutcome"))
@@ -305,14 +398,15 @@ public sealed class McpEndpointFixture
             return Task.CompletedTask;
         });
         var updates = new ApplicationUpdateService(dataManager, registry, schemas, new FixtureSerializer(), coordinator);
-        return new TestRepository(registry, schemas, queries, creation, updates, screenCreation, description, homeScreen);
+        return new TestRepository(registry, schemas, queries, creation, updates, screenCreation,
+            controlRegistration, controls, description, homeScreen);
     }
 
     private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestRepository repository) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(repository.Registry,
                 repository.SchemaService, repository.QueryService, repository.CreationService, repository.UpdateService,
-                repository.ScreenCreationService),
+                repository.ScreenCreationService, repository.ControlRegistrationService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools());
 
     private static int GetAvailablePort()
@@ -338,7 +432,8 @@ public sealed class McpEndpointFixture
 
     private sealed record TestRepository(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService, ApplicationUpdateService UpdateService,
-        ApplicationScreenCreationService ScreenCreationService,
+        ApplicationScreenCreationService ScreenCreationService, IApplicationControlRegistrationService ControlRegistrationService,
+        List<ControlDescription> Controls,
         ApplicationDescription SeedApplication, ApplicationScreen HomeScreen);
 
     private sealed class FixtureSerializer : ISerializer
@@ -354,6 +449,7 @@ public sealed class McpEndpointFixture
 
 [DataContract]
 [ControlIdentityType(typeof(HeadlessIdentity))]
+[ControlIdentityType(typeof(HeadlessSecondaryIdentity))]
 public sealed class HeadlessApplication : Pixel.Automation.Core.Application
 {
     [DataMember]
@@ -367,4 +463,13 @@ public sealed class HeadlessIdentity : ControlIdentity
     public string Selector { get; set; } = string.Empty;
 
     public override object Clone() => new HeadlessIdentity { Name = Name, Selector = Selector };
+}
+
+[DataContract]
+public sealed class HeadlessSecondaryIdentity : ControlIdentity
+{
+    [DataMember]
+    public string Selector { get; set; } = string.Empty;
+
+    public override object Clone() => new HeadlessSecondaryIdentity { Name = Name, Selector = Selector };
 }

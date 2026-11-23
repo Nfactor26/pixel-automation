@@ -3,6 +3,7 @@ using Dawn;
 using Notifications.Wpf.Core;
 using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
+using Pixel.Automation.AppExplorer.ViewModels.Control;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
@@ -333,6 +334,42 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     NotifyOfPropertyChange(() => Applications);
                     return Task.CompletedTask;
                 }).ConfigureAwait(false);
+            });
+        }
+
+        /// <summary>Refreshes a control only after its exact local revision and screen membership are readable.</summary>
+        public Task<bool> RefreshAddedControlAsync(string applicationId, string screenId, string controlId, Version version)
+        {
+            return writeCoordinator.ExecuteAsync(applicationId, async () =>
+            {
+                var committedApplication = await applicationDataManager.GetApplicationForReconciliationAsync(applicationId)
+                    .ConfigureAwait(false);
+                var committedScreen = committedApplication?.Screens.SingleOrDefault(screen => screen.ScreenId == screenId);
+                if (committedApplication == null || committedApplication.IsDeleted || committedScreen == null
+                    || !committedScreen.AvailableControls.Contains(controlId))
+                    return false;
+
+                var committedControl = applicationDataManager.GetAllVersionsOfControl(applicationId, controlId)
+                    .SingleOrDefault(control => !control.IsDeleted && control.Version.Equals(version));
+                if (committedControl == null)
+                    return false;
+
+                var committedControlViewModel = new ControlDescriptionViewModel(committedControl);
+                var explorerUpdated = false;
+                await applicationDispatcher.InvokeAsync(() =>
+                {
+                    var applicationViewModel = Applications.SingleOrDefault(item => item.ApplicationId == applicationId);
+                    if (applicationViewModel == null)
+                        return Task.CompletedTask;
+
+                    applicationViewModel.ApplyCommittedControl(committedControlViewModel, committedScreen);
+                    ChildViews.OfType<ControlExplorerViewModel>().SingleOrDefault()
+                        ?.ApplyCommittedControlRegistration(applicationId, screenId, committedControlViewModel);
+                    NotifyOfPropertyChange(() => Applications);
+                    explorerUpdated = true;
+                    return Task.CompletedTask;
+                }).ConfigureAwait(false);
+                return explorerUpdated;
             });
         }
 

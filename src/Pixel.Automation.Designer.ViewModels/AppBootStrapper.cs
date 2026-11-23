@@ -154,6 +154,9 @@ namespace Pixel.Automation.Designer.ViewModels
                     (application, revision) => explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
                 Func<string, string, Task> postScreenCreateCallback = (applicationId, screenId) =>
                     explorerUpdater.RefreshAddedScreenAsync(applicationId, screenId);
+                Func<string, string, string, Version, Task<bool>> postControlCreateCallback =
+                    (applicationId, screenId, controlId, version) =>
+                        explorerUpdater.RefreshAddedControlAsync(applicationId, screenId, controlId, version);
                 mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
                     configureServices: services => services.AddApplicationMcpServices(
                         kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
@@ -161,9 +164,10 @@ namespace Pixel.Automation.Designer.ViewModels
                         kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
                         kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>(),
                         kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationScreenCreationService>()),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationScreenCreationService>(),
+                        kernel.Get<Pixel.Automation.Applications.IApplicationControlRegistrationService>()),
                     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback,
-                        postUpdateCallback, postScreenCreateCallback),
+                        postUpdateCallback, postScreenCreateCallback, postControlCreateCallback),
                     configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
                     cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)

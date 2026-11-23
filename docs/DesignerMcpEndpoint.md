@@ -35,6 +35,7 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `create_application`: validates settings against the selected installed type, saves the application and its Home screen, then refreshes the explorer without changing selection.
 - `update_application`: applies an optional name and settings patch if `expectedRevision` still matches the saved application.
 - `add_screen`: validates a screen name, persists it on the application by ID, and refreshes the explorer without changing selection.
+- `add_control`: validates and registers a plugin identity on the requested screen, then refreshes the owning application's explorer projection when Designer is attached.
 
 Successful calls return ordinary structured JSON with stable camel-case fields. Query failures return an MCP tool error whose text is JSON containing `code`, `message` and `targetId`. A malformed exact version returns `InvalidVersion`. Unexpected exceptions are logged with details in Designer; the client receives a generic `InternalError` response.
 
@@ -57,7 +58,7 @@ await using var endpoint = await McpEndpoint.StartAsync(options,
     configureHost: host => host.UseSerilog(logger, dispose: false));
 ```
 
-`AddApplicationMcpTools` accepts optional post-create, post-update and post-screen-create callbacks. The screen callback receives both the application ID and the assigned screen ID. Designer reads the committed application, verifies that it contains that exact screen ID, and only then replaces the explorer model on its dispatcher. Screen creation preserves the selected application, screen and unrelated edits. The create-application command can still select its new application. A headless host can omit these callbacks. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
+`AddApplicationMcpTools` accepts optional post-create, post-update, post-screen-create and post-control-create callbacks. The screen callback receives both the application ID and the assigned screen ID. The control callback also receives the assigned control ID and exact version. Designer reads the committed application, verifies that it contains the requested screen and exact control revision, and only then replaces the explorer model on its dispatcher. Screen and control creation preserve the selected application, screen and unrelated edits; an inactive owning application's cached projection is refreshed by ID. The create-application command can still select its new application. A headless host can omit these callbacks. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
 
 Designer keeps `DesignerMcpEndpointOptions`, configuration keys, the bearer-token environment variable, and startup and shutdown orchestration. It supplies the optional awaited post-create callback to refresh the explorer on the UI dispatcher without changing selection. `McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool groups can register alongside `ApplicationMcpTools` without adding Designer dependencies to `Pixel.Automation.Mcp`.
 
@@ -65,13 +66,13 @@ When a host does not supply callbacks, the tools still persist and return their 
 
 ## Shared Designer control registration
 
-Designer capture still converts plugin data into its native `IControlIdentity` and encodes captured bitmaps as PNG. It passes the prepared control and image stream to `IApplicationControlRegistrationService` in `Pixel.Automation.Applications`. The service uses explicit application and screen IDs, verifies the screen against the saved application under the shared per-application write coordinator, assigns the application ID to each identity node, and delegates image, control and membership persistence to the configured data manager. It returns the original control ID, screen ID and version. If a save fails after the control may have been written, the service checks the same IDs and repairs membership where possible; unknown outcomes are reported without replaying control creation. Designer then updates its screen projection on the dispatcher without changing the selected screen. The `add_control` MCP tool remains a later task.
+Designer capture converts plugin data into its native `IControlIdentity` and encodes captured bitmaps as PNG. It passes the prepared control and image stream to `IApplicationControlRegistrationService` in `Pixel.Automation.Applications`. The service uses explicit application and screen IDs, verifies the screen against the saved application under the shared per-application write coordinator, assigns the application ID to each identity node, and delegates image, control and membership persistence to the configured data manager. It returns the original control ID, screen ID and version. If a save fails after the control may have been written, the service checks the same IDs and repairs membership where possible; unknown outcomes are reported without replaying control creation. Designer capture and MCP `add_control` share this service. The optional MCP callback reloads the owning application by ID and applies its control projection on the dispatcher without changing the user's selection or an unrelated edit.
 
 ## Verification
 
 The cross-platform `Pixel.Automation.Mcp.Tests` project targets `net10.0` and references `Pixel.Automation.Mcp`, `Pixel.Automation.Applications`, Core and Persistence.Services.Client only. Its `McpEndpointFixture` starts the shared endpoint without an explorer callback and uses the official SDK client to discover and call the application tools, create and read an application and screen, validate ordinary JSON results, check query and version errors, reject missing authentication and unexpected Host or Origin values, and confirm the port is released. The test application is a lightweight Core-derived type, so the fixture does not load desktop plugins.
 
-The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed application ID and warning while the application remains readable. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
+The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed IDs and warning while the application remains readable. It also registers Playwright and Windows controls and reads their identities back through `get_control`. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
 
 The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
 
@@ -151,6 +152,29 @@ Application listings skip directories without an `.app` file, including empty di
 The result contains `applicationId`, the assigned `screenId`, `screenName`, `persistenceOutcome`, `explorerUpdated`, and an optional `warning`. Screen names must match the entire string and contain at least three ASCII letters; trailing line breaks are invalid. Duplicate checks use current saved names under the per-application write coordinator, including when a rename races with `add_screen`. A rename may reuse its own current name, including a case-only change.
 
 If an online add fails during local persistence, the service queries the authoritative repository for the application and assigned screen ID. A confirmed screen is returned as saved and the local file is repaired where possible. A confirmed absence or unknown outcome is returned as a tool error with both IDs and `persistenceOutcome`; unknown means the caller should read the application before retrying. Reconciliation never repeats the add. A refresh failure after a confirmed save still returns the successful result and screen ID with a warning. Designer refresh preserves the current application and screen selection. A headless host can omit the screen refresh callback.
+
+## Add a control
+
+`add_control` accepts application and screen IDs, a control name, and one `identity` object. The identity is validated against the schemas registered for the saved application's plugin. For example, Playwright uses `Identifier`, while Windows UI Automation uses `AutomationId`:
+
+```json
+{
+  "applicationId": "app-123",
+  "screenId": "screen-home",
+  "controlName": "Submit",
+  "identity": { "Identifier": "#submit" }
+}
+```
+
+For applications with multiple identity types, include the schema's `identityType` discriminator; each `Next` node resolves independently against the same registered alternatives. Unknown kinds, invalid fields, unknown applications and screens owned by another application are rejected before registration writes. A valid control is saved as version `1.0`, with application ownership propagated through the identity chain. The response contains `applicationId`, `screenId`, `controlId`, `version`, `persistenceOutcome`, `explorerUpdated` and an optional `warning`.
+
+Read the saved identity with `get_control`, using the returned IDs:
+
+```json
+{"applicationId":"app-123","controlId":"control-456","version":"1.0"}
+```
+
+In headless mode, `explorerUpdated` is `null`. Designer reports `false` with a warning if its committed snapshot cannot verify the exact revision and screen membership. A confirmed remote save retains its assigned IDs and persistence outcome even if local repair or explorer refresh fails. Do not repeat registration; read the control by ID to check the saved result.
 
 ## Example client configuration
 

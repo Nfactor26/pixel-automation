@@ -8,6 +8,7 @@ using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Interfaces;
 using System.Collections;
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -329,15 +330,33 @@ public sealed class ApplicationSchemaService
     {
         var schema = new JObject { ["type"] = "object", ["title"] = type.Name, ["properties"] = new JObject() };
         var properties = (JObject)schema["properties"]!;
+        var requiredProperties = new JArray();
         var contract = GetObjectContract(type);
         foreach (var property in contract.Properties.Where(IsWritablePersistedProperty).OrderBy(p => p.Order ?? int.MaxValue).ThenBy(p => p.PropertyName, StringComparer.Ordinal))
         {
             if (applicationRoot && property.UnderlyingName == nameof(IApplication.ApplicationName)) continue;
+            var requiredAttribute = property.AttributeProvider?.GetAttributes(typeof(RequiredAttribute), inherit: true)
+                .OfType<RequiredAttribute>().FirstOrDefault();
             var propertyDefault = defaults == null ? null : property.ValueProvider?.GetValue(defaults);
             var hasDefault = context.IncludeDefaults && defaults != null;
             var nullability = GetNullabilityInfo(type, property);
             var propertySchema = BuildTypeSchema(property.PropertyType!, propertyDefault, hasDefault, context,
-                nullability, GetPropertyConverter(property), GetPropertyItemConverter(property), AllowsNull(property.PropertyType!, nullability, property));
+                nullability, GetPropertyConverter(property), GetPropertyItemConverter(property),
+                requiredAttribute == null && AllowsNull(property.PropertyType!, nullability, property));
+            if (requiredAttribute != null)
+            {
+                if (property.PropertyType == typeof(string) && !requiredAttribute.AllowEmptyStrings)
+                {
+                    propertySchema["description"] ??= "A non-whitespace string is required.";
+                    propertySchema["minLength"] = 1;
+                    propertySchema["pattern"] = "\\S";
+                }
+                else
+                {
+                    propertySchema["description"] ??= requiredAttribute.ErrorMessage ?? "A value is required.";
+                }
+                requiredProperties.Add(property.PropertyName);
+            }
             if (hasDefault)
             {
                 propertySchema["default"] = BuildDefaultToken(propertyDefault, property.PropertyType!, context,
@@ -346,6 +365,8 @@ public sealed class ApplicationSchemaService
             }
             properties[property.PropertyName!] = propertySchema;
         }
+        if (requiredProperties.Count > 0)
+            schema["required"] = requiredProperties;
 
         if (applicationRoot)
         {

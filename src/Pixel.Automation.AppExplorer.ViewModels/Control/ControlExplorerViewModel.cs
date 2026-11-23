@@ -708,6 +708,20 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             return registration;
         }
 
+        /// <summary>Updates the visible control list after the explorer has verified the committed registration.</summary>
+        internal void ApplyCommittedControlRegistration(string applicationId, string screenId,
+            ControlDescriptionViewModel committedControl)
+        {
+            if (ActiveApplication?.ApplicationId != applicationId || ScreenCollection.SelectedScreen?.ScreenId != screenId)
+                return;
+
+            foreach (var previousRevision in Controls.Where(control => control.ControlId == committedControl.ControlId).ToArray())
+                Controls.Remove(previousRevision);
+            Controls.Add(committedControl);
+            CollectionViewSource.GetDefaultView(Controls).Refresh();
+            NotifyOfPropertyChange(() => Controls);
+        }
+
         private BitmapImage ConvertToImageSource(byte[] controlImage)
         {
             BitmapImage image = new BitmapImage();

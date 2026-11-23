@@ -217,7 +217,9 @@ public class ApplicationSchemaServiceFixture
         var playwrightIdentitySchema = ToObject(service.GetControlIdentitySchemas(playwrightKey, includeDefaults: true).Single().Schema);
         AssertDefaultsValidate(playwrightIdentitySchema);
         Assert.That(playwrightIdentitySchema["properties"]!["Next"]!["anyOf"]![1]!["type"]!.Value<string>(), Is.EqualTo("null"));
-        var identity = service.CreateControlIdentity(playwrightKey, DefaultsAsInput((JObject)playwrightIdentitySchema["properties"]!));
+        var identityInput = DefaultsAsInput((JObject)playwrightIdentitySchema["properties"]!);
+        identityInput["Identifier"] = "#default";
+        var identity = service.CreateControlIdentity(playwrightKey, identityInput);
         Assert.That(identity.Next, Is.Null);
     }
 
@@ -390,6 +392,8 @@ public class ApplicationSchemaServiceFixture
 
         var playwrightSchema = ToObject(service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication))).Single().Schema);
         Assert.That(playwrightSchema["properties"]!["Identifier"], Is.Not.Null);
+        Assert.That(playwrightSchema["required"]!.Values<string>(), Does.Contain("Identifier"));
+        Assert.That(playwrightSchema["properties"]!["Identifier"]!["pattern"]!.Value<string>(), Is.EqualTo("\\S"));
         Assert.That(playwrightSchema["properties"]!["ApplicationId"], Is.Null);
         Assert.That(playwrightSchema["properties"]!["Next"]!["anyOf"]![0]!["oneOf"], Is.Not.Null);
         var playwrightKey = ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Playwright.Components.WebApplication));

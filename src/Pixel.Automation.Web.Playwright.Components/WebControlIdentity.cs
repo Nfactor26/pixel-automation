@@ -18,6 +18,7 @@ namespace Pixel.Automation.Web.Playwright.Components
         /// Identifier value used to search for the control i.e. name of control if FindByStrategy is name,etc.
         /// </summary>
         [DataMember(IsRequired = true, Order = 220)]
+        [Required]
         [Display(Name = "Identifier", Order = 20, GroupName = "Search Strategy")]
         [Description("Identifier value used to search for the control")]
         public string Identifier { get; set; }

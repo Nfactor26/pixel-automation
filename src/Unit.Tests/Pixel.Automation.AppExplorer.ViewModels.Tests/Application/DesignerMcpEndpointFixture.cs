@@ -79,6 +79,53 @@ public sealed class DesignerMcpEndpointFixture
     }
 
     [Test]
+    public async Task ConfirmedControlSaveKeepsAssignedIdsWhenExplorerRefreshFails()
+    {
+        var setup = CreateServices();
+        setup.ExplorerUpdater.RefreshAddedControlAsync(setup.Application.ApplicationId, setup.Screen.ScreenId,
+            Arg.Any<string>(), Arg.Any<Version>()).Returns(Task.FromResult(false));
+        var port = GetAvailablePort();
+        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), setup);
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = endpoint!.EndpointUri,
+            TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+        });
+        var client = await McpClient.CreateAsync(transport);
+
+        var result = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenId"] = setup.Screen.ScreenId,
+            ["controlName"] = "Unrefreshed submit",
+            ["identity"] = new Dictionary<string, object?> { ["Identifier"] = "#unrefreshed" }
+        });
+
+        Assert.That(result.IsError, Is.Not.True);
+        var saved = GetStructuredJson(result);
+        Assert.That(saved.GetProperty("applicationId").GetString(), Is.EqualTo(setup.Application.ApplicationId));
+        Assert.That(saved.GetProperty("screenId").GetString(), Is.EqualTo(setup.Screen.ScreenId));
+        Assert.That(saved.GetProperty("controlId").GetString(), Is.Not.Empty);
+        Assert.That(saved.GetProperty("version").GetString(), Is.EqualTo("1.0"));
+        Assert.That(saved.GetProperty("persistenceOutcome").GetString(), Is.EqualTo("ConfirmedSaved"));
+        Assert.That(saved.GetProperty("explorerUpdated").GetBoolean(), Is.False);
+        Assert.That(saved.GetProperty("warning").GetString(), Does.Contain("could not verify"));
+
+        var readback = await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["controlId"] = saved.GetProperty("controlId").GetString(),
+            ["version"] = "1.0"
+        });
+        Assert.That(readback.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(readback).GetProperty("identity").GetProperty("Identifier").GetString(),
+            Is.EqualTo("#unrefreshed"));
+
+        await client.DisposeAsync();
+    }
+
+    [Test]
     public async Task StreamableHttpClientDiscoversToolsReadsJsonAndMapsQueryErrors()
     {
         var setup = CreateServices();
@@ -126,7 +173,7 @@ public sealed class DesignerMcpEndpointFixture
         var tools = await client.ListToolsAsync();
         Assert.That(tools.Select(tool => tool.Name), Is.EquivalentTo(new[]
         {
-            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen"
+            "list_application_types", "list_applications", "get_application", "list_controls", "get_control", "create_application", "update_application", "add_screen", "add_control"
         }));
 
         var typeList = await client.CallToolAsync("list_application_types");
@@ -227,6 +274,123 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(exactControlJson.GetProperty("control").GetProperty("version").GetString(), Is.EqualTo("1.9"));
         Assert.That(exactControlJson.GetProperty("identity").GetProperty("Identifier").GetString(), Is.EqualTo("#v19"));
 
+        var controlWriteCount = setup.Controls.Count;
+        var invalidPlaywrightIdentities = new object?[]
+        {
+            new Dictionary<string, object?>(),
+            new Dictionary<string, object?> { ["Identifier"] = null },
+            new Dictionary<string, object?> { ["Identifier"] = string.Empty },
+            new Dictionary<string, object?> { ["Identifier"] = "   " },
+            new Dictionary<string, object?>
+            {
+                ["Identifier"] = "#parent",
+                ["Next"] = new Dictionary<string, object?> { ["Identifier"] = "\t " }
+            }
+        };
+        foreach (var invalidPlaywrightIdentity in invalidPlaywrightIdentities)
+        {
+            var invalidPlaywrightControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+            {
+                ["applicationId"] = setup.Application.ApplicationId,
+                ["screenId"] = setup.Screen.ScreenId,
+                ["controlName"] = "Invalid Playwright locator",
+                ["identity"] = invalidPlaywrightIdentity
+            });
+            Assert.That(invalidPlaywrightControl.IsError, Is.True);
+            Assert.That(GetToolError(invalidPlaywrightControl).GetProperty("code").GetString(),
+                Is.EqualTo("InvalidControlIdentity"));
+            Assert.That(setup.Controls.Count, Is.EqualTo(controlWriteCount));
+        }
+
+        var playwrightControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenId"] = setup.Screen.ScreenId,
+            ["controlName"] = "Playwright Submit",
+            ["identity"] = new Dictionary<string, object?> { ["Identifier"] = "#submit" }
+        });
+        Assert.That(playwrightControl.IsError, Is.Not.True);
+        var playwrightResult = GetStructuredJson(playwrightControl);
+        Assert.That(playwrightResult.GetProperty("version").GetString(), Is.EqualTo("1.0"));
+        Assert.That(playwrightResult.GetProperty("explorerUpdated").GetBoolean(), Is.True);
+        Assert.That(setup.Screen.AvailableControls, Does.Contain(playwrightResult.GetProperty("controlId").GetString()));
+        var playwrightReadback = GetStructuredJson(await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["controlId"] = playwrightResult.GetProperty("controlId").GetString(),
+            ["version"] = "1.0"
+        }));
+        Assert.That(playwrightReadback.GetProperty("control").GetProperty("screenId").GetString(), Is.EqualTo(setup.Screen.ScreenId));
+        Assert.That(playwrightReadback.GetProperty("identity").GetProperty("Identifier").GetString(), Is.EqualTo("#submit"));
+
+        var windowsControlApplication = GetStructuredJson(await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication)),
+            ["applicationName"] = "Windows control target",
+            ["settings"] = new Dictionary<string, object?>
+            {
+                ["ExecutablePath"] = "C:\\Apps\\sample.exe",
+                ["WorkingDirectory"] = "C:\\Apps"
+            }
+        }));
+        var windowsControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = windowsControlApplication.GetProperty("applicationId").GetString(),
+            ["screenId"] = windowsControlApplication.GetProperty("homeScreenId").GetString(),
+            ["controlName"] = "Windows Save",
+            ["identity"] = new Dictionary<string, object?> { ["AutomationId"] = "save-button" }
+        });
+        Assert.That(windowsControl.IsError, Is.Not.True);
+        var windowsResult = GetStructuredJson(windowsControl);
+        var windowsReadback = GetStructuredJson(await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = windowsResult.GetProperty("applicationId").GetString(),
+            ["controlId"] = windowsResult.GetProperty("controlId").GetString(),
+            ["version"] = "1.0"
+        }));
+        Assert.That(windowsReadback.GetProperty("identity").GetProperty("AutomationId").GetString(), Is.EqualTo("save-button"));
+        Assert.That(windowsReadback.GetProperty("control").GetProperty("screenId").GetString(),
+            Is.EqualTo(windowsControlApplication.GetProperty("homeScreenId").GetString()));
+
+        var windowsNameLocator = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = windowsControlApplication.GetProperty("applicationId").GetString(),
+            ["screenId"] = windowsControlApplication.GetProperty("homeScreenId").GetString(),
+            ["controlName"] = "Windows visible name locator",
+            ["identity"] = new Dictionary<string, object?> { ["NameProperty"] = "Save" }
+        });
+        Assert.That(windowsNameLocator.IsError, Is.Not.True);
+        var windowsNameResult = GetStructuredJson(windowsNameLocator);
+        var windowsNameReadback = GetStructuredJson(await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = windowsNameResult.GetProperty("applicationId").GetString(),
+            ["controlId"] = windowsNameResult.GetProperty("controlId").GetString(),
+            ["version"] = "1.0"
+        }));
+        Assert.That(windowsNameReadback.GetProperty("identity").GetProperty("NameProperty").GetString(), Is.EqualTo("Save"));
+
+        var invalidIdentity = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenId"] = setup.Screen.ScreenId,
+            ["controlName"] = "Invalid selector",
+            ["identity"] = new Dictionary<string, object?> { ["Identifier"] = 42 }
+        });
+        Assert.That(invalidIdentity.IsError, Is.True);
+        Assert.That(GetToolError(invalidIdentity).GetProperty("code").GetString(), Is.EqualTo("InvalidControlIdentity"));
+        Assert.That(setup.Controls.Count, Is.EqualTo(controlWriteCount + 3));
+
+        var invalidOwner = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = setup.Application.ApplicationId,
+            ["screenId"] = windowsControlApplication.GetProperty("homeScreenId").GetString(),
+            ["controlName"] = "Wrong application",
+            ["identity"] = new Dictionary<string, object?> { ["Identifier"] = "#wrong" }
+        });
+        Assert.That(invalidOwner.IsError, Is.True);
+        Assert.That(GetToolError(invalidOwner).GetProperty("code").GetString(), Is.EqualTo("ScreenNotInApplication"));
+        Assert.That(setup.Controls.Count, Is.EqualTo(controlWriteCount + 3));
+
         setup.Application.ApplicationName = "After";
         var renamed = await client.CallToolAsync("get_application", new Dictionary<string, object?>
         {
@@ -264,16 +428,16 @@ public sealed class DesignerMcpEndpointFixture
             }
         });
         Assert.That(playwrightCreated.IsError, Is.Not.True);
-        var playwrightResult = GetStructuredJson(playwrightCreated);
-        var playwrightId = playwrightResult.GetProperty("applicationId").GetString();
+        var createdPlaywrightResult = GetStructuredJson(playwrightCreated);
+        var playwrightId = createdPlaywrightResult.GetProperty("applicationId").GetString();
         Assert.That(playwrightId, Is.Not.EqualTo(setup.Application.ApplicationId));
-        Assert.That(playwrightResult.GetProperty("settings").GetProperty("TargetUri").GetString(), Is.EqualTo("https://example.com/store"));
+        Assert.That(createdPlaywrightResult.GetProperty("settings").GetProperty("TargetUri").GetString(), Is.EqualTo("https://example.com/store"));
         var playwrightRead = await client.CallToolAsync("get_application", new Dictionary<string, object?> { ["applicationId"] = playwrightId });
         var playwrightDetail = GetStructuredJson(playwrightRead);
         Assert.That(playwrightDetail.GetProperty("application").GetProperty("supportedPlatforms").GetArrayLength(), Is.EqualTo(3));
         Assert.That(playwrightDetail.GetProperty("screens").GetArrayLength(), Is.EqualTo(1));
         Assert.That(playwrightDetail.GetProperty("screens")[0].GetProperty("name").GetString(), Is.EqualTo("Home"));
-        Assert.That(playwrightDetail.GetProperty("screens")[0].GetProperty("screenId").GetString(), Is.EqualTo(playwrightResult.GetProperty("homeScreenId").GetString()));
+        Assert.That(playwrightDetail.GetProperty("screens")[0].GetProperty("screenId").GetString(), Is.EqualTo(createdPlaywrightResult.GetProperty("homeScreenId").GetString()));
 
         var windowsKey = ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication));
         var windowsCreated = await client.CallToolAsync("create_application", new Dictionary<string, object?>
@@ -290,18 +454,18 @@ public sealed class DesignerMcpEndpointFixture
             }
         });
         Assert.That(windowsCreated.IsError, Is.Not.True);
-        var windowsResult = GetStructuredJson(windowsCreated);
-        Assert.That(windowsResult.GetProperty("applicationId").GetString(), Is.Not.EqualTo(playwrightId));
+        var createdWindowsResult = GetStructuredJson(windowsCreated);
+        Assert.That(createdWindowsResult.GetProperty("applicationId").GetString(), Is.Not.EqualTo(playwrightId));
         var windowsRead = await client.CallToolAsync("get_application", new Dictionary<string, object?>
         {
-            ["applicationId"] = windowsResult.GetProperty("applicationId").GetString()
+            ["applicationId"] = createdWindowsResult.GetProperty("applicationId").GetString()
         });
         var windowsDetail = GetStructuredJson(windowsRead);
         Assert.That(windowsDetail.GetProperty("application").GetProperty("supportedPlatforms").EnumerateArray().Select(value => value.GetString()),
             Is.EquivalentTo(new[] { "WINDOWS" }));
         Assert.That(windowsDetail.GetProperty("settings").GetProperty("ExecutablePath").GetString(), Is.EqualTo("C:\\Program Files\\Demo\\demo.exe"));
         Assert.That(windowsDetail.GetProperty("screens").GetArrayLength(), Is.EqualTo(1));
-        await setup.ExplorerUpdater.Received(2).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
+        await setup.ExplorerUpdater.Received(3).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
 
         var savedCountBeforeRefreshFailure = setup.SavedApplications.Count;
         setup.ExplorerUpdater.AddCreatedApplicationAsync(
@@ -429,7 +593,7 @@ public sealed class DesignerMcpEndpointFixture
         var persistenceError = GetToolError(partialCreate);
         Assert.That(persistenceError.GetProperty("code").GetString(), Is.EqualTo("ApplicationPersistenceFailed"));
         Assert.That(persistenceError.GetProperty("targetId").GetString(), Is.Not.Empty);
-        await setup.ExplorerUpdater.Received(3).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
+        await setup.ExplorerUpdater.Received(4).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
 
         await client.DisposeAsync();
         await endpoint.StopAsync();
@@ -571,6 +735,7 @@ public sealed class DesignerMcpEndpointFixture
         };
 
         var applications = new List<ApplicationDescription> { description };
+        var controls = new List<ControlDescription> { firstControl, latestControl };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
         dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
@@ -588,8 +753,8 @@ public sealed class DesignerMcpEndpointFixture
         });
         dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
             Task.FromResult(applications.SingleOrDefault(item => item.ApplicationId == call.Arg<string>())));
-        dataManager.GetAllVersionsOfControl(application.ApplicationId, "saved-control")
-            .Returns(_ => new[] { firstControl, latestControl });
+        dataManager.GetAllVersionsOfControl(Arg.Any<string>(), Arg.Any<string>()).Returns(call => controls
+            .Where(saved => saved.ApplicationId == call.ArgAt<string>(0) && saved.ControlId == call.ArgAt<string>(1)).ToArray());
 
         var typeProvider = Substitute.For<ITypeProvider>();
         typeProvider.GetKnownTypes().Returns(new List<Type>
@@ -603,7 +768,18 @@ public sealed class DesignerMcpEndpointFixture
         var queryService = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
         var creationService = new ApplicationCreationService(registry, schemaService, dataManager);
         var writeCoordinator = new ApplicationWriteCoordinator();
+        var controlRegistration = new ApplicationControlRegistrationService(dataManager, writeCoordinator);
         var screenCreationService = new ApplicationScreenCreationService(dataManager, writeCoordinator);
+        dataManager.AddControlToScreenAsync(Arg.Any<ControlDescription>(), Arg.Any<string>()).Returns(call =>
+        {
+            var control = call.Arg<ControlDescription>();
+            var owner = applications.Single(item => item.ApplicationId == control.ApplicationId);
+            var targetScreen = owner.Screens.Single(item => item.ScreenId == call.ArgAt<string>(1));
+            if (!targetScreen.AvailableControls.Contains(control.ControlId))
+                targetScreen.AvailableControls.Add(control.ControlId);
+            controls.Add(control);
+            return Task.CompletedTask;
+        });
         var updateService = Substitute.For<IApplicationUpdateService>();
         var explorerUpdater = Substitute.For<IApplicationExplorerUpdater>();
         Func<ApplicationDescription, Task> postCreateCallback = application =>
@@ -612,28 +788,39 @@ public sealed class DesignerMcpEndpointFixture
             explorerUpdater.RefreshUpdatedApplicationAsync(application, revision);
         Func<string, string, Task> postScreenCreateCallback = (applicationId, screenId) =>
             explorerUpdater.RefreshAddedScreenAsync(applicationId, screenId);
-        return new TestServices(registry, schemaService, queryService, creationService, screenCreationService, updateService,
+        Func<string, string, string, Version, Task<bool>> postControlCreateCallback =
+            (applicationId, screenId, controlId, version) =>
+                explorerUpdater.RefreshAddedControlAsync(applicationId, screenId, controlId, version);
+        explorerUpdater.RefreshAddedControlAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Version>())
+            .Returns(Task.FromResult(true));
+        return new TestServices(registry, schemaService, queryService, creationService, screenCreationService,
+            controlRegistration, updateService,
             explorerUpdater, postCreateCallback, postUpdateCallback, postScreenCreateCallback,
-            dataManager, applications, description, screen);
+            postControlCreateCallback, dataManager, applications, controls, description, screen);
     }
 
     private static Task<McpEndpoint> StartEndpoint(McpEndpointOptions options, TestServices setup,
         bool includePostCreateCallback = true) =>
         McpEndpoint.StartAsync(options,
             configureServices: services => services.AddApplicationMcpServices(setup.Registry,
-                setup.SchemaService, setup.QueryService, setup.CreationService, setup.UpdateService, setup.ScreenCreationService),
+                setup.SchemaService, setup.QueryService, setup.CreationService, setup.UpdateService, setup.ScreenCreationService,
+                setup.ControlRegistrationService),
             configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
                 includePostCreateCallback ? setup.PostCreateCallback : null,
                 includePostCreateCallback ? setup.PostUpdateCallback : null,
-                includePostCreateCallback ? setup.PostScreenCreateCallback : null));
+                includePostCreateCallback ? setup.PostScreenCreateCallback : null,
+                includePostCreateCallback ? setup.PostControlCreateCallback : null));
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService,
-        ApplicationScreenCreationService ScreenCreationService, IApplicationUpdateService UpdateService,
+        ApplicationScreenCreationService ScreenCreationService, IApplicationControlRegistrationService ControlRegistrationService,
+        IApplicationUpdateService UpdateService,
         IApplicationExplorerUpdater ExplorerUpdater,
         Func<ApplicationDescription, Task> PostCreateCallback,
         Func<ApplicationDescription, string, Task> PostUpdateCallback,
         Func<string, string, Task> PostScreenCreateCallback,
+        Func<string, string, string, Version, Task<bool>> PostControlCreateCallback,
         IApplicationDataManager DataManager, List<ApplicationDescription> SavedApplications,
+        List<ControlDescription> Controls,
         ApplicationDescription Application, ApplicationScreen Screen);
 }

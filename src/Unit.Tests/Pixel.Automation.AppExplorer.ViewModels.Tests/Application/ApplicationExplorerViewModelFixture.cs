@@ -6,6 +6,7 @@ using Pixel.Automation.Applications;
 using Pixel.Automation.AppExplorer.ViewModels.Application;
 using Pixel.Automation.AppExplorer.ViewModels.Contracts;
 using Pixel.Automation.Core;
+using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Editor.Core;
@@ -588,6 +589,67 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             Assert.That(eventAggregator.ReceivedCalls()
                 .Select(call => call.GetArguments().FirstOrDefault())
                 .OfType<Pixel.Automation.Editor.Notifications.PropertyGridObjectEventArgs>().Count(), Is.EqualTo(notificationsBefore));
+        }
+
+        [Test]
+        public async Task RefreshingControlOnDifferentScreenPreservesActiveEditAndSelection()
+        {
+            var application = CreateApplicationDescription("Selected", "edited-control-app");
+            var homeScreen = new ApplicationScreen("Home");
+            var targetScreen = new ApplicationScreen("Details");
+            application.Screens.Add(homeScreen);
+            application.Screens.Add(targetScreen);
+            ApplicationDescription[] committedApplications = { application };
+            applicationDataManager.GetAllApplications().Returns(_ => committedApplications);
+            applicationDataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
+                Task.FromResult(committedApplications.SingleOrDefault(candidate => candidate.ApplicationId == call.Arg<string>())));
+            var savedControl = new ControlDescription(new MockControlIdentity { Name = "Submit" })
+            {
+                ApplicationId = application.ApplicationId,
+                ControlId = "registered-submit",
+                ControlName = "Submit",
+                Version = new Version(1, 0)
+            };
+            applicationDataManager.GetAllVersionsOfControl(application.ApplicationId, savedControl.ControlId)
+                .Returns(new[] { savedControl });
+
+            var explorer = CreateViewModel();
+            var applicationItem = explorer.Applications.Single(item => item.ApplicationId == application.ApplicationId);
+            applicationItem.ScreenCollection.SetActiveScreen(homeScreen.ScreenName);
+            explorer.SelectedApplication = applicationItem;
+            await explorer.ToggleRename(applicationItem);
+            applicationItem.PendingApplicationName = "pending rename";
+            await explorer.EditApplicationAsync(applicationItem);
+            var propertyGridRequest = eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<PropertyGridObjectEventArgs>().Single(request => !request.IsReadOnly);
+            var propertyGridObject = (MockApplication)propertyGridRequest.ObjectToDisplay;
+            propertyGridObject.ExecutablePath = "C:\\pending-edit.exe";
+            var notificationsBefore = eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<PropertyGridObjectEventArgs>().Count();
+            var committedApplication = CreateApplicationDescription("Selected", application.ApplicationId);
+            committedApplication.Screens.Add(new ApplicationScreen("Home") { ScreenId = homeScreen.ScreenId });
+            var committedTargetScreen = new ApplicationScreen("Details") { ScreenId = targetScreen.ScreenId };
+            committedTargetScreen.AvailableControls.Add(savedControl.ControlId);
+            committedApplication.Screens.Add(committedTargetScreen);
+            committedApplications = new[] { committedApplication };
+
+            var refreshed = await explorer.RefreshAddedControlAsync(application.ApplicationId, targetScreen.ScreenId,
+                savedControl.ControlId, savedControl.Version);
+
+            Assert.That(refreshed, Is.True);
+            Assert.That(explorer.SelectedApplication, Is.SameAs(applicationItem));
+            Assert.That(applicationItem.ScreenCollection.SelectedScreen.ScreenId, Is.EqualTo(homeScreen.ScreenId));
+            Assert.That(applicationItem["Details"].AvailableControls, Does.Contain(savedControl.ControlId));
+            Assert.That(applicationItem.ControlsCollection.Select(control => control.ControlId), Does.Contain(savedControl.ControlId));
+            Assert.That(explorer.CanEdit, Is.True);
+            Assert.That(applicationItem.PendingApplicationName, Is.EqualTo("pending rename"));
+            Assert.That(propertyGridRequest.ObjectToDisplay, Is.SameAs(propertyGridObject));
+            Assert.That(propertyGridObject.ExecutablePath, Is.EqualTo("C:\\pending-edit.exe"));
+            Assert.That(eventAggregator.ReceivedCalls()
+                .Select(call => call.GetArguments().FirstOrDefault())
+                .OfType<PropertyGridObjectEventArgs>().Count(), Is.EqualTo(notificationsBefore));
         }
 
         [Test]

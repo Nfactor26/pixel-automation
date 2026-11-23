@@ -75,6 +75,16 @@ public sealed class McpToolRunner
             return ErrorResult(new ToolErrorResult(screenException.Code, screenException.Message, screenException.TargetId,
                 screenException.ScreenId, screenException.PersistenceOutcome, screenException.TargetId));
         }
+        if (exception is ApplicationControlRegistrationException controlException)
+        {
+            if (controlException.InnerException != null)
+                logger.LogError(controlException.InnerException,
+                    "Control registration failed for application {ApplicationId}, control {ControlId}, version {Version}, with code {ErrorCode}.",
+                    controlException.ApplicationId, controlException.ControlId, controlException.Version, controlException.Code);
+            return ErrorResult(new ToolErrorResult(controlException.Code, controlException.Message,
+                controlException.ControlId, controlException.ScreenId, controlException.PersistenceOutcome,
+                controlException.ApplicationId, controlException.ControlId, controlException.Version));
+        }
         if (exception is ApplicationSchemaException schemaException)
         {
             logger.LogError(schemaException, "Schema generation failed in MCP tool {ToolName} for target {TargetId}.", toolName, targetId);
@@ -116,7 +126,9 @@ public sealed record ToolErrorResult(
     [property: JsonPropertyName("targetId")] string? TargetId,
     [property: JsonPropertyName("screenId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ScreenId = null,
     [property: JsonPropertyName("persistenceOutcome"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PersistenceOutcome = null,
-    [property: JsonPropertyName("applicationId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApplicationId = null);
+    [property: JsonPropertyName("applicationId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApplicationId = null,
+    [property: JsonPropertyName("controlId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ControlId = null,
+    [property: JsonPropertyName("version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Version = null);
 
 public sealed record PageResult<T>(
     [property: JsonPropertyName("items")] IReadOnlyList<T> Items,

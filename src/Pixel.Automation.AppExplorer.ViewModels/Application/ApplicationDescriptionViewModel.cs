@@ -220,6 +220,17 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             this.ControlsCollection.Add(controlDescription);
         }
 
+        /// <summary>Applies one committed control and its owning screen membership without replacing the application model.</summary>
+        public void ApplyCommittedControl(ControlDescriptionViewModel controlDescription, ApplicationScreen committedScreen)
+        {
+            var screen = this.Screens.SingleOrDefault(item => item.ScreenId == committedScreen.ScreenId)
+                ?? throw new InvalidOperationException($"Screen '{committedScreen.ScreenId}' is not present in the application view model.");
+            var committedControlIds = committedScreen.AvailableControls.Distinct(StringComparer.Ordinal).ToArray();
+            screen.AvailableControls.Clear();
+            screen.AvailableControls.AddRange(committedControlIds);
+            ReplaceControl(controlDescription, screen.ScreenName);
+        }
+
         /// <summary>
         /// Remove an existing control from the application
         /// </summary>

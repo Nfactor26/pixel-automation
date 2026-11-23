@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Pixel.Automation.Applications;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Controls;
+using Pixel.Automation.Core.Attributes;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.RunTime.Serialization;
@@ -21,6 +22,7 @@ using System.Threading.Tasks;
 namespace Pixel.Persistence.Services.Client.Tests;
 
 [DataContract]
+[ControlIdentityType(typeof(ReconciliationControlIdentity))]
 public sealed class ReconciliationApplication : Application
 {
     [DataMember(Order = 10)]
@@ -274,6 +276,35 @@ public sealed class ApplicationDataManagerReconciliationFixture
     }
 
     [Test]
+    public async Task RegisteredControlCanBeReadByItsOriginalIdAfterReopeningInventory()
+    {
+        var setup = CreateManager(offline: true);
+        var application = CreateApplication("control-reload");
+        var home = new ApplicationScreen("Home");
+        application.Screens.Add(home);
+        await setup.Manager.AddApplicationAsync(application);
+
+        var control = new ControlDescription(new ReconciliationControlIdentity { Name = "ReloadedButton" })
+        {
+            ControlName = "Reloaded control",
+            Version = new Version(1, 0)
+        };
+        var registration = new ApplicationControlRegistrationService(setup.Manager, setup.WriteCoordinator);
+        var saved = await registration.RegisterAsync(application.ApplicationId, home.ScreenId, control);
+
+        var reopened = CreateManager(offline: true);
+        var reloadedApplication = await reopened.Manager.GetApplicationForReconciliationAsync(application.ApplicationId);
+        var reloadedControl = reopened.Manager.GetAllVersionsOfControl(application.ApplicationId, saved.ControlId)
+            .Single(version => version.Version == new Version(1, 0));
+
+        Assert.That(reloadedApplication!.Screens.Single(screen => screen.ScreenId == home.ScreenId)
+            .AvailableControls, Does.Contain(saved.ControlId));
+        Assert.That(reloadedControl.ControlId, Is.EqualTo(control.ControlId));
+        Assert.That(reloadedControl.ControlName, Is.EqualTo("Reloaded control"));
+        Assert.That(((ReconciliationControlIdentity)reloadedControl.ControlDetails).Name, Is.EqualTo("ReloadedButton"));
+    }
+
+    [Test]
     public async Task ConfirmedRemoteControlSaveWithFailedLocalRepairKeepsAssignedIdsAndReportsUnreadableLocalCopy()
     {
         var serializer = new ToggleWriteSerializer();
@@ -477,7 +508,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
         var repository = Substitute.For<IApplicationRepositoryClient>();
         var controls = Substitute.For<IControlRepositoryClient>();
         var typeProvider = Substitute.For<ITypeProvider>();
-        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(ReconciliationApplication) });
+        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(ReconciliationApplication), typeof(ReconciliationControlIdentity) });
         var fileSystem = new ApplicationFileSystem(settings);
         var coordinator = new ApplicationWriteCoordinator();
         var manager = new ApplicationDataManager(serializer ?? new ToggleWriteSerializer(), typeProvider,

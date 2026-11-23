@@ -2,6 +2,8 @@
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Pixel.Automation.Applications;
+using Pixel.Automation.Core.Controls;
+using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Microsoft.Extensions.Logging;
 using System.Text.Json;
@@ -20,32 +22,38 @@ public sealed class ApplicationMcpTools
     private readonly ApplicationRepositoryQueryService queryService;
     private readonly IApplicationCreationService creationService;
     private readonly IApplicationScreenCreationService screenCreationService;
+    private readonly IApplicationControlRegistrationService controlRegistrationService;
     private readonly IApplicationUpdateService updateService;
     private readonly ApplicationPostCreateCallback? postCreateCallback;
     private readonly ApplicationPostUpdateCallback? postUpdateCallback;
     private readonly ApplicationPostScreenCreateCallback? postScreenCreateCallback;
+    private readonly ApplicationPostControlCreateCallback? postControlCreateCallback;
     private readonly McpToolRunner toolRunner;
     private readonly ILogger<ApplicationMcpTools> logger;
 
     public ApplicationMcpTools(IApplicationTypeRegistry typeRegistry, ApplicationSchemaService schemaService,
         ApplicationRepositoryQueryService queryService, IApplicationCreationService creationService,
         IApplicationUpdateService updateService, IApplicationScreenCreationService screenCreationService,
+        IApplicationControlRegistrationService controlRegistrationService,
         McpToolRunner toolRunner, ILogger<ApplicationMcpTools> logger,
         ApplicationPostCreateCallback? postCreateCallback = null,
         ApplicationPostUpdateCallback? postUpdateCallback = null,
-        ApplicationPostScreenCreateCallback? postScreenCreateCallback = null)
+        ApplicationPostScreenCreateCallback? postScreenCreateCallback = null,
+        ApplicationPostControlCreateCallback? postControlCreateCallback = null)
     {
         this.typeRegistry = typeRegistry;
         this.schemaService = schemaService;
         this.queryService = queryService;
         this.creationService = creationService;
         this.screenCreationService = screenCreationService;
+        this.controlRegistrationService = controlRegistrationService;
         this.updateService = updateService;
         this.toolRunner = toolRunner;
         this.logger = logger;
         this.postCreateCallback = postCreateCallback;
         this.postUpdateCallback = postUpdateCallback;
         this.postScreenCreateCallback = postScreenCreateCallback;
+        this.postControlCreateCallback = postControlCreateCallback;
     }
 
     [McpServerTool(Name = "create_application", UseStructuredContent = true),
@@ -147,6 +155,94 @@ public sealed class ApplicationMcpTools
 
             return new CreatedScreenResult(created.ApplicationId, created.ScreenId, created.ScreenName,
                 created.PersistenceOutcome, explorerUpdated, warning);
+        });
+
+    [McpServerTool(Name = "add_control", UseStructuredContent = true),
+        Description("Register a plugin-defined control identity on an application's screen.")]
+    public Task<CallToolResult> AddControl(
+        [Description("Explicit application ID that owns the control.")] string applicationId,
+        [Description("Explicit screen ID belonging to the application.")] string screenId,
+        [Description("Display name for the registered control.")] string controlName,
+        [Description("Native identity values matching a registered identity schema for the application's plugin.")] JsonElement identity) =>
+        toolRunner.RunAsync("add_control", applicationId, async () =>
+        {
+            if (string.IsNullOrWhiteSpace(applicationId))
+                throw CreateToolError("InvalidApplicationId", "Application ID must not be empty or whitespace.", applicationId);
+            if (string.IsNullOrWhiteSpace(screenId))
+                throw CreateToolError("InvalidScreenId", "Screen ID must not be empty or whitespace.", applicationId);
+            if (string.IsNullOrWhiteSpace(controlName))
+                throw CreateToolError("InvalidControlName", "Control name must not be empty or whitespace.", applicationId);
+
+            var application = queryService.GetApplication(applicationId);
+            if (!application.Screens.Any(screen => string.Equals(screen.ScreenId, screenId, StringComparison.Ordinal)))
+                throw new McpToolException(new ToolErrorResult("ScreenNotInApplication",
+                    $"Screen '{screenId}' does not belong to application '{applicationId}'.", screenId, screenId,
+                    ApplicationId: applicationId));
+
+            var typeKey = application.Application.TypeKey;
+            if (!typeRegistry.TryResolve(typeKey, out _))
+                throw CreateToolError("UnsupportedApplicationType",
+                    $"Application type '{typeKey}' is not installed.", applicationId);
+            var identitySchemas = schemaService.GetControlIdentitySchemas(typeKey);
+            if (identitySchemas.Count == 0)
+                throw CreateToolError("UnsupportedApplicationType",
+                    $"Application type '{typeKey}' does not register a control identity.", applicationId);
+
+            IControlIdentity nativeIdentity;
+            try
+            {
+                nativeIdentity = schemaService.CreateControlIdentity(typeKey, identity);
+            }
+            catch (ArgumentException exception) when (exception.Message.Contains("Unknown or unregistered identity kind", StringComparison.Ordinal))
+            {
+                throw CreateToolError("UnknownIdentityKind", exception.Message, applicationId);
+            }
+            catch (ArgumentException exception) when (exception.Message.Contains("identityType", StringComparison.Ordinal))
+            {
+                throw CreateToolError("IdentityTypeRequired", exception.Message, applicationId);
+            }
+            catch (ApplicationValueConversionException exception)
+            {
+                throw CreateToolError("InvalidControlIdentity", exception.Message, applicationId);
+            }
+            catch (ArgumentException exception)
+            {
+                throw CreateToolError("InvalidControlIdentity", exception.Message, applicationId);
+            }
+
+            var control = new ControlDescription(nativeIdentity)
+            {
+                ControlName = controlName,
+                Version = new Version(1, 0)
+            };
+            var registered = await controlRegistrationService.RegisterAsync(applicationId, screenId, control)
+                .ConfigureAwait(false);
+
+            bool? explorerUpdated = postControlCreateCallback == null ? null : false;
+            var warning = registered.Warning;
+            if (postControlCreateCallback != null)
+            {
+                try
+                {
+                    explorerUpdated = await postControlCreateCallback(applicationId, screenId,
+                        registered.ControlId, registered.Version).ConfigureAwait(false);
+                    if (explorerUpdated != true)
+                        warning = AppendWarning(warning,
+                            $"Control '{registered.ControlId}' version '{registered.Version}' was saved, but Designer could not verify the committed control and screen membership for its explorer. Read the control by ID before retrying.");
+                }
+                catch (Exception exception)
+                {
+                    explorerUpdated = false;
+                    warning = AppendWarning(warning,
+                        $"Control '{registered.ControlId}' version '{registered.Version}' was saved, but the Designer explorer could not refresh. Read control '{registered.ControlId}' before retrying.");
+                    logger.LogError(exception,
+                        "Post-control callback failed after control {ControlId} version {Version} was saved on screen {ScreenId} of application {ApplicationId}.",
+                        registered.ControlId, registered.Version, screenId, applicationId);
+                }
+            }
+
+            return new RegisteredControlResult(registered.ApplicationId, registered.ScreenId, registered.ControlId,
+                registered.Version.ToString(), registered.PersistenceOutcome, explorerUpdated, warning);
         });
 
     [McpServerTool(Name = "list_application_types", UseStructuredContent = true),

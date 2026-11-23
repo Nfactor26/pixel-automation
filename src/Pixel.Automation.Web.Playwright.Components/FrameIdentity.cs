@@ -12,6 +12,7 @@ public class FrameIdentity : NotifyPropertyChanged
     /// Identifier used to search for the control i.e. name of control if FindByStrategy is name,etc.
     /// </summary>
     [DataMember(IsRequired = true, Order = 20)]
+    [Required]
     [Display(Name = "Identifier", GroupName = "Configuration", Order = 20, Description = "Identifier used to search for the control")]
     public virtual string Identifier
     {
