@@ -20,7 +20,12 @@ namespace Pixel.Automation.RunTime.Serialization
         {
             if(File.Exists(path))
             {
-                var jsonContent = File.ReadAllText(path);
+                string jsonContent;
+                using (var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var streamReader = new StreamReader(fileStream))
+                {
+                    jsonContent = streamReader.ReadToEnd();
+                }
                 return DeserializeContent<T>(jsonContent, knownTypes);
             }
             throw new FileNotFoundException($"File {path} doesn't exist");

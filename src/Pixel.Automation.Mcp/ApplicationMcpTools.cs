@@ -193,13 +193,16 @@ public sealed class ApplicationMcpTools
             {
                 nativeIdentity = schemaService.CreateControlIdentity(typeKey, identity);
             }
-            catch (ArgumentException exception) when (exception.Message.Contains("Unknown or unregistered identity kind", StringComparison.Ordinal))
+            catch (ControlIdentitySelectionException exception)
             {
-                throw CreateToolError("UnknownIdentityKind", exception.Message, applicationId);
-            }
-            catch (ArgumentException exception) when (exception.Message.Contains("identityType", StringComparison.Ordinal))
-            {
-                throw CreateToolError("IdentityTypeRequired", exception.Message, applicationId);
+                var errorCode = exception.Reason switch
+                {
+                    ControlIdentitySelectionFailureReason.IdentityTypeRequired => "IdentityTypeRequired",
+                    ControlIdentitySelectionFailureReason.UnknownIdentityKind => "UnknownIdentityKind",
+                    ControlIdentitySelectionFailureReason.InvalidDiscriminatorValue => "InvalidControlIdentity",
+                    _ => "InvalidControlIdentity"
+                };
+                throw CreateToolError(errorCode, exception.Message, applicationId);
             }
             catch (ApplicationValueConversionException exception)
             {

@@ -27,6 +27,29 @@ namespace Pixel.Automation.Applications;
 /// <summary>Pairs a registered control identity type with the JSON input it accepts.</summary>
 public sealed record ControlIdentitySchema(Type IdentityType, JsonElement Schema);
 
+/// <summary>Describes why an input identity discriminator could not select a registered identity.</summary>
+public enum ControlIdentitySelectionFailureReason
+{
+    /// <summary>The discriminator was omitted while multiple identities are registered.</summary>
+    IdentityTypeRequired,
+    /// <summary>The discriminator string does not identify a registered identity.</summary>
+    UnknownIdentityKind,
+    /// <summary>The discriminator was supplied with a value that is not a string.</summary>
+    InvalidDiscriminatorValue
+}
+
+/// <summary>Reports a typed identity selection failure without requiring callers to inspect message text.</summary>
+public sealed class ControlIdentitySelectionException : Exception
+{
+    public ControlIdentitySelectionFailureReason Reason { get; }
+
+    public ControlIdentitySelectionException(ControlIdentitySelectionFailureReason reason, string message)
+        : base(message)
+    {
+        Reason = reason;
+    }
+}
+
 public sealed class ApplicationSchemaException : Exception
 {
     public Type RequestedType { get; }
@@ -201,6 +224,7 @@ public sealed class ApplicationSchemaService
             if (applicationName != null)
                 values[nameof(IApplication.ApplicationName)] = applicationName;
 
+            ValidateRegularExpressionAttributes(applicationType, values);
             ValidateInput(GetApplicationSettingsSchemaToken(typeKey, includeDefaults: false), values);
             var instance = CreateInstance(applicationType);
             ApplyValues(applicationType, instance, values, applicationRoot: true, Array.Empty<Type>());
@@ -234,6 +258,7 @@ public sealed class ApplicationSchemaService
                 if (values.Property(nameof(IApplication.ApplicationName), StringComparison.Ordinal) != null)
                     throw new JsonSerializationException("ApplicationName is supplied separately and cannot be included in settings.");
 
+                ValidateRegularExpressionAttributes(applicationType, values);
                 var patchSchema = GetApplicationSettingsSchemaToken(typeKey, includeDefaults: false);
                 patchSchema.Remove("required");
                 ValidateInput(patchSchema, values);
@@ -259,6 +284,9 @@ public sealed class ApplicationSchemaService
     public IControlIdentity CreateControlIdentity(string applicationTypeKey, JsonElement values)
     {
         var applicationType = typeRegistry.Resolve(applicationTypeKey).ApplicationType;
+        if (values.ValueKind != JsonValueKind.Object)
+            throw new ControlIdentitySelectionException(ControlIdentitySelectionFailureReason.InvalidDiscriminatorValue,
+                "Control identity input must be a JSON object.");
         try
         {
             ValidateNoDuplicateProperties(values);
@@ -269,17 +297,24 @@ public sealed class ApplicationSchemaService
         }
 
         var identityTypes = GetRegisteredIdentityTypes(applicationType);
-        var discriminator = values.ValueKind == JsonValueKind.Object
-            && values.TryGetProperty(IdentityKindProperty, out var identityKind)
-            && identityKind.ValueKind == JsonValueKind.String
-                ? identityKind.GetString()
-                : null;
-        var identityType = discriminator == null && identityTypes.Length == 1 ? identityTypes[0]
-            : identityTypes.SingleOrDefault(type => ApplicationTypeRegistry.GetTypeKey(type) == discriminator);
+        var hasDiscriminator = values.TryGetProperty(IdentityKindProperty, out var identityKind);
+        Type? identityType;
+        if (!hasDiscriminator)
+        {
+            if (identityTypes.Length == 1) return CreateControlIdentity(applicationTypeKey, identityTypes[0], values);
+            throw new ControlIdentitySelectionException(ControlIdentitySelectionFailureReason.IdentityTypeRequired,
+                $"Property '{IdentityKindProperty}' is required when application '{applicationType.FullName}' has multiple identity types.");
+        }
+
+        if (identityKind.ValueKind != JsonValueKind.String)
+            throw new ControlIdentitySelectionException(ControlIdentitySelectionFailureReason.InvalidDiscriminatorValue,
+                $"Property '{IdentityKindProperty}' must be a registered identity type key string.");
+
+        var discriminator = identityKind.GetString();
+        identityType = identityTypes.SingleOrDefault(type => ApplicationTypeRegistry.GetTypeKey(type) == discriminator);
         if (identityType == null)
-            throw new ArgumentException(discriminator == null
-                ? $"Property '{IdentityKindProperty}' is required when application '{applicationType.FullName}' has multiple identity types."
-                : $"Unknown or unregistered identity kind '{discriminator}' for application '{applicationType.FullName}'.", nameof(values));
+            throw new ControlIdentitySelectionException(ControlIdentitySelectionFailureReason.UnknownIdentityKind,
+                $"Unknown or unregistered identity kind '{discriminator}' for application '{applicationType.FullName}'.");
         return CreateControlIdentity(applicationTypeKey, identityType, values);
     }
 
@@ -298,6 +333,7 @@ public sealed class ApplicationSchemaService
         {
             ValidateNoDuplicateProperties(values);
             var input = ParseObject(values, identityType, registeredTypes);
+            ValidateRegularExpressionAttributes(identityType, StripIdentityKind(input));
             ValidateIdentityInput(applicationType, identityType, input, registeredTypes);
             var identity = (IControlIdentity)CreateInstance(identityType);
             ApplyValues(identityType, identity, StripIdentityKind(input), applicationRoot: false, registeredTypes);
@@ -342,29 +378,38 @@ public sealed class ApplicationSchemaService
                 .OfType<RegularExpressionAttribute>().FirstOrDefault();
             var descriptionAttribute = property.AttributeProvider?.GetAttributes(typeof(DescriptionAttribute), inherit: true)
                 .OfType<DescriptionAttribute>().FirstOrDefault();
-            var clrProperty = type.GetProperty(property.UnderlyingName ?? property.PropertyName ?? string.Empty,
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                ?? type.GetProperty(property.PropertyName ?? string.Empty, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var clrProperty = ResolveClrProperty(type, property);
+            var nullability = GetNullabilityInfo(clrProperty);
             var allowsNullValue = !property.PropertyType!.IsValueType
                 || Nullable.GetUnderlyingType(property.PropertyType) != null;
             var explicitJsonAllowsNull = allowsNullValue && property.AttributeProvider?.GetAttributes(typeof(JsonPropertyAttribute), inherit: true)
                 .OfType<JsonPropertyAttribute>().Any(attribute => attribute.Required == Required.AllowNull) == true;
-            var explicitDisallowNull = HasDisallowNullAnnotation(clrProperty);
-            var inferredWriteDisallowsNull = !explicitJsonAllowsNull && clrProperty != null
-                && new NullabilityInfoContext().Create(clrProperty).WriteState == NullabilityState.NotNull;
+            var propertyAllowsNull = AllowsNullInput(property, requiredAttribute, clrProperty, nullability,
+                explicitJsonAllowsNull);
             var propertyDefault = defaults == null ? null : property.ValueProvider?.GetValue(defaults);
             var hasDefault = context.IncludeDefaults && defaults != null;
-            var nullability = GetNullabilityInfo(type, property);
             var propertySchema = BuildTypeSchema(property.PropertyType!, propertyDefault, hasDefault, context,
                 nullability, GetPropertyConverter(property), GetPropertyItemConverter(property),
-                requiredAttribute == null && !explicitDisallowNull && (explicitJsonAllowsNull
-                    || !inferredWriteDisallowsNull && AllowsNull(property.PropertyType!, nullability, property)));
+                propertyAllowsNull);
             if (descriptionAttribute != null)
                 propertySchema["description"] ??= descriptionAttribute.Description;
             if (regularExpressionAttribute != null)
             {
-                propertySchema["pattern"] = regularExpressionAttribute.Pattern;
-                propertySchema["description"] ??= regularExpressionAttribute.ErrorMessage ?? "Value must match the supported format.";
+                if (TryCreateJsonSchemaRegexTranslation(regularExpressionAttribute.Pattern, out var translatedPattern, out var limitation))
+                {
+                    propertySchema = AddRegularExpressionConstraint(propertySchema, translatedPattern,
+                        allowNull: propertyAllowsNull,
+                        allowEmpty: requiredAttribute == null || requiredAttribute.AllowEmptyStrings);
+                    propertySchema["description"] ??= regularExpressionAttribute.ErrorMessage ?? "Value must match the supported format.";
+                }
+                else
+                {
+                    var validationNote = $"Validated by .NET RegularExpressionAttribute on the server; no portable JSON Schema pattern is published. {limitation}";
+                    var existingDescription = propertySchema["description"]?.Value<string>();
+                    propertySchema["description"] = string.IsNullOrWhiteSpace(existingDescription)
+                        ? validationNote
+                        : $"{existingDescription} {validationNote}";
+                }
             }
             if (requiredAttribute != null)
             {
@@ -454,6 +499,139 @@ public sealed class ApplicationSchemaService
         }
         allOf.Add(new JObject { ["pattern"] = pattern });
     }
+
+    private static JObject AddRegularExpressionConstraint(JObject schema, string pattern, bool allowNull, bool allowEmpty)
+    {
+        var alternatives = new JArray
+        {
+            new JObject
+            {
+                ["type"] = "string",
+                ["pattern"] = pattern
+            }
+        };
+        if (allowEmpty)
+            alternatives.Add(new JObject { ["type"] = "string", ["enum"] = new JArray(string.Empty) });
+        if (allowNull)
+            alternatives.Add(new JObject { ["type"] = "null" });
+
+        return new JObject
+        {
+            ["allOf"] = new JArray(
+                schema,
+                new JObject { ["anyOf"] = alternatives })
+        };
+    }
+
+    private static bool TryCreateJsonSchemaRegexTranslation(string pattern, out string translatedPattern, out string limitation)
+    {
+        try
+        {
+            _ = new Regex(pattern);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidOperationException($"RegularExpressionAttribute pattern '{pattern}' is invalid.", exception);
+        }
+
+        var expression = pattern;
+        const string absoluteEndAssertion = "$(?![\\s\\S])";
+        if (expression.EndsWith(absoluteEndAssertion, StringComparison.Ordinal))
+            expression = expression[..^absoluteEndAssertion.Length] + "$";
+
+        var inCharacterClass = false;
+        var escaped = false;
+        var hasAlternation = false;
+        var unsupportedReason = "the pattern is outside the portable subset (ASCII literals, positive character classes, and ordinary quantifiers).";
+        for (var index = 0; index < expression.Length; index++)
+        {
+            var current = expression[index];
+            if (current > 0x7f)
+            {
+                translatedPattern = string.Empty;
+                limitation = unsupportedReason;
+                return false;
+            }
+
+            if (escaped)
+            {
+                if (current is not ('.' or '^' or '$' or '|' or '?' or '*' or '+' or '(' or ')' or '[' or ']' or '{' or '}' or '\\' or '-'))
+                {
+                    translatedPattern = string.Empty;
+                    limitation = $"The .NET escape '\\{current}' is not in the portable subset.";
+                    return false;
+                }
+                escaped = false;
+                continue;
+            }
+
+            if (current == '\\')
+            {
+                escaped = true;
+                continue;
+            }
+
+            if (inCharacterClass)
+            {
+                if (current == '^' || current == '.' || current == '[')
+                {
+                    translatedPattern = string.Empty;
+                    limitation = "Negated and nested character classes are not in the portable subset.";
+                    return false;
+                }
+                if (current == ']') inCharacterClass = false;
+                continue;
+            }
+
+            if (current == '[')
+            {
+                inCharacterClass = true;
+                continue;
+            }
+
+            if (current == '.' || current == ']' || current == '^' && index != 0
+                || current == '$' && index != expression.Length - 1)
+            {
+                translatedPattern = string.Empty;
+                limitation = "Anchors, unmatched brackets and dot matching are limited to the portable subset.";
+                return false;
+            }
+
+            if (current == '|') hasAlternation = true;
+            if (current == '?' && index > 0 && expression[index - 1] is '*' or '+' or '?' or '}')
+            {
+                translatedPattern = string.Empty;
+                limitation = "Lazy quantifiers are server-only because DataAnnotations observes the first .NET match.";
+                return false;
+            }
+            if (current == '(' && index + 1 < expression.Length && expression[index + 1] == '?')
+            {
+                if (index + 2 >= expression.Length || expression[index + 2] != ':')
+                {
+                    translatedPattern = string.Empty;
+                    limitation = "Lookarounds and .NET-specific group constructs are not in the portable subset.";
+                    return false;
+                }
+                index += 2;
+            }
+        }
+
+        if (hasAlternation && !IsAnchoredGroupedAlternation(expression))
+        {
+            translatedPattern = string.Empty;
+            limitation = "Unanchored alternation can select different matches in DataAnnotations and JSON Schema validators.";
+            return false;
+        }
+
+        translatedPattern = $"^(?:{pattern})(?![\\s\\S])";
+        limitation = string.Empty;
+        return true;
+    }
+
+    private static bool IsAnchoredGroupedAlternation(string pattern) =>
+        (pattern.StartsWith("^(?:", StringComparison.Ordinal) || pattern.StartsWith("^(", StringComparison.Ordinal))
+        && (pattern.EndsWith(")$", StringComparison.Ordinal)
+            || pattern.EndsWith(")$(?![\\s\\S])", StringComparison.Ordinal));
 
     private JObject BuildTypeSchema(Type declaredType, object? defaults, bool hasDefault, SchemaContext context,
         NullabilityInfo? nullability = null, JsonConverter? converter = null, JsonConverter? itemConverter = null, bool? allowNull = null)
@@ -651,6 +829,28 @@ public sealed class ApplicationSchemaService
         ValidateInput(schema, values);
     }
 
+    private void ValidateRegularExpressionAttributes(Type objectType, JObject values, string path = "$")
+    {
+        var contract = GetObjectContract(objectType);
+        foreach (var input in values.Properties())
+        {
+            var property = contract.Properties.FirstOrDefault(candidate => candidate.PropertyName == input.Name
+                && IsWritablePersistedProperty(candidate));
+            if (property == null) continue;
+
+            var propertyType = property.PropertyType!;
+            var regularExpression = property.AttributeProvider?.GetAttributes(typeof(RegularExpressionAttribute), inherit: true)
+                .OfType<RegularExpressionAttribute>().FirstOrDefault();
+            if (regularExpression != null && propertyType == typeof(string)
+                && (input.Value.Type is JTokenType.String or JTokenType.Null)
+                && !regularExpression.IsValid(input.Value.Type == JTokenType.Null ? null : input.Value.Value<string>()))
+            {
+                throw new JsonSerializationException($"Value at '{path}.{input.Name}' does not satisfy its RegularExpressionAttribute.");
+            }
+
+        }
+    }
+
     private static JObject StripIdentityKind(JObject values)
     {
         var copy = (JObject)values.DeepClone();
@@ -692,12 +892,32 @@ public sealed class ApplicationSchemaService
         return nullability?.ReadState != NullabilityState.NotNull;
     }
 
+    private static bool AllowsNullInput(JsonProperty property, RequiredAttribute? requiredAttribute,
+        PropertyInfo? clrProperty, NullabilityInfo? nullability, bool explicitlyAllowsJsonNull)
+    {
+        if (requiredAttribute != null || HasDisallowNullAnnotation(clrProperty)) return false;
+        if (explicitlyAllowsJsonNull) return true;
+
+        var inferredWriteDisallowsNull = clrProperty != null
+            && nullability?.WriteState == NullabilityState.NotNull;
+
+        return !inferredWriteDisallowsNull && AllowsNull(property.PropertyType!, nullability, property);
+    }
+
     private static bool HasDisallowNullAnnotation(PropertyInfo? property)
     {
         if (property == null) return false;
         return property.IsDefined(typeof(DisallowNullAttribute), inherit: true)
             || property.SetMethod?.GetParameters().Any(parameter =>
                 parameter.IsDefined(typeof(DisallowNullAttribute), inherit: true)) == true;
+    }
+
+    private static PropertyInfo? ResolveClrProperty(Type declaringType, JsonProperty property)
+    {
+        var propertyName = property.UnderlyingName ?? property.PropertyName ?? string.Empty;
+        return declaringType.GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            ?? declaringType.GetProperty(property.PropertyName ?? string.Empty,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     }
 
     private static void RemoveInvalidDefaults(JObject rootSchema)
@@ -882,7 +1102,9 @@ public sealed class ApplicationSchemaService
                 type = selectedType;
             }
 
-            return ParseObject(value, type, identityTypes);
+            var nestedValues = ParseObject(value, type, identityTypes);
+            ValidateRegularExpressionAttributes(type, nestedValues);
+            return nestedValues;
         }
 
         return ToNewtonsoftToken(value);
@@ -1256,12 +1478,8 @@ public sealed class ApplicationSchemaService
     private static Exception Unwrap(Exception exception) => exception is TargetInvocationException { InnerException: not null } invocation
         ? invocation.InnerException! : exception;
 
-    private static NullabilityInfo? GetNullabilityInfo(Type declaringType, JsonProperty property)
-    {
-        var member = declaringType.GetProperty(property.UnderlyingName ?? property.PropertyName ?? string.Empty,
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        return member == null ? null : new NullabilityInfoContext().Create(member);
-    }
+    private static NullabilityInfo? GetNullabilityInfo(PropertyInfo? property) =>
+        property == null ? null : new NullabilityInfoContext().Create(property);
 
     private sealed class SchemaContext(IReadOnlyList<Type> identityTypes, bool includeDefaults)
     {

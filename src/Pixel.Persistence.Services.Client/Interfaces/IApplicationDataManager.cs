@@ -19,6 +19,13 @@ namespace Pixel.Persistence.Services.Client
         /// <returns></returns>
         IEnumerable<ApplicationDescription> GetAllApplications();
 
+#nullable enable
+        /// <summary>Reads one committed local application without enumerating the inventory.</summary>
+        /// <param name="applicationId">The path-safe application ID to read.</param>
+        /// <returns>The matching saved application, or null when it is not present.</returns>
+        ApplicationDescription? GetSavedApplication(string applicationId);
+#nullable disable
+
 
         /// <summary>
         /// Download most recent version of application and controls

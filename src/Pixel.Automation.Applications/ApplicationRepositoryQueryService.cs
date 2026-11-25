@@ -114,7 +114,7 @@ public sealed class ApplicationRepositoryQueryService
     /// <returns>The application summary, settings and screen summaries.</returns>
     public ApplicationDetail GetApplication(string applicationId)
     {
-        var application = FindApplication(LoadApplications(), applicationId);
+        var application = GetCommittedApplication(applicationId);
         var summary = ToSummary(application);
         if (!typeRegistry.TryResolve(summary.TypeKey, out var typeInfo)
             || application.ApplicationDetails == null
@@ -203,8 +203,7 @@ public sealed class ApplicationRepositoryQueryService
     /// <returns>The requested revision summary and its detached identity.</returns>
     public ControlDetail GetControl(string applicationId, string controlId, Version? exactVersion = null)
     {
-        var applications = LoadApplications();
-        var application = FindApplication(applications, applicationId);
+        var application = GetCommittedApplication(applicationId);
         var screenMemberships = application.Screens.Where(screen => screen.AvailableControls.Contains(controlId, StringComparer.Ordinal))
             .DistinctBy(screen => screen.ScreenId, StringComparer.Ordinal)
             .OrderBy(screen => screen.ScreenId, StringComparer.Ordinal).ToArray();
@@ -246,6 +245,23 @@ public sealed class ApplicationRepositoryQueryService
     }
 
     private ApplicationDescription[] LoadApplications() => dataManager.GetAllApplications().ToArray();
+
+    private ApplicationDescription GetCommittedApplication(string applicationId)
+    {
+        if (string.IsNullOrWhiteSpace(applicationId) || applicationId is "." or ".."
+            || Path.GetFileName(applicationId) != applicationId)
+            throw UnknownApplication(applicationId);
+
+        var application = dataManager.GetSavedApplication(applicationId);
+
+        return application != null && !application.IsDeleted
+            ? application
+            : throw UnknownApplication(applicationId);
+    }
+
+    private static RepositoryQueryException UnknownApplication(string applicationId) =>
+        new(RepositoryQueryErrorCode.UnknownApplication, applicationId,
+            $"Application '{applicationId}' was not found.");
 
     private static ApplicationDescription FindApplication(IEnumerable<ApplicationDescription> applications, string applicationId)
     {

@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Pixel.Persistence.Services.Client.Tests;
@@ -220,6 +221,151 @@ public sealed class ApplicationDataManagerReconciliationFixture
         Assert.That(applications.Select(application => application.ApplicationId), Is.EqualTo(new[] { healthyApplication.ApplicationId }));
         Assert.That(Directory.Exists(Path.Combine(setup.Settings.ApplicationDirectory, failedApplication.ApplicationId)), Is.True);
         Assert.That(File.Exists(ApplicationPath(setup.Settings, failedApplication.ApplicationId)), Is.False);
+    }
+
+    [Test]
+    public async Task FailedApplicationReplacementPreservesThePreviousDocument()
+    {
+        using var serializer = new PartialWriteSerializer();
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("committed application");
+        await setup.Manager.AddApplicationAsync(application);
+        var applicationFile = ApplicationPath(setup.Settings, application.ApplicationId);
+        var originalBytes = File.ReadAllBytes(applicationFile);
+
+        application.ApplicationName = "replacement application";
+        serializer.FailNextWrite = true;
+        Assert.Throws<IOException>(() => setup.Manager.SaveApplicationToDisk(application));
+
+        Assert.That(File.ReadAllBytes(applicationFile), Is.EqualTo(originalBytes));
+        Assert.That(Directory.EnumerateFiles(Path.GetDirectoryName(applicationFile)!, "*.tmp"), Is.Empty);
+        var savedApplication = setup.Manager.GetAllApplications().Single();
+        Assert.That(savedApplication.ApplicationName, Is.EqualTo("committed application"));
+    }
+
+    [Test]
+    public async Task FailedControlReplacementPreservesThePreviousRevision()
+    {
+        using var serializer = new PartialWriteSerializer();
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("control replacement");
+        var control = CreateControl(application.ApplicationId, "committed control");
+        await setup.Manager.UpdateControlAsync(control);
+        var controlFile = ControlPath(setup.Settings, control);
+        var originalBytes = File.ReadAllBytes(controlFile);
+
+        control.ControlName = "replacement control";
+        serializer.FailNextWrite = true;
+        Assert.ThrowsAsync<IOException>(async () => await setup.Manager.UpdateControlAsync(control));
+
+        Assert.That(File.ReadAllBytes(controlFile), Is.EqualTo(originalBytes));
+        Assert.That(Directory.EnumerateFiles(Path.GetDirectoryName(controlFile)!, "*.tmp"), Is.Empty);
+        var savedControl = setup.Manager.GetAllVersionsOfControl(application.ApplicationId, control.ControlId).Single();
+        Assert.That(savedControl.ControlName, Is.EqualTo("committed control"));
+
+        await setup.Manager.UpdateControlAsync(control);
+        var replacementControl = setup.Manager.GetAllVersionsOfControl(application.ApplicationId, control.ControlId).Single();
+        Assert.That(replacementControl.ControlName, Is.EqualTo("replacement control"));
+    }
+
+    [Test]
+    public async Task FailedFirstApplicationSaveLeavesNoDiscoverableDocument()
+    {
+        using var serializer = new PartialWriteSerializer { FailNextWrite = true };
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("first application save");
+        var applicationDirectory = Path.Combine(setup.Settings.ApplicationDirectory, application.ApplicationId);
+
+        Assert.ThrowsAsync<IOException>(async () => await setup.Manager.AddApplicationAsync(application));
+
+        Assert.That(File.Exists(ApplicationPath(setup.Settings, application.ApplicationId)), Is.False);
+        Assert.That(Directory.EnumerateFiles(applicationDirectory, "*.tmp", SearchOption.AllDirectories), Is.Empty);
+        Assert.That(setup.Manager.GetAllApplications(), Is.Empty);
+    }
+
+    [Test]
+    public async Task FailedFirstControlSaveLeavesNoDiscoverableRevision()
+    {
+        using var serializer = new PartialWriteSerializer { FailNextWrite = true };
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("first control save");
+        var control = CreateControl(application.ApplicationId, "first control");
+        var controlDirectory = Path.Combine(setup.Settings.ApplicationDirectory, application.ApplicationId,
+            Constants.ControlsDirectory, control.ControlId);
+
+        Assert.ThrowsAsync<IOException>(async () => await setup.Manager.UpdateControlAsync(control));
+
+        Assert.That(File.Exists(ControlPath(setup.Settings, control)), Is.False);
+        Assert.That(Directory.EnumerateFiles(controlDirectory, "*.tmp", SearchOption.AllDirectories), Is.Empty);
+        Assert.That(setup.Manager.GetAllVersionsOfControl(application.ApplicationId, control.ControlId), Is.Empty);
+    }
+
+    [Test]
+    public async Task ReaderSeesCommittedApplicationDuringReplacementSerialization()
+    {
+        using var serializer = new PartialWriteSerializer();
+        var setup = CreateManager(offline: true, serializer);
+        var application = CreateApplication("committed before pause");
+        await setup.Manager.AddApplicationAsync(application);
+
+        application.ApplicationName = "published after pause";
+        serializer.PauseNextWrite = true;
+        var saveTask = Task.Run(() => setup.Manager.SaveApplicationToDisk(application));
+        ApplicationDescription? visibleDuringSerialization = null;
+        Exception? readFailure = null;
+        try
+        {
+            Assert.That(serializer.SerializationPaused.Wait(TimeSpan.FromSeconds(5)), Is.True,
+                "Replacement serialization should reach its deterministic pause point.");
+            try
+            {
+                visibleDuringSerialization = setup.Manager.GetAllApplications().Single();
+            }
+            catch (Exception exception)
+            {
+                readFailure = exception;
+            }
+        }
+        finally
+        {
+            serializer.ResumeSerialization.Set();
+            await saveTask;
+        }
+
+        Assert.That(readFailure, Is.Null, "The reader should continue to read the old committed document while serialization is paused.");
+        Assert.That(visibleDuringSerialization!.ApplicationName, Is.EqualTo("committed before pause"));
+        var savedApplication = setup.Manager.GetAllApplications().Single();
+        Assert.That(savedApplication.ApplicationName, Is.EqualTo("published after pause"));
+    }
+
+    [Test]
+    public async Task OpenReaderKeepsOriginalApplicationReadableDuringAtomicReplacement()
+    {
+        if (!OperatingSystem.IsWindows())
+            Assert.Ignore("The open-handle atomic replacement regression is Windows-specific.");
+
+        var setup = CreateManager(offline: true);
+        var application = CreateApplication("committed before replacement");
+        await setup.Manager.AddApplicationAsync(application);
+        var applicationFile = ApplicationPath(setup.Settings, application.ApplicationId);
+
+        using var fileStream = new FileStream(applicationFile, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete);
+        using var streamReader = new StreamReader(fileStream, System.Text.Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true);
+
+        application.ApplicationName = "published replacement";
+        setup.Manager.SaveApplicationToDisk(application);
+
+        fileStream.Position = 0;
+        var originalJson = streamReader.ReadToEnd();
+        var originalDocument = new JsonSerializer().DeserializeContent<ApplicationDescription>(originalJson,
+            new List<Type> { typeof(ReconciliationApplication) });
+        var replacementDocument = new JsonSerializer().Deserialize<ApplicationDescription>(applicationFile,
+            new List<Type> { typeof(ReconciliationApplication) });
+
+        Assert.That(originalDocument.ApplicationName, Is.EqualTo("committed before replacement"));
+        Assert.That(replacementDocument.ApplicationName, Is.EqualTo("published replacement"));
     }
 
     [Test]
@@ -496,7 +642,7 @@ public sealed class ApplicationDataManagerReconciliationFixture
         }
     }
 
-    private ManagerSetup CreateManager(bool offline, ToggleWriteSerializer? serializer = null)
+    private ManagerSetup CreateManager(bool offline, ISerializer? serializer = null)
     {
         var settings = new ApplicationSettings
         {
@@ -524,6 +670,21 @@ public sealed class ApplicationDataManagerReconciliationFixture
 
     private static string ApplicationPath(ApplicationSettings settings, string id) =>
         Path.Combine(settings.ApplicationDirectory, id, $"{id}.app");
+
+    private static ControlDescription CreateControl(string applicationId, string controlName)
+    {
+        var identity = new ReconciliationControlIdentity { ApplicationId = applicationId, Name = "SaveButton" };
+        return new ControlDescription(identity)
+        {
+            ApplicationId = applicationId,
+            ControlName = controlName,
+            Version = new Version(1, 0)
+        };
+    }
+
+    private static string ControlPath(ApplicationSettings settings, ControlDescription control) =>
+        Path.Combine(settings.ApplicationDirectory, control.ApplicationId, Constants.ControlsDirectory, control.ControlId,
+            control.Version.ToString(), $"{control.ControlId}.dat");
 
     private static void WriteApplicationFile(ApplicationSettings settings, string id, string contents)
     {
@@ -561,6 +722,53 @@ public sealed class ApplicationDataManagerReconciliationFixture
         public string Serialize<T>(T model, List<Type>? knownTypes = null) => inner.Serialize(model, knownTypes);
         public T Deserialize<T>(string path, List<Type>? knownTypes = null) where T : new() => inner.Deserialize<T>(path, knownTypes);
         public T DeserializeContent<T>(string content, List<Type>? knownTypes = null) where T : new() => inner.DeserializeContent<T>(content, knownTypes);
+    }
+
+    private sealed class PartialWriteSerializer : ISerializer, IDisposable
+    {
+        private readonly JsonSerializer inner = new();
+
+        public bool FailNextWrite { get; set; }
+        public bool PauseNextWrite { get; set; }
+        public ManualResetEventSlim SerializationPaused { get; } = new(false);
+        public ManualResetEventSlim ResumeSerialization { get; } = new(false);
+
+        public void Serialize<T>(string path, T model, List<Type>? knownTypes = null)
+        {
+            var serialized = inner.Serialize(model, knownTypes);
+            var partialLength = Math.Max(1, serialized.Length / 2);
+            if (FailNextWrite)
+            {
+                FailNextWrite = false;
+                File.WriteAllText(path, serialized[..partialLength]);
+                throw new IOException("Synthetic failure after partial serialization output.");
+            }
+
+            if (PauseNextWrite)
+            {
+                PauseNextWrite = false;
+                File.WriteAllText(path, serialized[..partialLength]);
+                SerializationPaused.Set();
+                if (!ResumeSerialization.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Timed out waiting to resume replacement serialization.");
+                File.AppendAllText(path, serialized[partialLength..]);
+                return;
+            }
+
+            inner.Serialize(path, model, knownTypes);
+        }
+
+        public string Serialize<T>(T model, List<Type>? knownTypes = null) => inner.Serialize(model, knownTypes);
+
+        public T Deserialize<T>(string path, List<Type>? knownTypes = null) where T : new() => inner.Deserialize<T>(path, knownTypes);
+
+        public T DeserializeContent<T>(string content, List<Type>? knownTypes = null) where T : new() => inner.DeserializeContent<T>(content, knownTypes);
+
+        public void Dispose()
+        {
+            SerializationPaused.Dispose();
+            ResumeSerialization.Dispose();
+        }
     }
 }
 

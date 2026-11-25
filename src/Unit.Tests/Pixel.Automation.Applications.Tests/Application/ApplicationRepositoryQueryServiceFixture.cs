@@ -13,6 +13,8 @@ using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
+using Pixel.Automation.Core;
 using System.Text.Json;
 
 namespace Pixel.Automation.Applications.Tests;
@@ -81,6 +83,99 @@ public sealed class ApplicationRepositoryQueryServiceFixture
             Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication));
         Assert.That(Assert.Throws<RepositoryQueryException>(() => repository.Service.GetControl(live.ApplicationId, "removed"))!.Code,
             Is.EqualTo(RepositoryQueryErrorCode.UnknownControl));
+    }
+
+    [Test]
+    public void ExactReadsIgnoreUnrelatedUnreadableApplicationsAndValidateRequestedFile()
+    {
+        var inventory = Path.Combine(Path.GetTempPath(), $"application-query-{Guid.NewGuid():N}");
+        var settings = new ApplicationSettings
+        {
+            ApplicationDirectory = Path.Combine(inventory, "Applications"),
+            AutomationDirectory = Path.Combine(inventory, "Automations"),
+            IsOfflineMode = true
+        };
+        var typeProvider = Substitute.For<ITypeProvider>();
+        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(WebApplication), typeof(WebControlIdentity) });
+        var serializer = new TestJsonSerializer();
+        var manager = new ApplicationDataManager(serializer, typeProvider,
+            Substitute.For<IApplicationRepositoryClient>(), Substitute.For<IControlRepositoryClient>(), settings,
+            new ApplicationFileSystem(settings), new ApplicationWriteCoordinator());
+        var registry = new ApplicationTypeRegistry(typeProvider);
+        var schemaService = new ApplicationSchemaService(registry);
+        var service = new ApplicationRepositoryQueryService(manager, registry, schemaService);
+
+        try
+        {
+            var application = CreateApplication("Readable");
+            var screen = AddScreen(application, "Home");
+            var identity = new WebControlIdentity { ApplicationId = application.ApplicationId, Identifier = "#save" };
+            var control = new ControlDescription(identity)
+            {
+                ApplicationId = application.ApplicationId,
+                ControlId = "save-control",
+                ControlName = "Save",
+                GroupName = "Default",
+                Version = new Version(1, 0)
+            };
+            screen.AvailableControls.Add(control.ControlId);
+            var legacyApplicationFile = Path.Combine(settings.ApplicationDirectory, application.ApplicationId, "legacy.app");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyApplicationFile)!);
+            serializer.Serialize(legacyApplicationFile, application, typeProvider.GetKnownTypes());
+            var controlPath = Path.Combine(settings.ApplicationDirectory, application.ApplicationId, Constants.ControlsDirectory,
+                control.ControlId, control.Version.ToString(), $"{control.ControlId}.dat");
+            Directory.CreateDirectory(Path.GetDirectoryName(controlPath)!);
+            serializer.Serialize(controlPath, control, typeProvider.GetKnownTypes());
+
+            var unrelatedDirectory = Path.Combine(settings.ApplicationDirectory, "unrelated");
+            Directory.CreateDirectory(unrelatedDirectory);
+            File.WriteAllText(Path.Combine(unrelatedDirectory, "unrelated.app"), "not valid JSON");
+
+            Assert.That(service.GetApplication(application.ApplicationId).Application.Name, Is.EqualTo("Readable"));
+            Assert.That(service.GetControl(application.ApplicationId, control.ControlId).Control.Name, Is.EqualTo("Save"));
+
+            serializer.DeserializeException = new FileNotFoundException("Synthetic serializer read failure.");
+            Assert.Throws<FileNotFoundException>(() => service.GetApplication(application.ApplicationId));
+            serializer.DeserializeException = null;
+            Assert.That(Assert.Throws<RepositoryQueryException>(() => service.GetApplication("missing"))!.Code,
+                Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication));
+            Assert.That(Assert.Throws<RepositoryQueryException>(() => service.GetControl("missing", control.ControlId))!.Code,
+                Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication));
+
+            var deleted = CreateApplication("Deleted");
+            deleted.IsDeleted = true;
+            manager.SaveApplicationToDisk(deleted);
+            Assert.That(Assert.Throws<RepositoryQueryException>(() => service.GetApplication(deleted.ApplicationId))!.Code,
+                Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication));
+
+            var malformedId = "malformed-target";
+            var malformedDirectory = Path.Combine(settings.ApplicationDirectory, malformedId);
+            Directory.CreateDirectory(malformedDirectory);
+            File.WriteAllText(Path.Combine(malformedDirectory, $"{malformedId}.app"), "not valid JSON");
+            Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => service.GetApplication(malformedId));
+
+            var outsideInventoryPath = Path.Combine(inventory, "outside.app");
+            File.WriteAllText(outsideInventoryPath, "not valid JSON");
+            Assert.That(Assert.Throws<RepositoryQueryException>(() => service.GetApplication("..\\outside"))!.Code,
+                Is.EqualTo(RepositoryQueryErrorCode.UnknownApplication));
+
+            var ambiguousId = "ambiguous-target";
+            var ambiguousDirectory = Path.Combine(settings.ApplicationDirectory, ambiguousId);
+            Directory.CreateDirectory(ambiguousDirectory);
+            serializer.Serialize(Path.Combine(ambiguousDirectory, "first.app"), CreateApplication("First"), typeProvider.GetKnownTypes());
+            serializer.Serialize(Path.Combine(ambiguousDirectory, "second.app"), CreateApplication("Second"), typeProvider.GetKnownTypes());
+            Assert.Throws<InvalidDataException>(() => manager.GetSavedApplication(ambiguousId));
+
+            var mismatchedId = "mismatched-legacy";
+            var mismatchedDirectory = Path.Combine(settings.ApplicationDirectory, mismatchedId);
+            Directory.CreateDirectory(mismatchedDirectory);
+            serializer.Serialize(Path.Combine(mismatchedDirectory, "legacy.app"), CreateApplication("Wrong ID"), typeProvider.GetKnownTypes());
+            Assert.Throws<InvalidDataException>(() => manager.GetSavedApplication(mismatchedId));
+        }
+        finally
+        {
+            if (Directory.Exists(inventory)) Directory.Delete(inventory, recursive: true);
+        }
     }
 
     [Test]
@@ -359,6 +454,8 @@ public sealed class ApplicationRepositoryQueryServiceFixture
         var applications = new List<ApplicationDescription>();
         var versions = new Dictionary<(string ApplicationId, string ControlId), List<ControlDescription>>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.GetSavedApplication(Arg.Any<string>()).Returns(call => applications.FirstOrDefault(application =>
+            !application.IsDeleted && string.Equals(application.ApplicationId, call.ArgAt<string>(0), StringComparison.Ordinal)));
         dataManager.GetAllVersionsOfControl(Arg.Any<string>(), Arg.Any<string>()).Returns(call =>
         {
             var key = (call.ArgAt<string>(0), call.ArgAt<string>(1));
@@ -377,6 +474,27 @@ public sealed class ApplicationRepositoryQueryServiceFixture
         var schemaService = new ApplicationSchemaService(registry);
         var service = new ApplicationRepositoryQueryService(dataManager, registry, schemaService);
         return new TestRepository(service, applications, versions, dataManager, schemaService);
+    }
+
+    private sealed class TestJsonSerializer : ISerializer
+    {
+        private static readonly JsonSerializerSettings Settings = new() { TypeNameHandling = TypeNameHandling.Auto };
+        public Exception? DeserializeException { get; set; }
+
+        public void Serialize<T>(string path, T model, List<Type>? knownTypes = null) =>
+            File.WriteAllText(path, JsonConvert.SerializeObject(model, Formatting.Indented, Settings));
+
+        public string Serialize<T>(T model, List<Type>? knownTypes = null) =>
+            JsonConvert.SerializeObject(model, Formatting.Indented, Settings);
+
+        public T Deserialize<T>(string path, List<Type>? knownTypes = null) where T : new()
+        {
+            if (DeserializeException != null) throw DeserializeException;
+            return JsonConvert.DeserializeObject<T>(File.ReadAllText(path), Settings)!;
+        }
+
+        public T DeserializeContent<T>(string content, List<Type>? knownTypes = null) where T : new() =>
+            JsonConvert.DeserializeObject<T>(content, Settings)!;
     }
 
     private static ApplicationDescription CreateApplication(string name)

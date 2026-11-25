@@ -88,6 +88,8 @@ Designer capture converts plugin data into its native `IControlIdentity` and enc
 
 The cross-platform `Pixel.Automation.Mcp.Tests` project targets `net10.0` and references `Pixel.Automation.Mcp`, `Pixel.Automation.Applications`, Core and Persistence.Services.Client only. Its `McpEndpointFixture` starts the shared endpoint without an explorer callback and uses the official SDK client to discover and call the application tools, create and read an application and screen, validate ordinary JSON results, check query and version errors, reject missing authentication and unexpected Host or Origin values, and confirm the port is released. The test application is a lightweight Core-derived type, so the fixture does not load desktop plugins.
 
+The [application and control review](DESIGNER-MCP-APPLICATION-REVIEW.md) added regression coverage for failed local writes, exact-ID reads, identity error codes, and regex validation. Local application and control saves publish complete documents from temporary files beside their destinations. Exact application and control reads look in the requested application's local directory and prefer the application file named for its ID. A single legacy `.app` file is accepted when its embedded ID matches. Live service-backed verification remains pending.
+
 The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed IDs and warning while the application remains readable. It also registers Playwright and Windows controls and reads their identities back through `get_control`. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
 
 The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
@@ -183,6 +185,8 @@ If an online add fails during local persistence, the service queries the authori
 ```
 
 For applications with multiple identity types, include the schema's `identityType` discriminator; each `Next` node resolves independently against the same registered alternatives. Unknown kinds, invalid fields, unknown applications and screens owned by another application are rejected before registration writes. A valid control is saved as version `1.0`, with application ownership propagated through the identity chain. The response contains `applicationId`, `screenId`, `controlId`, `version`, `persistenceOutcome`, `explorerUpdated` and an optional `warning`.
+
+At the root, omission selects the sole registered identity type or returns `IdentityTypeRequired` when multiple types are registered. An unknown string key returns `UnknownIdentityKind`. A supplied non-string key, including null, returns `InvalidControlIdentity`. The server also validates supplied fields on each concrete identity in the chain, including [regex rules enforced on the server](ApplicationSchemaService.md).
 
 Read the saved identity with `get_control`, using the returned IDs:
 

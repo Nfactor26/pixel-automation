@@ -14,6 +14,7 @@ using Newtonsoft.Json;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 using System.Text.Json;
 
@@ -170,7 +171,8 @@ public sealed class McpEndpointFixture
                 ["Next"] = new Dictionary<string, object?>
                 {
                     ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSecondaryIdentity)),
-                    ["Selector"] = "child-selector"
+                    ["Selector"] = "child-selector",
+                    ["ChildCode"] = "42"
                 }
             }
         });
@@ -194,36 +196,73 @@ public sealed class McpEndpointFixture
         Assert.That(addedIdentity.GetProperty("Next").GetProperty("identityType").GetString(),
             Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSecondaryIdentity))));
         Assert.That(addedIdentity.GetProperty("Next").GetProperty("Selector").GetString(), Is.EqualTo("child-selector"));
+        Assert.That(addedIdentity.GetProperty("Next").GetProperty("ChildCode").GetString(), Is.EqualTo("42"));
 
-        var invalidControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        var controlCountBeforeRejectedIdentities = repository.Controls.Count;
+        var rejectedIdentityInputs = new (string Name, Dictionary<string, object?> Identity, string ExpectedCode)[]
         {
-            ["applicationId"] = application.ApplicationId,
-            ["screenId"] = repository.HomeScreen.ScreenId,
-            ["controlName"] = "Invalid",
-            ["identity"] = new Dictionary<string, object?>
+            ("Missing kind", new Dictionary<string, object?> { ["Selector"] = "#missing-kind" }, "IdentityTypeRequired"),
+            ("Unknown kind", new Dictionary<string, object?> { ["identityType"] = "another-plugin:Identity", ["Selector"] = "#unknown" }, "UnknownIdentityKind"),
+            ("Null kind", new Dictionary<string, object?> { ["identityType"] = null, ["Selector"] = "#null" }, "InvalidControlIdentity"),
+            ("Numeric kind", new Dictionary<string, object?> { ["identityType"] = 17, ["Selector"] = "#number" }, "InvalidControlIdentity"),
+            ("Object kind", new Dictionary<string, object?> { ["identityType"] = new Dictionary<string, object?> { ["key"] = "value" }, ["Selector"] = "#object" }, "InvalidControlIdentity"),
+            ("Invalid child regex", new Dictionary<string, object?>
+            {
+                ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessIdentity)),
+                ["Selector"] = "#root",
+                ["Next"] = new Dictionary<string, object?>
+                {
+                    ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSecondaryIdentity)),
+                    ["Selector"] = "#child",
+                    ["ChildCode"] = "not-digits"
+                }
+            }, "InvalidControlIdentity"),
+            ("Invalid identity values", new Dictionary<string, object?>
             {
                 ["identityType"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessIdentity)),
                 ["Selector"] = 17
-            }
-        });
-        Assert.That(invalidControl.IsError, Is.True);
-        Assert.That(GetToolError(invalidControl).GetProperty("code").GetString(), Is.EqualTo("InvalidControlIdentity"));
-        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
-
-        var unknownIdentityKind = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+            }, "InvalidControlIdentity")
+        };
+        foreach (var rejectedInput in rejectedIdentityInputs)
         {
-            ["applicationId"] = application.ApplicationId,
-            ["screenId"] = repository.HomeScreen.ScreenId,
-            ["controlName"] = "Unknown identity",
-            ["identity"] = new Dictionary<string, object?>
+            var rejectedControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
             {
-                ["identityType"] = "another-plugin:Identity",
-                ["Selector"] = "#invalid"
-            }
+                ["applicationId"] = application.ApplicationId,
+                ["screenId"] = repository.HomeScreen.ScreenId,
+                ["controlName"] = rejectedInput.Name,
+                ["identity"] = rejectedInput.Identity
+            });
+            Assert.That(rejectedControl.IsError, Is.True, rejectedInput.Name);
+            Assert.That(GetToolError(rejectedControl).GetProperty("code").GetString(), Is.EqualTo(rejectedInput.ExpectedCode),
+                rejectedInput.Name);
+            Assert.That(repository.Controls.Count, Is.EqualTo(controlCountBeforeRejectedIdentities), rejectedInput.Name);
+        }
+
+        var singleIdentityApplication = await client.CallToolAsync("create_application", new Dictionary<string, object?>
+        {
+            ["typeKey"] = ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessSingleIdentityApplication)),
+            ["applicationName"] = "Single identity application"
         });
-        Assert.That(unknownIdentityKind.IsError, Is.True);
-        Assert.That(GetToolError(unknownIdentityKind).GetProperty("code").GetString(), Is.EqualTo("UnknownIdentityKind"));
-        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
+        Assert.That(singleIdentityApplication.IsError, Is.Not.True);
+        var singleIdentityResult = GetStructuredJson(singleIdentityApplication);
+        var singleIdentityApplicationId = singleIdentityResult.GetProperty("applicationId").GetString()!;
+        var singleIdentityScreenId = singleIdentityResult.GetProperty("homeScreenId").GetString()!;
+        var implicitSingleIdentity = await client.CallToolAsync("add_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = singleIdentityApplicationId,
+            ["screenId"] = singleIdentityScreenId,
+            ["controlName"] = "Implicit single kind",
+            ["identity"] = new Dictionary<string, object?> { ["Selector"] = "#implicit" }
+        });
+        Assert.That(implicitSingleIdentity.IsError, Is.Not.True);
+        var singleIdentityControlId = GetStructuredJson(implicitSingleIdentity).GetProperty("controlId").GetString()!;
+        var singleIdentityReadback = await client.CallToolAsync("get_control", new Dictionary<string, object?>
+        {
+            ["applicationId"] = singleIdentityApplicationId,
+            ["controlId"] = singleIdentityControlId
+        });
+        Assert.That(GetStructuredJson(singleIdentityReadback).GetProperty("identity").GetProperty("identityType").GetString(),
+            Is.EqualTo(ApplicationTypeRegistry.GetTypeKey(typeof(HeadlessIdentity))));
 
         var created = await client.CallToolAsync("create_application", new Dictionary<string, object?>
         {
@@ -239,6 +278,7 @@ public sealed class McpEndpointFixture
         Assert.That(createdResult.GetProperty("settings").GetProperty("Precision").GetDouble(), Is.EqualTo(1.5e-28));
 
         var wrongOwnerScreenId = createdResult.GetProperty("homeScreenId").GetString();
+        var controlCountBeforeWrongOwner = repository.Controls.Count;
         var wrongOwnerControl = await client.CallToolAsync("add_control", new Dictionary<string, object?>
         {
             ["applicationId"] = application.ApplicationId,
@@ -248,7 +288,7 @@ public sealed class McpEndpointFixture
         });
         Assert.That(wrongOwnerControl.IsError, Is.True);
         Assert.That(GetToolError(wrongOwnerControl).GetProperty("code").GetString(), Is.EqualTo("ScreenNotInApplication"));
-        Assert.That(repository.Controls.Count, Is.EqualTo(savedControlCount + 1));
+        Assert.That(repository.Controls.Count, Is.EqualTo(controlCountBeforeWrongOwner));
 
         var createdReadback = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
         {
@@ -349,6 +389,8 @@ public sealed class McpEndpointFixture
         var controls = new List<ControlDescription> { control };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.GetSavedApplication(Arg.Any<string>()).Returns(call => applications.FirstOrDefault(application =>
+            !application.IsDeleted && string.Equals(application.ApplicationId, call.ArgAt<string>(0), StringComparison.Ordinal)));
         dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
         {
             applications.Add(call.Arg<ApplicationDescription>());
@@ -358,7 +400,7 @@ public sealed class McpEndpointFixture
             .Where(saved => saved.ApplicationId == call.ArgAt<string>(0) && saved.ControlId == call.ArgAt<string>(1)).ToArray());
 
         var typeProvider = Substitute.For<ITypeProvider>();
-        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(HeadlessApplication) });
+        typeProvider.GetKnownTypes().Returns(new List<Type> { typeof(HeadlessApplication), typeof(HeadlessSingleIdentityApplication) });
         var registry = new ApplicationTypeRegistry(typeProvider);
         var schemas = new ApplicationSchemaService(registry);
         var queries = new ApplicationRepositoryQueryService(dataManager, registry, schemas);
@@ -471,5 +513,15 @@ public sealed class HeadlessSecondaryIdentity : ControlIdentity
     [DataMember]
     public string Selector { get; set; } = string.Empty;
 
-    public override object Clone() => new HeadlessSecondaryIdentity { Name = Name, Selector = Selector };
+    [DataMember]
+    [RegularExpression("\\d+")]
+    public string? ChildCode { get; set; }
+
+    public override object Clone() => new HeadlessSecondaryIdentity { Name = Name, Selector = Selector, ChildCode = ChildCode };
+}
+
+[DataContract]
+[ControlIdentityType(typeof(HeadlessIdentity))]
+public sealed class HeadlessSingleIdentityApplication : Pixel.Automation.Core.Application
+{
 }

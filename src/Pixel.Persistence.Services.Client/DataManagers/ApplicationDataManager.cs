@@ -111,6 +111,68 @@ namespace Pixel.Persistence.Services.Client
             yield break;
         }
 
+#nullable enable
+        /// <inheritdoc/>
+        public ApplicationDescription? GetSavedApplication(string applicationId)
+        {
+            string canonicalFile;
+            try
+            {
+                canonicalFile = ResolveSavedApplicationFile(applicationId);
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+
+            FileAttributes? canonicalAttributes = null;
+            try
+            {
+                canonicalAttributes = File.GetAttributes(canonicalFile);
+            }
+            catch (FileNotFoundException)
+            {
+            }
+            catch (DirectoryNotFoundException)
+            {
+            }
+
+            if (canonicalAttributes.HasValue)
+                return ReadSavedApplicationFile(canonicalFile, applicationId, canonicalAttributes.Value);
+
+            var applicationDirectory = Path.GetDirectoryName(canonicalFile)!;
+            string[] applicationFiles;
+            try
+            {
+                applicationFiles = Directory.GetFiles(applicationDirectory, "*.app", SearchOption.TopDirectoryOnly);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+
+            if (applicationFiles.Length == 0) return null;
+            if (applicationFiles.Length > 1)
+                throw new InvalidDataException($"Application directory '{applicationDirectory}' contains multiple legacy application files.");
+            var applicationFile = applicationFiles[0];
+            var attributes = File.GetAttributes(applicationFile);
+            return ReadSavedApplicationFile(applicationFile, applicationId, attributes);
+        }
+
+        private ApplicationDescription ReadSavedApplicationFile(string applicationFile, string applicationId, FileAttributes attributes)
+        {
+            if ((attributes & FileAttributes.Directory) != 0)
+                throw new InvalidDataException($"Application path '{applicationFile}' is a directory, not an application file.");
+            if (new FileInfo(applicationFile).Length == 0)
+                throw new InvalidDataException($"Application file '{applicationFile}' is empty.");
+
+            var application = serializer.Deserialize<ApplicationDescription>(applicationFile, typeProvider.GetKnownTypes());
+            if (application == null || application.ApplicationId != applicationId)
+                throw new InvalidDataException($"Application file '{applicationFile}' did not contain the requested ID.");
+            return application;
+        }
+#nullable disable
+
         /// <inheritdoc/>     
         public async Task AddApplicationAsync(ApplicationDescription applicationDescription)
         {
@@ -138,12 +200,7 @@ namespace Pixel.Persistence.Services.Client
             if (string.IsNullOrWhiteSpace(applicationId) || Path.GetFileName(applicationId) != applicationId)
                 throw new ArgumentException("Application ID must be a single path-safe identifier.", nameof(applicationId));
 
-            var applicationsDirectory = Path.GetFullPath(applicationFileSystem.GetApplicationsDirectory());
-            var applicationFile = Path.GetFullPath(Path.Combine(applicationsDirectory, applicationId, $"{applicationId}.app"));
-            var expectedPrefix = applicationsDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            if (!applicationFile.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Application ID resolves outside the configured inventory.", nameof(applicationId));
+            var applicationFile = ResolveSavedApplicationFile(applicationId);
 
             // The serializer and file checks are synchronous; keep them off callers such as the WPF dispatcher.
             var (localApplication, localReadFailure) = await Task.Run(() =>
@@ -514,12 +571,7 @@ namespace Pixel.Persistence.Services.Client
             }
 
             string appFile = this.applicationFileSystem.GetApplicationFile(application);
-            if (File.Exists(appFile))
-            {
-                File.Delete(appFile);
-            }
-
-            serializer.Serialize(appFile, application, typeProvider.GetKnownTypes());
+            SerializeAndPublishDocument(appFile, application, typeProvider.GetKnownTypes());
             return appFile;
         }
 
@@ -683,12 +735,32 @@ namespace Pixel.Persistence.Services.Client
         {
             Directory.CreateDirectory(GetControlDirectory(controlDescription));
             string fileToCreate = GetControlFile(controlDescription);
-            if (File.Exists(fileToCreate))
-            {
-                File.Delete(fileToCreate);
-            }
-            serializer.Serialize<ControlDescription>(fileToCreate, controlDescription);
+            SerializeAndPublishDocument<ControlDescription>(fileToCreate, controlDescription);
             return fileToCreate;
+        }
+
+        private void SerializeAndPublishDocument<T>(string destinationFile, T document, List<Type> knownTypes = null)
+        {
+            var destinationDirectory = Path.GetDirectoryName(destinationFile);
+            if (string.IsNullOrEmpty(destinationDirectory))
+                throw new ArgumentException("A destination directory is required for a persisted document.", nameof(destinationFile));
+
+            // Keep the temporary file beside the destination so publication stays on the same volume and can be atomic.
+            var temporaryFile = Path.Combine(destinationDirectory,
+                $"{Path.GetFileName(destinationFile)}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                serializer.Serialize(temporaryFile, document, knownTypes);
+                if (File.Exists(destinationFile))
+                    File.Replace(temporaryFile, destinationFile, null);
+                else
+                    File.Move(temporaryFile, destinationFile);
+            }
+            finally
+            {
+                if (File.Exists(temporaryFile))
+                    File.Delete(temporaryFile);
+            }
         }
 
         /// <summary>Reads one committed application directly for coordinated read-modify-write operations.</summary>
@@ -698,6 +770,20 @@ namespace Pixel.Persistence.Services.Client
             if (!File.Exists(path))
                 throw new FileNotFoundException($"Saved application '{applicationId}' was not found.", path);
             return serializer.Deserialize<ApplicationDescription>(path, typeProvider.GetKnownTypes());
+        }
+
+        private string ResolveSavedApplicationFile(string applicationId)
+        {
+            if (string.IsNullOrWhiteSpace(applicationId) || Path.GetFileName(applicationId) != applicationId)
+                throw new ArgumentException("Application ID must be a single path-safe identifier.", nameof(applicationId));
+
+            var applicationsDirectory = Path.GetFullPath(applicationFileSystem.GetApplicationsDirectory());
+            var applicationFile = Path.GetFullPath(Path.Combine(applicationsDirectory, applicationId, $"{applicationId}.app"));
+            var expectedPrefix = applicationsDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            if (!applicationFile.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Application ID resolves outside the configured inventory.", nameof(applicationId));
+            return applicationFile;
         }
 
         private string GetControlFile(ControlDescription controlItem)

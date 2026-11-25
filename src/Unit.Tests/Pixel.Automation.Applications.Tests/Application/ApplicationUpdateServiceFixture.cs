@@ -262,6 +262,8 @@ public sealed class ApplicationUpdateServiceFixture
         var applications = new List<ApplicationDescription> { saved };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.GetSavedApplication(Arg.Any<string>()).Returns(call => applications.FirstOrDefault(application =>
+            !application.IsDeleted && string.Equals(application.ApplicationId, call.ArgAt<string>(0), StringComparison.Ordinal)));
         dataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
         {
             var updated = call.Arg<ApplicationDescription>();

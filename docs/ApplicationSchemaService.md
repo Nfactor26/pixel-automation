@@ -92,6 +92,10 @@ The editable-field policy includes readable, writable DataMember properties, inc
 
 Reference types with unknown nullable annotations admit null. Explicit JSON Required constraints take precedence over reference annotations. Non-nullable value types reject null.
 
+`RegularExpressionAttribute` remains authoritative for supplied values when the server creates an application, applies a settings patch, or creates a control identity. Control identity validation uses the concrete type selected for each `Next` node. Omitted properties keep their constructor defaults or prior values. The plugin's .NET validation metadata governs null, empty and whitespace values. Converter schema constraints and property nullability are retained.
+
+The service publishes a JSON Schema pattern only for a small portable subset where it preserves .NET behavior: ASCII literals and positive ASCII character classes, greedy quantifiers, and explicitly anchored, grouped alternatives. For example, `[0-9]+` is published as a full-string constraint, so `42` passes while `item42` and `42` followed by a newline fail. Lazy quantifiers remain server-only: DataAnnotations accepts `4` and rejects `42` for `[0-9]+?` because it checks the first lazy match, while full-string schema matching can expand the quantifier to accept `42`. Other patterns remain server-validated; their property schema includes a description that no portable pattern was published. This avoids claiming equivalent behavior where regex engines differ. For example, DataAnnotations rejects `ab` for `a|ab` because the first .NET match does not span the value, while a grouped ECMAScript pattern can backtrack to `ab`. .NET `\\d+` accepts the Arabic-Indic digit U+0661, while ECMAScript `\\d` is ASCII-only. Use explicit character ranges and anchored groups when a client-side pattern is needed.
+
 ## Inspect constructor defaults
 
 ```csharp

@@ -35,6 +35,26 @@ public sealed class DesignerMcpEndpointFixture
 {
     private const string BearerToken = "test-only-designer-token-value";
 
+    private static IEnumerable<string> GetPatterns(JsonElement schema)
+    {
+        if (schema.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in schema.EnumerateObject())
+            {
+                if (property.NameEquals("pattern") && property.Value.ValueKind == JsonValueKind.String)
+                    yield return property.Value.GetString()!;
+                foreach (var nestedPattern in GetPatterns(property.Value))
+                    yield return nestedPattern;
+            }
+        }
+        else if (schema.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in schema.EnumerateArray())
+            foreach (var nestedPattern in GetPatterns(item))
+                yield return nestedPattern;
+        }
+    }
+
     [Test]
     public async Task ConfirmedScreenSaveWithStaleLocalSnapshotReturnsIdsAndRefreshWarning()
     {
@@ -128,6 +148,7 @@ public sealed class DesignerMcpEndpointFixture
             Is.EqualTo("#unrefreshed"));
 
         await client.DisposeAsync();
+
     }
 
     [Test]
@@ -646,31 +667,16 @@ public sealed class DesignerMcpEndpointFixture
         await setup.ExplorerUpdater.DidNotReceive().AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
 
         await client.DisposeAsync();
+
     }
 
     [Test]
     public async Task SeleniumApplicationSettingsAndIdentityRoundTripThroughMcp()
     {
         var setup = CreateServices();
-        setup.DataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
-        {
-            var updated = call.Arg<ApplicationDescription>();
-            var index = setup.SavedApplications.FindIndex(application => application.ApplicationId == updated.ApplicationId);
-            setup.SavedApplications[index] = updated;
-            return Task.CompletedTask;
-        });
-        var seleniumUpdateService = new ApplicationUpdateService(setup.DataManager, setup.Registry,
-            setup.SchemaService, new Pixel.Automation.RunTime.Serialization.JsonSerializer(), new ApplicationWriteCoordinator());
-        var seleniumSetup = setup with { UpdateService = seleniumUpdateService };
-        var port = GetAvailablePort();
-        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), seleniumSetup);
-        var transport = new HttpClientTransport(new HttpClientTransportOptions
-        {
-            Endpoint = endpoint!.EndpointUri,
-            TransportMode = HttpTransportMode.StreamableHttp,
-            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
-        });
-        var client = await McpClient.CreateAsync(transport);
+        var seleniumSetup = ConfigurePersistedUpdates(setup);
+        await using var session = await StartMcpClientAsync(seleniumSetup);
+        var client = session.Client;
 
         var types = GetStructuredJson(await client.CallToolAsync("list_application_types"));
         var typeItems = types.GetProperty("items").EnumerateArray().ToArray();
@@ -688,9 +694,8 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(seleniumSettingsProperties.GetProperty("PreferredBrowser").GetProperty("enum").EnumerateArray()
             .Any(choice => choice.GetString() == "Edge"), Is.True);
         var seleniumIdentitySchema = seleniumType.GetProperty("controlIdentitySchemas")[0].GetProperty("schema");
-        var strategyPatterns = seleniumIdentitySchema.GetProperty("properties").GetProperty("FindByStrategy")
-            .GetProperty("allOf").EnumerateArray().Select(constraint => constraint.GetProperty("pattern").GetString()).ToArray();
-        Assert.That(strategyPatterns, Does.Contain("^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S])"));
+        var strategyPatterns = GetPatterns(seleniumIdentitySchema.GetProperty("properties").GetProperty("FindByStrategy")).ToArray();
+        Assert.That(strategyPatterns, Does.Contain("^(?:^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S]))(?![\\s\\S])"));
         Assert.That(strategyPatterns, Does.Contain("\\S"));
         Assert.That(seleniumIdentitySchema.GetProperty("properties").GetProperty("Identifier").GetProperty("pattern").GetString(),
             Is.EqualTo("\\S"));
@@ -861,33 +866,15 @@ public sealed class DesignerMcpEndpointFixture
             .GetProperty("FindByStrategy").GetString(), Is.EqualTo("Index"));
         Assert.That(zeroIndexReadback.GetProperty("identity").GetProperty("FrameHierarchy")[0]
             .GetProperty("Identifier").GetString(), Is.EqualTo("0"));
-
-        await client.DisposeAsync();
     }
 
     [Test]
     public async Task JavaApplicationSettingsAndIdentityRoundTripThroughMcp()
     {
         var setup = CreateServices();
-        setup.DataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
-        {
-            var updated = call.Arg<ApplicationDescription>();
-            var index = setup.SavedApplications.FindIndex(application => application.ApplicationId == updated.ApplicationId);
-            setup.SavedApplications[index] = updated;
-            return Task.CompletedTask;
-        });
-        var updateService = new ApplicationUpdateService(setup.DataManager, setup.Registry,
-            setup.SchemaService, new Pixel.Automation.RunTime.Serialization.JsonSerializer(), new ApplicationWriteCoordinator());
-        var javaSetup = setup with { UpdateService = updateService };
-        var port = GetAvailablePort();
-        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), javaSetup);
-        var transport = new HttpClientTransport(new HttpClientTransportOptions
-        {
-            Endpoint = endpoint!.EndpointUri,
-            TransportMode = HttpTransportMode.StreamableHttp,
-            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
-        });
-        var client = await McpClient.CreateAsync(transport);
+        var javaSetup = ConfigurePersistedUpdates(setup);
+        await using var session = await StartMcpClientAsync(javaSetup);
+        var client = session.Client;
 
         var javaTypeKey = ApplicationTypeRegistry.GetTypeKey(typeof(JavaApplication));
         var typeList = GetStructuredJson(await client.CallToolAsync("list_application_types"));
@@ -994,32 +981,15 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(readback.GetProperty("control").GetProperty("screenId").GetString(), Is.EqualTo(screenId));
         Assert.That(readback.GetProperty("control").GetProperty("version").GetString(), Is.EqualTo("1.0"));
 
-        await client.DisposeAsync();
     }
 
     [Test]
     public async Task RestApiApplicationSettingsRoundTripThroughMcpAndRejectsControls()
     {
         var setup = CreateServices();
-        setup.DataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
-        {
-            var updated = call.Arg<ApplicationDescription>();
-            var index = setup.SavedApplications.FindIndex(application => application.ApplicationId == updated.ApplicationId);
-            setup.SavedApplications[index] = updated;
-            return Task.CompletedTask;
-        });
-        var updateService = new ApplicationUpdateService(setup.DataManager, setup.Registry,
-            setup.SchemaService, new Pixel.Automation.RunTime.Serialization.JsonSerializer(), new ApplicationWriteCoordinator());
-        var restSetup = setup with { UpdateService = updateService };
-        var port = GetAvailablePort();
-        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), restSetup);
-        var transport = new HttpClientTransport(new HttpClientTransportOptions
-        {
-            Endpoint = endpoint!.EndpointUri,
-            TransportMode = HttpTransportMode.StreamableHttp,
-            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
-        });
-        var client = await McpClient.CreateAsync(transport);
+        var restSetup = ConfigurePersistedUpdates(setup);
+        await using var session = await StartMcpClientAsync(restSetup);
+        var client = session.Client;
 
         var restTypeKey = ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.RestApi.Components.RestApiApplication));
         var listedTypes = GetStructuredJson(await client.CallToolAsync("list_application_types"));
@@ -1071,33 +1041,15 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(addControl.IsError, Is.True);
         Assert.That(GetToolError(addControl).GetProperty("code").GetString(), Is.EqualTo("UnsupportedApplicationType"));
         Assert.That(setup.Controls.Count, Is.EqualTo(controlsBeforeUnsupportedAttempt));
-
-        await client.DisposeAsync();
     }
 
     [Test]
     public async Task AndroidApplicationSettingsAndIdentityRoundTripThroughMcp()
     {
         var setup = CreateServices();
-        setup.DataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
-        {
-            var updated = call.Arg<ApplicationDescription>();
-            var index = setup.SavedApplications.FindIndex(application => application.ApplicationId == updated.ApplicationId);
-            setup.SavedApplications[index] = updated;
-            return Task.CompletedTask;
-        });
-        var updateService = new ApplicationUpdateService(setup.DataManager, setup.Registry,
-            setup.SchemaService, new Pixel.Automation.RunTime.Serialization.JsonSerializer(), new ApplicationWriteCoordinator());
-        var androidSetup = setup with { UpdateService = updateService };
-        var port = GetAvailablePort();
-        await using var endpoint = await StartEndpoint(new McpEndpointOptions(port, BearerToken), androidSetup);
-        var transport = new HttpClientTransport(new HttpClientTransportOptions
-        {
-            Endpoint = endpoint!.EndpointUri,
-            TransportMode = HttpTransportMode.StreamableHttp,
-            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
-        });
-        var client = await McpClient.CreateAsync(transport);
+        var androidSetup = ConfigurePersistedUpdates(setup);
+        await using var session = await StartMcpClientAsync(androidSetup);
+        var client = session.Client;
 
         var androidTypeKey = ApplicationTypeRegistry.GetTypeKey(typeof(AndroidApplication));
         var nativeIdentityKey = ApplicationTypeRegistry.GetTypeKey(typeof(AndroidNativeControlIdentity));
@@ -1111,17 +1063,18 @@ public sealed class DesignerMcpEndpointFixture
         Assert.That(settingsProperties.GetProperty("PlatformName").GetProperty("default").GetString(), Is.EqualTo("Android"));
         Assert.That(settingsProperties.GetProperty("AutomationName").GetProperty("default").GetString(), Is.EqualTo("UIAutomator2"));
         var capabilitiesSchema = settingsProperties.GetProperty("Capabilities");
-        var capabilitiesObjectSchema = FindSchemaObjectBranch(capabilitiesSchema);
+        var capabilitiesObjectSchema = GetImmediateAnyOfBranch(capabilitiesSchema, "object", "Capabilities");
         var capabilityValueSchema = capabilitiesObjectSchema.GetProperty("additionalProperties");
         Assert.That(capabilityValueSchema.GetProperty("anyOf").EnumerateArray()
-            .Any(schema => schema.GetProperty("type").GetString() == "string"), Is.True);
+            .Any(schema => schema.TryGetProperty("type", out var valueType) && valueType.GetString() == "string"), Is.True,
+            "Capabilities.additionalProperties must allow string values.");
         var identitySchemas = discovered.GetProperty("controlIdentitySchemas").EnumerateArray().ToArray();
         Assert.That(identitySchemas.Select(item => item.GetProperty("identityTypeKey").GetString()),
             Is.EquivalentTo(new[] { nativeIdentityKey, webIdentityKey }));
         var webIdentitySchema = identitySchemas.Single(item => item.GetProperty("identityTypeKey").GetString() == webIdentityKey)
             .GetProperty("schema");
-        var frameHierarchySchema = FindSchemaTypeBranch(
-            webIdentitySchema.GetProperty("properties").GetProperty("FrameHierarchy"), "array");
+        var frameHierarchySchema = GetImmediateAnyOfBranch(
+            webIdentitySchema.GetProperty("properties").GetProperty("FrameHierarchy"), "array", "FrameHierarchy");
         var frameItemSchema = frameHierarchySchema.GetProperty("items");
         Assert.That(frameItemSchema.TryGetProperty("anyOf", out var nullableFrameBranches)
             && nullableFrameBranches.EnumerateArray().Any(branch =>
@@ -1273,7 +1226,6 @@ public sealed class DesignerMcpEndpointFixture
             Assert.That(readback.GetProperty("control").GetProperty("version").GetString(), Is.EqualTo("1.0"));
         }
 
-        await client.DisposeAsync();
     }
 
     [Test]
@@ -1403,51 +1355,25 @@ public sealed class DesignerMcpEndpointFixture
         return result.StructuredContent!.Value;
     }
 
-    private static JsonElement FindSchemaObjectBranch(JsonElement schema)
-    {
-        if (schema.ValueKind == JsonValueKind.Object
-            && schema.TryGetProperty("type", out var type)
-            && type.ValueKind == JsonValueKind.String && type.GetString() == "object"
-            && schema.TryGetProperty("additionalProperties", out _))
-            return schema;
-
-        if (schema.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in schema.EnumerateObject())
-            {
-                if (property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
-                {
-                    try { return FindSchemaObjectBranch(property.Value); }
-                    catch (InvalidOperationException) { }
-                }
-            }
-        }
-        else if (schema.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in schema.EnumerateArray())
-            {
-                try { return FindSchemaObjectBranch(item); }
-                catch (InvalidOperationException) { }
-            }
-        }
-        throw new InvalidOperationException("Capabilities schema has no object branch.");
-    }
-
-    private static JsonElement FindSchemaTypeBranch(JsonElement schema, string expectedType)
+    private static JsonElement GetImmediateAnyOfBranch(JsonElement schema, string expectedType, string propertyName)
     {
         if (schema.ValueKind == JsonValueKind.Object
             && schema.TryGetProperty("type", out var type)
             && type.ValueKind == JsonValueKind.String && type.GetString() == expectedType)
             return schema;
-        if (schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("anyOf", out var branches))
-        {
-            foreach (var branch in branches.EnumerateArray())
-            {
-                try { return FindSchemaTypeBranch(branch, expectedType); }
-                catch (InvalidOperationException) { }
-            }
-        }
-        throw new InvalidOperationException($"Schema has no '{expectedType}' branch.");
+
+        Assert.That(schema.ValueKind, Is.EqualTo(JsonValueKind.Object),
+            $"{propertyName} schema must be an object with an immediate '{expectedType}' branch.");
+        Assert.That(schema.TryGetProperty("anyOf", out var branches), Is.True,
+            $"{propertyName} schema is missing its anyOf branches.");
+        var matchingBranch = branches.EnumerateArray().FirstOrDefault(branch =>
+            branch.ValueKind == JsonValueKind.Object
+            && branch.TryGetProperty("type", out var branchType)
+            && branchType.ValueKind == JsonValueKind.String
+            && branchType.GetString() == expectedType);
+        Assert.That(matchingBranch.ValueKind, Is.EqualTo(JsonValueKind.Object),
+            $"{propertyName} schema is missing its immediate anyOf branch of type '{expectedType}'.");
+        return matchingBranch;
     }
 
     private static bool SchemaAllowsNull(JsonElement schema)
@@ -1532,6 +1458,8 @@ public sealed class DesignerMcpEndpointFixture
         var controls = new List<ControlDescription> { firstControl, latestControl };
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => applications.ToArray());
+        dataManager.GetSavedApplication(Arg.Any<string>()).Returns(call => applications.FirstOrDefault(application =>
+            !application.IsDeleted && string.Equals(application.ApplicationId, call.ArgAt<string>(0), StringComparison.Ordinal)));
         dataManager.GetApplicationForReconciliationAsync(Arg.Any<string>()).Returns(call =>
             Task.FromResult(applications.SingleOrDefault(item => item.ApplicationId == call.Arg<string>())));
         dataManager.AddApplicationScreen(Arg.Any<ApplicationDescription>(), Arg.Any<ApplicationScreen>()).Returns(call =>
@@ -1607,6 +1535,67 @@ public sealed class DesignerMcpEndpointFixture
                 includePostCreateCallback ? setup.PostUpdateCallback : null,
                 includePostCreateCallback ? setup.PostScreenCreateCallback : null,
                 includePostCreateCallback ? setup.PostControlCreateCallback : null));
+
+    private static TestServices ConfigurePersistedUpdates(TestServices setup)
+    {
+        setup.DataManager.UpdateApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
+        {
+            var updated = call.Arg<ApplicationDescription>();
+            var index = setup.SavedApplications.FindIndex(application => application.ApplicationId == updated.ApplicationId);
+            setup.SavedApplications[index] = updated;
+            return Task.CompletedTask;
+        });
+
+        var updateService = new ApplicationUpdateService(setup.DataManager, setup.Registry,
+            setup.SchemaService, new Pixel.Automation.RunTime.Serialization.JsonSerializer(), new ApplicationWriteCoordinator());
+        return setup with { UpdateService = updateService };
+    }
+
+    private static async Task<McpClientSession> StartMcpClientAsync(TestServices setup)
+    {
+        var endpoint = await StartEndpoint(new McpEndpointOptions(GetAvailablePort(), BearerToken), setup);
+        try
+        {
+            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = endpoint.EndpointUri,
+                TransportMode = HttpTransportMode.StreamableHttp,
+                AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+            });
+            var client = await McpClient.CreateAsync(transport);
+            return new McpClientSession(client, endpoint);
+        }
+        catch
+        {
+            await endpoint.DisposeAsync();
+            throw;
+        }
+    }
+
+    private sealed class McpClientSession : IAsyncDisposable
+    {
+        private readonly McpEndpoint endpoint;
+
+        public McpClient Client { get; }
+
+        public McpClientSession(McpClient client, McpEndpoint endpoint)
+        {
+            Client = client;
+            this.endpoint = endpoint;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await Client.DisposeAsync();
+            }
+            finally
+            {
+                await endpoint.DisposeAsync();
+            }
+        }
+    }
 
     private sealed record TestServices(ApplicationTypeRegistry Registry, ApplicationSchemaService SchemaService,
         ApplicationRepositoryQueryService QueryService, ApplicationCreationService CreationService,

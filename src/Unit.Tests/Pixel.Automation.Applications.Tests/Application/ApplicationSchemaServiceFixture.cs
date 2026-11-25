@@ -20,6 +20,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
 namespace Pixel.Automation.Applications.Tests;
@@ -33,6 +34,21 @@ public class ApplicationSchemaServiceFixture
     {
         using var document = JsonDocument.Parse(value.ToString(Formatting.None));
         return document.RootElement.Clone();
+    }
+
+    private static string[] GetPatternValues(JToken schema) => Traverse(schema)
+        .OfType<JObject>()
+        .Select(item => item["pattern"]?.Value<string>())
+        .Where(pattern => pattern != null)
+        .Select(pattern => pattern!)
+        .ToArray();
+
+    private static IEnumerable<JToken> Traverse(JToken token)
+    {
+        yield return token;
+        foreach (var child in token.Children())
+        foreach (var nested in Traverse(child))
+            yield return nested;
     }
 
     [Test]
@@ -123,6 +139,88 @@ public class ApplicationSchemaServiceFixture
         var service = CreateService(typeof(SyntheticApplication));
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(
             ApplicationTypeRegistry.GetTypeKey(typeof(SyntheticApplication)), JObject.Parse(json)));
+    }
+
+    [Test]
+    public void RegularExpressionConstraintsUseFullStringMatchingAndRespectRequiredAndNullability()
+    {
+        var service = CreateService(typeof(RegexApplication));
+        var typeKey = ApplicationTypeRegistry.GetTypeKey(typeof(RegexApplication));
+        var schema = ToObject(service.GetApplicationSettingsSchema(typeKey));
+        var digitsPattern = GetPatternValues(schema["properties"]!["DigitsOnly"]!).Single();
+        Assert.That(digitsPattern, Is.EqualTo("^(?:[0-9]+)(?![\\s\\S])"));
+        Assert.That(GetPatternValues(schema["properties"]!["ConverterDigits"]!), Is.EquivalentTo(new[]
+        {
+            "^[0-9]{2}$", "^(?:[0-9]+)(?![\\s\\S])"
+        }));
+        Assert.That(GetPatternValues(schema["properties"]!["Alternation"]!), Is.Empty);
+        Assert.That(GetPatternValues(schema["properties"]!["UnicodeDigits"]!), Is.Empty);
+        Assert.That(GetPatternValues(schema["properties"]!["LazyDigits"]!), Is.Empty);
+        Assert.That(schema["properties"]!["Alternation"]!["description"]!.Value<string>(),
+            Does.Contain("no portable JSON Schema pattern is published"));
+        Assert.That(schema["properties"]!["UnicodeDigits"]!["description"]!.Value<string>(),
+            Does.Contain("no portable JSON Schema pattern is published"));
+        Assert.That(schema["properties"]!["LazyDigits"]!["description"]!.Value<string>(),
+            Does.Contain("Lazy quantifiers are server-only"));
+        Assert.DoesNotThrow(() => service.CreateApplication(typeKey, JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":\"42\",\"ConverterDigits\":\"42\"}")));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":\"item42\"}")));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":\"42\\n\"}")));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"ConverterDigits\":\"7\"}")));
+
+        var alternationAttribute = new RegularExpressionAttribute("a|ab");
+        Assert.That(alternationAttribute.IsValid("ab"), Is.False,
+            "DataAnnotations accepts the first matching alternative only when it spans the complete value.");
+        var ecmaAlternationPattern = "^(?:a|ab)$(?![\\s\\S])";
+        Assert.That(Regex.IsMatch("ab", ecmaAlternationPattern, RegexOptions.ECMAScript), Is.True,
+            "The grouped JSON Schema translation backtracks to the longer ECMAScript alternative.");
+
+        var schemaValidator = JsonSchema.FromJsonAsync(schema.ToString(Formatting.None)).GetAwaiter().GetResult();
+        var alternationValues = JObject.Parse("{\"RequiredDigits\":\"42\",\"Alternation\":\"ab\"}");
+        Assert.That(schemaValidator.Validate(alternationValues), Is.Empty,
+            "The server schema validator accepts the string shape even though DataAnnotations rejects its regex value.");
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey, alternationValues));
+
+        const string arabicIndicOne = "\u0661";
+        var digitAttribute = new RegularExpressionAttribute("\\d+");
+        Assert.That(digitAttribute.IsValid(arabicIndicOne), Is.True, ".NET \\d includes Arabic-Indic digits.");
+        var ecmaDigitPattern = "^(?:\\d+)(?![\\s\\S])";
+        Assert.That(Regex.IsMatch(arabicIndicOne, ecmaDigitPattern, RegexOptions.ECMAScript), Is.False,
+            "ECMAScript \\d is ASCII-only without Unicode property escapes.");
+        var unicodeDigitValues = JObject.Parse($"{{\"RequiredDigits\":\"42\",\"UnicodeDigits\":\"{arabicIndicOne}\"}}");
+        Assert.That(schemaValidator.Validate(unicodeDigitValues), Is.Empty,
+            "The server schema validator accepts the string shape when no portable pattern is published.");
+        var unicodeDigitApplication = (RegexApplication)service.CreateApplication(typeKey, unicodeDigitValues);
+        Assert.That(unicodeDigitApplication.UnicodeDigits, Is.EqualTo(arabicIndicOne));
+
+        var lazyOneDigit = (RegexApplication)service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"LazyDigits\":\"4\"}"));
+        Assert.That(lazyOneDigit.LazyDigits, Is.EqualTo("4"));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"LazyDigits\":\"42\"}")));
+
+        var omittedOptional = (RegexApplication)service.CreateApplication(typeKey, JObject.Parse("{\"RequiredDigits\":\"42\"}"));
+        Assert.That(omittedOptional.DigitsOnly, Is.Null);
+        var explicitNull = (RegexApplication)service.CreateApplication(typeKey, JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":null}"));
+        Assert.That(explicitNull.DigitsOnly, Is.Null);
+        var explicitEmpty = (RegexApplication)service.CreateApplication(typeKey, JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":\"\"}"));
+        Assert.That(explicitEmpty.DigitsOnly, Is.Empty);
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("{\"RequiredDigits\":\"42\",\"DigitsOnly\":\"  \"}")));
+
+        foreach (var invalidRequiredValue in new[] { "{}", "{\"RequiredDigits\":null}", "{\"RequiredDigits\":\"\"}", "{\"RequiredDigits\":\"  \"}" })
+            Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey, JObject.Parse(invalidRequiredValue)));
+        var requiredValue = (RegexApplication)service.CreateApplication(typeKey, JObject.Parse("{\"RequiredDigits\":\"42\"}"));
+        Assert.That(requiredValue.RequiredDigits, Is.EqualTo("42"));
+
+        var unsupportedRegexService = CreateService(typeof(DotNetOnlyRegexApplication));
+        var unsupportedRegexSchema = ToObject(unsupportedRegexService.GetApplicationSettingsSchema(
+            ApplicationTypeRegistry.GetTypeKey(typeof(DotNetOnlyRegexApplication))));
+        Assert.That(GetPatternValues(unsupportedRegexSchema["properties"]![nameof(DotNetOnlyRegexApplication.Value)]!), Is.Empty);
+        Assert.That(unsupportedRegexSchema["properties"]![nameof(DotNetOnlyRegexApplication.Value)]!["description"]!.Value<string>(),
+            Does.Contain("no portable JSON Schema pattern is published"));
     }
 
     [TestCase("""{"Count":1,"Count":2}""", "Count", "Count")]
@@ -393,8 +491,24 @@ public class ApplicationSchemaServiceFixture
             JObject.Parse("{\"identityType\":\"unknown\"}")));
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(appKey, typeof(FirstIdentity),
             JObject.Parse($$"""{ "identityType":"{{firstKey}}", "Next": { "identityType":"{{foreignKey}}" } }""")));
-        Assert.Throws<ArgumentException>(() => service.CreateControlIdentity(appKey,
+        var unknownKind = Assert.Throws<ControlIdentitySelectionException>(() => service.CreateControlIdentity(appKey,
             JObject.Parse($$"""{ "identityType":"{{foreignKey}}" }""")));
+        Assert.That(unknownKind!.Reason, Is.EqualTo(ControlIdentitySelectionFailureReason.UnknownIdentityKind));
+    }
+
+    [Test]
+    public void IdentityRegexValidationChecksOnlySuppliedFields()
+    {
+        var service = CreateService(typeof(OptionalRegexApplication));
+        var appKey = ApplicationTypeRegistry.GetTypeKey(typeof(OptionalRegexApplication));
+        var identityKey = ApplicationTypeRegistry.GetTypeKey(typeof(OptionalRegexIdentity));
+
+        var omitted = (OptionalRegexIdentity)service.CreateControlIdentity(appKey,
+            JObject.Parse($$"""{ "identityType":"{{identityKey}}" }"""));
+
+        Assert.That(omitted.OptionalDigits, Is.EqualTo("unset"));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(appKey,
+            JObject.Parse($$"""{ "identityType":"{{identityKey}}", "OptionalDigits":"unset" }""")));
     }
 
     [Test]
@@ -423,9 +537,8 @@ public class ApplicationSchemaServiceFixture
         var seleniumKey = ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Selenium.Components.WebApplication));
         var seleniumSchema = ToObject(service.GetControlIdentitySchemas(seleniumKey).Single().Schema);
         Assert.That(seleniumSchema["required"]!.Values<string>(), Does.Contain("FindByStrategy"));
-        var strategyPatterns = seleniumSchema["properties"]!["FindByStrategy"]!["allOf"]!.Values<JObject>()
-            .Select(constraint => constraint["pattern"]!.Value<string>()).ToArray();
-        Assert.That(strategyPatterns, Does.Contain("^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S])"));
+        var strategyPatterns = GetPatternValues(seleniumSchema["properties"]!["FindByStrategy"]!);
+        Assert.That(strategyPatterns, Does.Contain("^(?:^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S]))(?![\\s\\S])"));
         Assert.That(strategyPatterns, Does.Contain("\\S"));
         Assert.That(seleniumSchema["properties"]!["Identifier"]!["pattern"]!.Value<string>(), Is.EqualTo("\\S"));
 
@@ -455,8 +568,9 @@ public class ApplicationSchemaServiceFixture
         var typeKey = ApplicationTypeRegistry.GetTypeKey(typeof(RequiredRegexApplication));
         var schema = ToObject(service.GetApplicationSettingsSchema(typeKey));
         var requiredValueSchema = (JObject)schema["properties"]![nameof(RequiredRegexApplication.Value)]!;
-        Assert.That(requiredValueSchema["allOf"]!.Values<JObject>().SelectMany(constraint => constraint.Properties())
-            .Select(property => property.Value.Value<string>()), Is.EquivalentTo(new[] { "^(?:\\s*|accepted)$", "\\S" }));
+        Assert.That(GetPatternValues(requiredValueSchema), Is.EquivalentTo(new[] { "\\S" }));
+        Assert.That(requiredValueSchema["description"]!.Value<string>(),
+            Does.Contain("no portable JSON Schema pattern is published"));
 
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
             JObject.Parse("""{"Value":"   ","EmptyAllowed":""}""")));
@@ -620,6 +734,36 @@ public class ApplicationSchemaServiceFixture
     }
 
     [DataContract]
+    public class RegexApplication : Pixel.Automation.Core.Application
+    {
+        [DataMember]
+        [RegularExpression("[0-9]+")]
+        public string? DigitsOnly { get; set; }
+
+        [DataMember]
+        [Required]
+        [RegularExpression("[0-9]+")]
+        public string RequiredDigits { get; set; } = "42";
+
+        [DataMember]
+        [JsonConverter(typeof(TwoDigitStringConverter))]
+        [RegularExpression("[0-9]+")]
+        public string? ConverterDigits { get; set; }
+
+        [DataMember]
+        [RegularExpression("a|ab")]
+        public string? Alternation { get; set; }
+
+        [DataMember]
+        [RegularExpression("\\d+")]
+        public string? UnicodeDigits { get; set; }
+
+        [DataMember]
+        [RegularExpression("[0-9]+?")]
+        public string? LazyDigits { get; set; }
+    }
+
+    [DataContract]
     public class RequiredRegexApplication : Pixel.Automation.Core.Application
     {
         [DataMember]
@@ -631,6 +775,14 @@ public class ApplicationSchemaServiceFixture
         [Required(AllowEmptyStrings = true)]
         [RegularExpression("^(?:|allowed)$")]
         public string EmptyAllowed { get; set; } = string.Empty;
+    }
+
+    [DataContract]
+    public class DotNetOnlyRegexApplication : Pixel.Automation.Core.Application
+    {
+        [DataMember]
+        [RegularExpression(@"\A[0-9]+\z")]
+        public string Value { get; set; } = string.Empty;
     }
 
     [DataContract]
@@ -663,7 +815,22 @@ public class ApplicationSchemaServiceFixture
     {
         [DataMember]
         public int SecondIndex { get; set; }
+
         public override object Clone() => new SecondIdentity { Name = Name, SecondIndex = SecondIndex };
+    }
+
+    [DataContract]
+    [ControlIdentityType(typeof(OptionalRegexIdentity))]
+    public class OptionalRegexApplication : Pixel.Automation.Core.Application { }
+
+    [DataContract]
+    public class OptionalRegexIdentity : ControlIdentity
+    {
+        [DataMember]
+        [RegularExpression("\\d+")]
+        public string OptionalDigits { get; set; } = "unset";
+
+        public override object Clone() => new OptionalRegexIdentity { Name = Name, OptionalDigits = OptionalDigits };
     }
 
     [DataContract]
@@ -692,6 +859,19 @@ public class ApplicationSchemaServiceFixture
 
         public override void WriteJson(JsonWriter writer, SampleCode? value, JsonSerializer serializer) => writer.WriteValue("code:" + value?.Value);
         public JsonElement CreateJsonSchema() => ToJsonElement(new JObject { ["type"] = "string", ["pattern"] = "^code:.+$" });
+    }
+
+    public sealed class TwoDigitStringConverter : JsonConverter, IApplicationJsonSchemaProvider
+    {
+        public override bool CanConvert(Type objectType) => objectType == typeof(string);
+        public override object? ReadJson(JsonReader reader, Type objectType, object? existingValue, JsonSerializer serializer) =>
+            reader.TokenType == JsonToken.Null ? null : (string?)reader.Value;
+        public override void WriteJson(JsonWriter writer, object? value, JsonSerializer serializer) => writer.WriteValue((string?)value);
+        public JsonElement CreateJsonSchema() => ToJsonElement(new JObject
+        {
+            ["type"] = "string",
+            ["pattern"] = "^[0-9]{2}$"
+        });
     }
 
     [DataContract]

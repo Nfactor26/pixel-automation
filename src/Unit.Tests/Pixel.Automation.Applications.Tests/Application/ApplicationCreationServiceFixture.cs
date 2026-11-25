@@ -137,6 +137,8 @@ public sealed class ApplicationCreationServiceFixture
         var savedApplications = new List<ApplicationDescription>();
         var dataManager = Substitute.For<IApplicationDataManager>();
         dataManager.GetAllApplications().Returns(_ => savedApplications.ToArray());
+        dataManager.GetSavedApplication(Arg.Any<string>()).Returns(call => savedApplications.FirstOrDefault(application =>
+            !application.IsDeleted && string.Equals(application.ApplicationId, call.ArgAt<string>(0), StringComparison.Ordinal)));
         dataManager.AddApplicationAsync(Arg.Any<ApplicationDescription>()).Returns(call =>
         {
             savedApplications.Add(call.Arg<ApplicationDescription>());
