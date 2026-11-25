@@ -45,6 +45,7 @@ public abstract class AppiumNativeControlIdentity : ControlIdentity
     [DataMember(IsRequired = true, Order = 220)]
     [Display(Name = "Identifier", Order = 20, GroupName = "Search Strategy")]
     [Description("Identifier value used to search for the control")]
+    [Required]
     public string Identifier { get; set; }
 
     /// <summary>

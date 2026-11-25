@@ -9,6 +9,7 @@ using Pixel.Automation.Core.Interfaces;
 using System.Collections;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -337,19 +338,43 @@ public sealed class ApplicationSchemaService
             if (applicationRoot && property.UnderlyingName == nameof(IApplication.ApplicationName)) continue;
             var requiredAttribute = property.AttributeProvider?.GetAttributes(typeof(RequiredAttribute), inherit: true)
                 .OfType<RequiredAttribute>().FirstOrDefault();
+            var regularExpressionAttribute = property.AttributeProvider?.GetAttributes(typeof(RegularExpressionAttribute), inherit: true)
+                .OfType<RegularExpressionAttribute>().FirstOrDefault();
+            var descriptionAttribute = property.AttributeProvider?.GetAttributes(typeof(DescriptionAttribute), inherit: true)
+                .OfType<DescriptionAttribute>().FirstOrDefault();
+            var clrProperty = type.GetProperty(property.UnderlyingName ?? property.PropertyName ?? string.Empty,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var disallowNullAttribute = (clrProperty?.GetCustomAttributes(typeof(DisallowNullAttribute), inherit: true).Length ?? 0) > 0
+                || (clrProperty != null && new NullabilityInfoContext().Create(clrProperty).WriteState == NullabilityState.NotNull);
             var propertyDefault = defaults == null ? null : property.ValueProvider?.GetValue(defaults);
             var hasDefault = context.IncludeDefaults && defaults != null;
             var nullability = GetNullabilityInfo(type, property);
             var propertySchema = BuildTypeSchema(property.PropertyType!, propertyDefault, hasDefault, context,
                 nullability, GetPropertyConverter(property), GetPropertyItemConverter(property),
-                requiredAttribute == null && AllowsNull(property.PropertyType!, nullability, property));
+                requiredAttribute == null && !disallowNullAttribute
+                    && AllowsNull(property.PropertyType!, nullability, property));
+            if (descriptionAttribute != null)
+                propertySchema["description"] ??= descriptionAttribute.Description;
+            if (regularExpressionAttribute != null)
+            {
+                propertySchema["pattern"] = regularExpressionAttribute.Pattern;
+                propertySchema["description"] ??= regularExpressionAttribute.ErrorMessage ?? "Value must match the supported format.";
+            }
             if (requiredAttribute != null)
             {
-                if (property.PropertyType == typeof(string) && !requiredAttribute.AllowEmptyStrings)
+                if (property.PropertyType == typeof(string) && !requiredAttribute.AllowEmptyStrings
+                    && regularExpressionAttribute == null)
                 {
                     propertySchema["description"] ??= "A non-whitespace string is required.";
                     propertySchema["minLength"] = 1;
                     propertySchema["pattern"] = "\\S";
+                }
+                else if (property.PropertyType == typeof(string) && !requiredAttribute.AllowEmptyStrings
+                    && regularExpressionAttribute != null)
+                {
+                    propertySchema["description"] ??= "A non-whitespace string is required.";
+                    propertySchema["minLength"] = 1;
+                    AddPatternConstraint(propertySchema, "\\S");
                 }
                 else
                 {
@@ -400,6 +425,28 @@ public sealed class ApplicationSchemaService
         }
         schema["additionalProperties"] = false;
         return schema;
+    }
+
+    private static void AddPatternConstraint(JObject schema, string pattern)
+    {
+        // JSON Schema only allows one pattern keyword at a level, so retain each independent rule under allOf.
+        if (schema.TryGetValue("pattern", out var existingPattern))
+        {
+            schema.Remove("pattern");
+            if (schema["allOf"] is not JArray constraints)
+            {
+                constraints = new JArray();
+                schema["allOf"] = constraints;
+            }
+            constraints.Add(new JObject { ["pattern"] = existingPattern.DeepClone() });
+        }
+
+        if (schema["allOf"] is not JArray allOf)
+        {
+            allOf = new JArray();
+            schema["allOf"] = allOf;
+        }
+        allOf.Add(new JObject { ["pattern"] = pattern });
     }
 
     private JObject BuildTypeSchema(Type declaredType, object? defaults, bool hasDefault, SchemaContext context,
@@ -574,6 +621,20 @@ public sealed class ApplicationSchemaService
                 GetPropertyConverter(property), GetPropertyItemConverter(property));
             property.ValueProvider!.SetValue(instance, converted);
         }
+
+        if (instance is IValidatableObject validatable)
+        {
+            var validationErrors = validatable.Validate(new ValidationContext(instance)).ToArray();
+            if (validationErrors.Length > 0)
+            {
+                var messages = validationErrors.Select(error =>
+                {
+                    var memberPath = string.Join(", ", error.MemberNames);
+                    return string.IsNullOrWhiteSpace(memberPath) ? error.ErrorMessage : $"{memberPath}: {error.ErrorMessage}";
+                });
+                throw new JsonSerializationException($"Input validation failed: {string.Join("; ", messages)}");
+            }
+        }
     }
 
     private void ValidateIdentityInput(Type applicationType, Type rootIdentityType, JObject values, IReadOnlyList<Type> identityTypes)
@@ -616,6 +677,7 @@ public sealed class ApplicationSchemaService
         if (!nullableValueType && !referenceType) return false;
 
         if (property?.Required is Required.Always or Required.DisallowNull) return false;
+        if (property?.AttributeProvider?.GetAttributes(typeof(DisallowNullAttribute), inherit: true).Any() == true) return false;
         if (property?.Required == Required.AllowNull) return true;
         if (nullableValueType) return true;
 

@@ -2,6 +2,7 @@
 using Pixel.Automation.Core.Controls;
 using System;
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Runtime.Serialization;
 
 namespace Pixel.Automation.Java.Access.Bridge.Components;
@@ -46,6 +47,8 @@ public class JavaControlIdentity : ControlIdentity
     string role;
     [DataMember(Order = 230)]
     [Category("Identification")]
+    [Required]
+    [Description("Accessible role used by the Java locator to identify this control.")]
     public string Role
     {
         get

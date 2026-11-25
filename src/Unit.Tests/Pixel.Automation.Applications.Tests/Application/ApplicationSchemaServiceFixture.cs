@@ -15,6 +15,7 @@ using Pixel.Automation.Web.Playwright.Components;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text.Json;
@@ -404,6 +405,15 @@ public class ApplicationSchemaServiceFixture
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateControlIdentity(playwrightKey,
             typeof(Pixel.Automation.Web.Playwright.Components.WebControlIdentity), JObject.Parse("""{"ApplicationId":"forged"}""")));
 
+        var seleniumKey = ApplicationTypeRegistry.GetTypeKey(typeof(Pixel.Automation.Web.Selenium.Components.WebApplication));
+        var seleniumSchema = ToObject(service.GetControlIdentitySchemas(seleniumKey).Single().Schema);
+        Assert.That(seleniumSchema["required"]!.Values<string>(), Does.Contain("FindByStrategy"));
+        var strategyPatterns = seleniumSchema["properties"]!["FindByStrategy"]!["allOf"]!.Values<JObject>()
+            .Select(constraint => constraint["pattern"]!.Value<string>()).ToArray();
+        Assert.That(strategyPatterns, Does.Contain("^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S])"));
+        Assert.That(strategyPatterns, Does.Contain("\\S"));
+        Assert.That(seleniumSchema["properties"]!["Identifier"]!["pattern"]!.Value<string>(), Is.EqualTo("\\S"));
+
         var windowsSchema = ToObject(service.GetControlIdentitySchemas(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication))).Single().Schema);
         Assert.That(windowsSchema["properties"]!["AutomationId"], Is.Not.Null);
         Assert.That(windowsSchema["properties"]!["Depth"], Is.Null);
@@ -421,6 +431,27 @@ public class ApplicationSchemaServiceFixture
         var windowsSettings = ToObject(service.GetApplicationSettingsSchema(ApplicationTypeRegistry.GetTypeKey(typeof(WinApplication))));
         Assert.That(windowsSettings["properties"]!["ExecutablePath"], Is.Not.Null);
         Assert.That(windowsSettings["properties"]!["WindowStyle"]!["enum"], Is.Not.Null);
+    }
+
+    [Test]
+    public void RequiredAndRegularExpressionConstraintsComposeForStrings()
+    {
+        var service = CreateService(typeof(RequiredRegexApplication));
+        var typeKey = ApplicationTypeRegistry.GetTypeKey(typeof(RequiredRegexApplication));
+        var schema = ToObject(service.GetApplicationSettingsSchema(typeKey));
+        var requiredValueSchema = (JObject)schema["properties"]![nameof(RequiredRegexApplication.Value)]!;
+        Assert.That(requiredValueSchema["allOf"]!.Values<JObject>().SelectMany(constraint => constraint.Properties())
+            .Select(property => property.Value.Value<string>()), Is.EquivalentTo(new[] { "^(?:\\s*|accepted)$", "\\S" }));
+
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("""{"Value":"   ","EmptyAllowed":""}""")));
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(typeKey,
+            JObject.Parse("""{"Value":"not-accepted","EmptyAllowed":""}""")));
+
+        var created = (RequiredRegexApplication)service.CreateApplication(typeKey,
+            JObject.Parse("""{"Value":"accepted","EmptyAllowed":""}"""));
+        Assert.That(created.Value, Is.EqualTo("accepted"));
+        Assert.That(created.EmptyAllowed, Is.Empty, "Required.AllowEmptyStrings remains honored when regex rules are present.");
     }
 
     [Test]
@@ -559,6 +590,20 @@ public class ApplicationSchemaServiceFixture
         [DataMember]
         [Browsable(false)]
         public string HiddenRuntime { get; set; } = "must not appear";
+    }
+
+    [DataContract]
+    public class RequiredRegexApplication : Pixel.Automation.Core.Application
+    {
+        [DataMember]
+        [Required]
+        [RegularExpression("^(?:\\s*|accepted)$")]
+        public string Value { get; set; } = string.Empty;
+
+        [DataMember]
+        [Required(AllowEmptyStrings = true)]
+        [RegularExpression("^(?:|allowed)$")]
+        public string EmptyAllowed { get; set; } = string.Empty;
     }
 
     [DataContract]

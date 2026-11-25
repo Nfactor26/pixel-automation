@@ -19,8 +19,10 @@ public class WebControlIdentity : ControlIdentity
     ///  FindBy strategy used to search for a control e.g. id, name, css3selector, etc.     
     /// </summary>
     [DataMember(IsRequired = true, Order = 210)]
+    [Required]
+    [RegularExpression("^(Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S])")]
     [Display(Name = "Find By", Order = 10, GroupName = "Search Strategy")]
-    [Description(" FindBy strategy used to search for a control.For ex: id,name,css3selector,etc.")]
+    [Description("Required Selenium locator strategy: Id, ClassName, CssSelector, LinkText, Name, PartialLinkText, TagName, or XPath.")]
     public virtual string FindByStrategy
     {
         get
@@ -45,8 +47,9 @@ public class WebControlIdentity : ControlIdentity
     /// Identifier value used to search for the control i.e. name of control if FindByStrategy is name,etc.
     /// </summary>
     [DataMember(IsRequired = true, Order = 220)]
+    [Required]
     [Display(Name = "Identifier", Order = 20, GroupName = "Search Strategy")]
-    [Description("Identifier value used to search for the control")]
+    [Description("Non-whitespace locator value interpreted using FindByStrategy.")]
     public string Identifier { get; set; }
 
     /// <summary>

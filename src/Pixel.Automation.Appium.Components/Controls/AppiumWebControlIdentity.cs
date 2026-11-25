@@ -3,6 +3,7 @@ using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Enums;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Linq;
 using System.Runtime.Serialization;
 
 namespace Pixel.Automation.Appium.Components;
@@ -13,7 +14,7 @@ namespace Pixel.Automation.Appium.Components;
 [DataContract]
 [Serializable]
 [ContainerEntity(typeof(AppiumControlEntity))]
-public class AppiumWebControlIdentity : ControlIdentity
+public class AppiumWebControlIdentity : ControlIdentity, IValidatableObject
 {
     #region Search Strategy
        
@@ -23,6 +24,8 @@ public class AppiumWebControlIdentity : ControlIdentity
     [DataMember(IsRequired = true, Order = 210)]
     [Display(Name = "Find By", Order = 10, GroupName = "Search Strategy")]
     [Description(" FindBy strategy used to search for a control.For ex: id,name,css3selector,etc.")]
+    [Required]
+    [RegularExpression("^(?:Id|ClassName|CssSelector|LinkText|Name|PartialLinkText|TagName|XPath)$(?![\\s\\S])")]
     public virtual string FindByStrategy { get; set; }
  
     /// <summary>
@@ -31,6 +34,7 @@ public class AppiumWebControlIdentity : ControlIdentity
     [DataMember(IsRequired = true, Order = 220)]
     [Display(Name = "Identifier", Order = 20, GroupName = "Search Strategy")]
     [Description("Identifier value used to search for the control")]
+    [Required]
     public string Identifier { get; set; }
 
     /// <summary>
@@ -58,7 +62,9 @@ public class AppiumWebControlIdentity : ControlIdentity
     [DataMember(IsRequired = true, Order = 510)]
     [Display(Name = "Frame Hierarchy", Order = 10, GroupName = "Frame Details")]
     [Description("Details of frame hierarchy in web page  which contains the element")]
+#nullable enable
     public List<FrameIdentity> FrameHierarchy { get; set; } = new List<FrameIdentity>();
+#nullable restore
 
 
     #endregion Frame Details
@@ -92,6 +98,12 @@ public class AppiumWebControlIdentity : ControlIdentity
 
         };
         return clone;
+    }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (FrameHierarchy != null && FrameHierarchy.Any(frame => frame == null))
+            yield return new ValidationResult("Frame hierarchy entries cannot be null.", new[] { nameof(FrameHierarchy) });
     }
 
     public override string ToString()

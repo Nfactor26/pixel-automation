@@ -25,6 +25,9 @@
     <ProjectReference Include="..\..\Pixel.Automation.Web.Playwright.Components\Pixel.Automation.Web.Playwright.Components.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.Web.Selenium.Components\Pixel.Automation.Web.Selenium.Components.csproj" />
     <ProjectReference Include="..\..\Pixel.Automation.UIA.Components\Pixel.Automation.UIA.Components.csproj" />
+    <ProjectReference Include="..\..\Pixel.Automation.Java.Access.Bridge.Components\Pixel.Automation.Java.Access.Bridge.Components.csproj" />
+    <ProjectReference Include="..\..\Pixel.Automation.Appium.Components\Pixel.Automation.Appium.Components.csproj" />
+    <ProjectReference Include="..\..\Pixel.Automation.RestApi.Components\Pixel.Automation.RestApi.Components.csproj" />
   </ItemGroup>
 
   <ItemGroup>

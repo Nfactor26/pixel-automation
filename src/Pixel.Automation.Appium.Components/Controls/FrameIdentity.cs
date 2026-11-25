@@ -2,13 +2,17 @@
 using Pixel.Automation.Core.Controls;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.Serialization;
 
 namespace Pixel.Automation.Appium.Components;
 
 [DataContract]
 [Serializable]
-public class FrameIdentity : NotifyPropertyChanged
+public class FrameIdentity : NotifyPropertyChanged, IValidatableObject
 {
 
     string findByStrategy;
@@ -18,6 +22,8 @@ public class FrameIdentity : NotifyPropertyChanged
     /// </summary>
     [DataMember(IsRequired = true, Order = 10)]
     [Display(Name = "Find By", GroupName = "Configuration", Order = 10, Description = "FindBy strategy used to search for frame. Supported values are Id, Name, Index, CssSelector, XPath")]
+    [DisallowNull]
+    [RegularExpression("^(?:Id|Name|Index|CssSelector|XPath)$(?![\\s\\S])")]
     public virtual string FindByStrategy
     {
         get
@@ -43,6 +49,7 @@ public class FrameIdentity : NotifyPropertyChanged
     /// </summary>
     [DataMember(IsRequired = true, Order = 20)]
     [Display(Name = "Identifier", GroupName = "Configuration", Order = 20, Description = "Identifier used to search for the control")]
+    [Required]
     public virtual string Identifier
     {
         get; set;
@@ -59,6 +66,28 @@ public class FrameIdentity : NotifyPropertyChanged
     {
         FindByStrategy = "Name";
     }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (string.IsNullOrWhiteSpace(FindByStrategy))
+            yield return new ValidationResult("A frame find-by strategy is required.", new[] { nameof(FindByStrategy) });
+
+        if (string.Equals(FindByStrategy, "Index", StringComparison.Ordinal)
+            && !TryParseFrameIndex(Identifier, out _))
+        {
+            yield return new ValidationResult("Frame index must be a nonnegative 32-bit integer.", new[] { nameof(Identifier) });
+        }
+    }
+
+    public int ParseFrameIndex()
+    {
+        if (!TryParseFrameIndex(Identifier, out var index))
+            throw new FormatException("Frame index must be a nonnegative 32-bit integer.");
+        return index;
+    }
+
+    private static bool TryParseFrameIndex(string value, out int index) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out index) && index >= 0;
 
     public override string ToString()
     {

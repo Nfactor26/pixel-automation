@@ -37,6 +37,22 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `add_screen`: validates a screen name, persists it on the application by ID, and refreshes the explorer without changing selection.
 - `add_control`: validates and registers a plugin identity on the requested screen, then refreshes the owning application's explorer projection when Designer is attached.
 
+## Installed application capability matrix
+
+This matrix records automated coverage for concrete application types represented by the repository's plugin assemblies. `MCP` means exercised through the SDK endpoint fixture; `Service` means exercised directly through `Pixel.Automation.Applications` tests. A type appears in a running Designer only when its plugin is installed and discovered. “Pending” means the operation still needs focused verification.
+
+| Application type | Discover type key | Create and read settings | Revision-checked settings update | Register and read control identity |
+| --- | --- | --- | --- | --- |
+| Playwright WebApplication | Verified (MCP) | Verified (MCP) | Verified (Service; MCP response path) | Verified (MCP, `Identifier`) |
+| Selenium WebApplication | Verified (MCP) | Verified (MCP) | Verified (MCP, `GridUrl`, omitted settings preserved) | Verified (MCP, `FindByStrategy`, `Identifier`, frame default) |
+| Windows UI Automation WinApplication | Verified (MCP) | Verified (MCP) | Verified (Service) | Verified (MCP, `AutomationId`, `NameProperty`) |
+| Java Access Bridge JavaApplication | Verified (MCP) | Verified (MCP) | Verified (MCP, `LaunchArguments`, omitted settings preserved) | Verified (MCP, `Role`, `ControlName`) |
+| Android Appium AndroidApplication | Verified (MCP) | Verified (MCP, defaults and `Capabilities`) | Verified (MCP, `Capabilities`, omitted settings preserved) | Verified (MCP, native and web identities) |
+| iOS Appium application | Unavailable (no concrete application type) | Unavailable | Unavailable | Unavailable |
+| RestApiApplication | Verified (MCP) | Verified (MCP, `BaseUrl`) | Verified (MCP, `BaseUrl`) | Unsupported by current plugin metadata (no control identity registration) |
+
+The abstract Appium base and the commented iOS application are not concrete discoverable application types; iOS remains unavailable because this repository has no concrete iOS application. Selenium's settings patch and control round-trip and Java's settings, update, identity validation, and control readback were exercised through the SDK MCP client and shared services. The Java fixture does not launch a Java application or connect to the Java Access Bridge; live Java Access Bridge locator playback remains unverified. Android's fixture verifies MCP schemas, defaults, capability updates and both identity types, but does not connect to an Appium server or device; live locator playback remains unverified. Other cells use the indicated test boundary; none imply a live browser, Selenium Grid, Android device, or Designer UI session.
+
 Successful calls return ordinary structured JSON with stable camel-case fields. Query failures return an MCP tool error whose text is JSON containing `code`, `message` and `targetId`. A malformed exact version returns `InvalidVersion`. Unexpected exceptions are logged with details in Designer; the client receives a generic `InternalError` response.
 
 Successful calls also include the same JSON in a text content block so clients can consume either result representation.
@@ -175,6 +191,132 @@ Read the saved identity with `get_control`, using the returned IDs:
 ```
 
 In headless mode, `explorerUpdated` is `null`. Designer reports `false` with a warning if its committed snapshot cannot verify the exact revision and screen membership. A confirmed remote save retains its assigned IDs and persistence outcome even if local repair or explorer refresh fails. Do not repeat registration; read the control by ID to check the saved result.
+
+## Selenium example
+
+The two installed web plugins both call their application class `WebApplication`; use the returned stable `typeKey` to select the intended plugin. Selenium's editable settings include `PreferredBrowser`, `TargetUri`, `UseGrid`, and `GridUrl`:
+
+```json
+{
+  "typeKey": "Pixel.Automation.Web.Selenium.Components:Pixel.Automation.Web.Selenium.Components.WebApplication",
+  "applicationName": "Selenium storefront",
+  "settings": {
+    "PreferredBrowser": "Chrome",
+    "TargetUri": "https://example.test/store",
+    "UseGrid": true,
+    "GridUrl": "https://grid.example.test:4444/wd/hub"
+  }
+}
+```
+
+Read the created application to get its `applicationId`, `homeScreenId`, and `settingsRevision`. Patch only `GridUrl` with that revision; omitted settings remain unchanged:
+
+```json
+{"applicationId":"app-123","expectedRevision":"sha256:...","settingsPatch":{"GridUrl":"https://grid-next.example.test:4444/wd/hub"}}
+```
+
+Register a Selenium control with one strategy supported by its locator (`Id`, `ClassName`, `CssSelector`, `LinkText`, `Name`, `PartialLinkText`, `TagName`, or `XPath`) and a non-whitespace `Identifier`:
+
+```json
+{"applicationId":"app-123","screenId":"screen-home","controlName":"Submit","identity":{"FindByStrategy":"CssSelector","Identifier":"#submit"}}
+```
+
+The `add_control` result supplies `controlId` and version `1.0`. Read it back with:
+
+```json
+{"applicationId":"app-123","controlId":"control-456","version":"1.0"}
+```
+
+`get_control` returns the native `FindByStrategy` and `Identifier`, version, and owning screen. A nested Selenium frame may omit `FindByStrategy` to use the plugin's existing `Name` default; if provided, frame strategies are exactly `Id`, `Name`, `Index`, `CssSelector`, or `XPath`. When a frame uses `Index`, its string `Identifier` must parse as a nonnegative 32-bit integer (for example, `"0"`). Nonnumeric, negative, and overflowing indexes are rejected before registration writes.
+
+## Java Access Bridge example
+
+`JavaApplication` is discovered as a Windows application. Its writable settings include `ExecutablePath`, `WorkingDirectory`, `WindowStyle`, `UseShellExecute`, and `LaunchArguments`. When `WorkingDirectory` is omitted, the Java plugin derives it from the executable path. `Role` is required for each `JavaControlIdentity` because the Java locator always compares the accessible role; the hidden scrape depth and process ID are not writable MCP fields.
+
+Create a Java application, then read its IDs and settings revision:
+
+```json
+{
+  "typeKey": "Pixel.Automation.Java.Access.Bridge.Components:Pixel.Automation.Java.Access.Bridge.Components.JavaApplication",
+  "applicationName": "Java sample",
+  "settings": {
+    "ExecutablePath": "C:\\Apps\\Sample\\sample.exe",
+    "WindowStyle": "Maximized",
+    "UseShellExecute": true,
+    "LaunchArguments": "--initial"
+  }
+}
+```
+
+Patch only `LaunchArguments` with the revision from `get_application`; omitted settings are retained:
+
+```json
+{"applicationId":"app-123","expectedRevision":"sha256:...","settingsPatch":{"LaunchArguments":"--updated --safe"}}
+```
+
+Register a Java control on the returned Home screen and read it back using the returned control ID and version:
+
+```json
+{"applicationId":"app-123","screenId":"screen-home","controlName":"Save button","identity":{"Role":"push button","ControlName":"Save"}}
+```
+
+The SDK fixture verifies Java type discovery and schema output, settings creation and patch readback (including the working-directory fallback), rejection of missing or blank roles before a control write, and the saved role, control name, owning screen, and version. A live Java Access Bridge session is still needed to verify that a running Java application exposes matching accessible roles and that locator playback succeeds.
+
+## Android Appium example
+
+`AndroidApplication` is discovered with Android and UIAutomator2 constructor defaults. Its settings schema includes a string-valued `Capabilities` dictionary. Its two registered identity schemas are `AndroidNativeControlIdentity` and `AppiumWebControlIdentity`; use each returned `identityType` key to select the identity when registering a control.
+
+Create an Android application with additional string capabilities, read its `settingsRevision`, then patch only the capabilities that need changing:
+
+```json
+{
+  "typeKey": "Pixel.Automation.Appium.Components:Pixel.Automation.Appium.Components.Android.AndroidApplication",
+  "applicationName": "Android sample",
+  "settings": {
+    "DeviceName": "Pixel_8_API_35",
+    "App": "C:\\Apps\\sample.apk",
+    "Capabilities": { "appium:appWaitActivity": "com.example.MainActivity" }
+  }
+}
+```
+
+```json
+{"applicationId":"app-123","expectedRevision":"sha256:...","settingsPatch":{"Capabilities":{"appium:appWaitActivity":"com.example.MainActivity","appium:autoGrantPermissions":"true"}}}
+```
+
+The supplied `Capabilities` dictionary replaces the entire field. Callers must send the complete dictionary they want to retain, including existing entries. Other omitted application settings are preserved.
+
+Register a native selector or a web-view selector on the returned Home screen. Replace the identity discriminators with the corresponding stable keys from `list_application_types`:
+
+```json
+{"applicationId":"app-123","screenId":"screen-home","controlName":"Native button","identity":{"identityType":"Pixel.Automation.Appium.Components:Pixel.Automation.Appium.Components.Android.AndroidNativeControlIdentity","FindByStrategy":"Accessibility Id","Identifier":"save"}}
+```
+
+```json
+{"applicationId":"app-123","screenId":"screen-home","controlName":"Web button","identity":{"identityType":"Pixel.Automation.Appium.Components:Pixel.Automation.Appium.Components.AppiumWebControlIdentity","FindByStrategy":"CssSelector","Identifier":"#save"}}
+```
+
+Both locators require a supported `FindByStrategy` and nonblank `Identifier`. Web frame indexes use a string identifier containing a nonnegative 32-bit integer (for example, `"0"`); omitted frame strategies retain the plugin's `Name` default. The SDK MCP fixture verifies the generated settings and both identity schemas, defaults, capability dictionary replacement and preservation of supplied entries, valid native/web control readback, and rejection of missing or unregistered identity kinds and invalid locator values before writes. This is MCP and service coverage only; live Appium server, Android device, native lookup, and web-view playback checks remain pending.
+
+## REST API example
+
+`RestApiApplication` exposes `BaseUrl` as an editable setting. The runtime-only `RestClient` is excluded from the settings schema. REST applications do not register control identity schemas, so `add_control` returns `UnsupportedApplicationType` for their Home screen.
+
+Create with a fixture HTTPS URL, then patch `BaseUrl` with the revision returned by `get_application`:
+
+```json
+{
+  "typeKey": "Pixel.Automation.RestApi.Components:Pixel.Automation.RestApi.Components.RestApiApplication",
+  "applicationName": "REST sample",
+  "settings": { "BaseUrl": "https://api.example.test/v1" }
+}
+```
+
+```json
+{"applicationId":"app-123","expectedRevision":"sha256:...","settingsPatch":{"BaseUrl":"https://api.example.test/v2"}}
+```
+
+The SDK fixture covers discovery, schema visibility, creation/readback, and revision-checked updates without making network requests.
 
 ## Example client configuration
 

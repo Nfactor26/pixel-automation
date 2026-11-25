@@ -18,6 +18,8 @@ public class AndroidNativeControlIdentity : AppiumNativeControlIdentity
     [Display(Name = "(Android) Find By", Order = 10, GroupName = "Search Strategy")]
     [Description("FindBy strategy used to search for a control")]
     [DataMember(IsRequired = true, Order = 210)]
+    [Required]
+    [RegularExpression("^(?:Id|Name|ClassName|Accessibility Id|Android UI Automator|Android Data Matcher|Android View Matcher|XPath)$(?![\\s\\S])")]
     public override string FindByStrategy { get => base.FindByStrategy; set => base.FindByStrategy = value; }
 
     /// </inheritdoc>

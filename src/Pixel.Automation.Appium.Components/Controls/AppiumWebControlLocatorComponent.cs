@@ -529,7 +529,7 @@ public class AppiumWebControlLocatorComponent : ServiceComponent, IControlLocato
                 webDriver.SwitchTo().Frame(identity);
                 break;
             case "Index":
-                webDriver.SwitchTo().Frame(int.Parse(identity));
+                webDriver.SwitchTo().Frame(frame.ParseFrameIndex());
                 break;
             case "CssSelector":
             case "XPath":
