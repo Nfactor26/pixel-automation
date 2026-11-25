@@ -1,5 +1,20 @@
 # Designer MCP application pilot
 
+## Implementation status
+
+The application and control pilot is implemented through all nine tools. Offline Designer acceptance is complete. Live service-backed verification remains pending.
+
+| Pilot scope | Implemented behavior and reference |
+| --- | --- |
+| Type discovery and plugin schemas | Stable application and identity keys, constructor defaults, generic settings conversion, and plugin validation. [Schema service guide](ApplicationSchemaService.md) |
+| Application and control reads | Paged listings, committed settings and screen counts, single-owner control membership, and numeric control version lookup. Exact reads use the requested application's local directory. [Query service guide](ApplicationRepositoryQueryService.md) |
+| Endpoint and reusable libraries | The Applications and MCP libraries are cross-platform. Designer supplies the live repository, application services, and explorer callbacks. Headless hosts can use the same tool group. [Tool organization](DesignerMcpEndpoint.md#tool-organization) |
+| Application, screen, and control writes | Application creation adds a Home screen. Revision checks protect settings updates. Screen creation and control registration share persistence with Designer, preserve selection on refresh, and reconcile partial saves using the assigned IDs. [Tool reference and examples](DesignerMcpEndpoint.md#available-tools) |
+| Plugin coverage and acceptance | The capability matrix covers installed Playwright, Selenium, Windows, Java, Android, and REST types. The offline run verifies Designer and MCP readback after restart. [Capability matrix](DesignerMcpEndpoint.md#installed-application-capability-matrix) · [Offline acceptance](DesignerMcpEndpoint.md#task-10-end-to-end-verification-2026-11-25) |
+| Follow-up review | All five tasks are complete. They cover atomic local writes, exact-ID lookup, typed identity errors, regex validation, and cleanup of the schema service and endpoint fixture. [Review record and test results](DESIGNER-MCP-APPLICATION-REVIEW.md) |
+
+The sections below preserve the original plan. Use the endpoint reference for current request and response shapes.
+
 ## Goal and first demonstration
 
 Connect a model to a running Pixel Designer with no project open. Have it create a Playwright application and a Windows application, edit their settings, add screens and register controls. A user should see the results in the explorer, make a change there, and have the model read it back on its next call. Restart Designer and retrieve the same objects by ID.

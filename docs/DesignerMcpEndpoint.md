@@ -2,6 +2,8 @@
 
 Designer can expose application and control tools over the official MCP C# SDK's Streamable HTTP transport. The `Pixel.Automation.Mcp` library provides the reusable `McpEndpoint`, application tool adapters, result models and error formatting. Designer registers its existing application services and tools with the endpoint; the endpoint itself only owns HTTP hosting and lifecycle.
 
+See the [implementation status](DESIGNER-MCP-APPLICATION-PLAN.md#implementation-status) for the full pilot and follow-up review.
+
 ## Enable and authenticate
 
 The endpoint is disabled by default. In the local Designer `appsettings.json`, set:
@@ -94,7 +96,7 @@ The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer
 
 The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
 
-Earlier verification counts below predate the `add_screen` tool and are retained as historical refactor results. Current task-specific verification is recorded in the implementation report.
+The [follow-up review](DESIGNER-MCP-APPLICATION-REVIEW.md#verification) records the latest focused test and build results. The [offline acceptance run](#task-10-end-to-end-verification-2026-11-25) records the live Designer checks.
 
 A live Designer smoke run used a disposable offline data directory. It opened with no automation project, connected an SDK client, discovered all six tools, created Playwright and Windows applications, queried each saved application, showed both in the explorer, saved a UI rename and read the new name through MCP. Closing the window released the configured port. The process remained alive without a window after graceful close and required explicit termination; investigate that process lifetime separately if a fully clean process exit is required.
 

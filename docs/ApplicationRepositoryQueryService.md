@@ -1,6 +1,6 @@
 # Application repository query service
 
-`ApplicationRepositoryQueryService` reads committed applications, screens, control memberships and control revisions through the configured `IApplicationDataManager`. It does not cache the application inventory: each call loads the current saved application descriptions, so a saved rename, screen change, deletion or control move is visible on the next query. Application and control details are projected to detached results; runtime application objects are not returned.
+`ApplicationRepositoryQueryService` reads committed applications, screens, control memberships and control revisions through the configured `IApplicationDataManager`. Each call reads current saved data, so a committed rename, screen change, deletion or control move is visible on the next query. Application and control details are returned as detached projections.
 
 The registry, query service, schema service and application creation service live in the cross-platform `Pixel.Automation.Applications` project. The query API keeps IDs, names, revisions, paging and errors strongly typed, and exposes detached plugin-defined settings and identities as `System.Text.Json.JsonElement`. The library depends on Core and Persistence.Services.Client and does not reference Designer, WPF or Windows Forms.
 
@@ -10,6 +10,8 @@ The registry, query service, schema service and application creation service liv
 - `GetApplication(applicationId)` returns application metadata, detached persisted settings, an opaque `SettingsRevision`, and each screen with its active control count.
 - `ListControls(applicationId, screenId, nameFilter, page, pageSize)` returns compact summaries for an application or one of its screens. The optional name filter is a case-insensitive substring. Each control result includes its single owning `ScreenId` and `ScreenName`.
 - `GetControl(applicationId, controlId, exactVersion)` returns one control revision and a detached identity projection. Omit `exactVersion` to read the latest active revision; supply a `Version` to select that exact revision.
+
+`GetApplication` and `GetControl` use `IApplicationDataManager.GetSavedApplication`. The lookup prefers `<id>.app` and can read a single legacy `.app` file in that application's directory when the embedded ID matches. Unrelated application files are outside the lookup. A malformed target or multiple legacy candidates produce a read failure. Exact queries read local committed state. The persistence reconciliation path handles remote fallback and local repair.
 
 ## Ownership and memberships
 
@@ -31,9 +33,9 @@ List methods use zero-based pages. `page` must be zero or greater; `pageSize` mu
 
 ## Errors
 
-Queries report failures as `RepositoryQueryException`, with a stable `RepositoryQueryErrorCode` and a `TargetId`:
+Expected query failures use `RepositoryQueryException`, with a stable `RepositoryQueryErrorCode` and a `TargetId`:
 
-- `UnknownApplication` for a missing or deleted application.
+- `UnknownApplication` for a missing or deleted application, or an invalid application ID passed to an exact query.
 - `UnsupportedApplicationType` when the saved type is not installed or the requested control has no supported identity.
 - `UnknownScreen` for a missing screen; `ScreenBelongsToAnotherApplication` for a screen ID owned elsewhere.
 - `UnknownControl` for an absent membership, missing revision, or deleted latest control.
