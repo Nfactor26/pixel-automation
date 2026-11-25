@@ -20,7 +20,7 @@ public class FrameIdentity : NotifyPropertyChanged, IValidatableObject
     ///  FindBy strategy used to search for a control.
     ///  For ex : id,name,css3selector,etc.
     /// </summary>
-    [DataMember(IsRequired = true, Order = 10)]
+    [DataMember(Order = 10)]
     [Display(Name = "Find By", GroupName = "Configuration", Order = 10, Description = "FindBy strategy used to search for frame. Supported values are Id, Name, Index, CssSelector, XPath")]
     [DisallowNull]
     [RegularExpression("^(?:Id|Name|Index|CssSelector|XPath)$(?![\\s\\S])")]

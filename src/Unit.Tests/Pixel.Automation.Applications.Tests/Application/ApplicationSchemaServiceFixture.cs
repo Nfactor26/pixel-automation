@@ -16,6 +16,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text.Json;
@@ -44,7 +45,7 @@ public class ApplicationSchemaServiceFixture
 
         Assert.That(properties.Properties().Select(property => property.Name), Is.EquivalentTo(new[]
         {
-            "ApplicationName", "InheritedLabel", "AddedProperty", "OptionalCount", "OptionalText", "Count", "Amount", "Mode", "Endpoint", "Catalog", "KeyedCatalog", "UniqueNumbers", "Tree", "ConvertedCode", "Enabled", "Duration", "DisallowNullDefault", "CamelMode", "Permissions", "DateLookingText", "PreciseAmount", "LargeMagnitude", "SmallMagnitude", "TinyPrecision", "OptionalPrecision", "DoubleSamples", "DoubleMap"
+            "ApplicationName", "InheritedLabel", "AddedProperty", "OptionalCount", "OptionalText", "Count", "Amount", "Mode", "Endpoint", "Catalog", "KeyedCatalog", "UniqueNumbers", "Tree", "ConvertedCode", "Enabled", "Duration", "DisallowNullDefault", "ExplicitAllowNullContract", "ExplicitAllowNullInteger", "AnnotatedDisallowNull", "CamelMode", "Permissions", "DateLookingText", "PreciseAmount", "LargeMagnitude", "SmallMagnitude", "TinyPrecision", "OptionalPrecision", "DoubleSamples", "DoubleMap"
         }));
         Assert.That(properties["ApplicationId"], Is.Null);
         Assert.That(properties["HiddenRuntime"], Is.Null);
@@ -208,6 +209,20 @@ public class ApplicationSchemaServiceFixture
         Assert.That(properties["DisallowNullDefault"]!["default"], Is.Null);
         Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(applicationKey,
             JObject.Parse("{\"DisallowNullDefault\":null}")));
+        Assert.That(properties["AnnotatedDisallowNull"]!["anyOf"], Is.Null);
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(applicationKey,
+            JObject.Parse("{\"AnnotatedDisallowNull\":null}")));
+
+        Assert.That(properties["ExplicitAllowNullContract"]!["anyOf"]!.Any(branch =>
+            branch["type"]?.Value<string>() == "null"), Is.True);
+        var explicitlyAllowedNull = (SyntheticApplication)service.CreateApplication(applicationKey,
+            JObject.Parse("{\"ExplicitAllowNullContract\":null}"));
+        Assert.That(explicitlyAllowedNull.ExplicitAllowNullContract, Is.Null);
+
+        Assert.That(properties["ExplicitAllowNullInteger"]!["type"]!.Value<string>(), Is.EqualTo("integer"));
+        Assert.That(properties["ExplicitAllowNullInteger"]!["anyOf"], Is.Null);
+        Assert.Throws<ApplicationValueConversionException>(() => service.CreateApplication(applicationKey,
+            JObject.Parse("{\"ExplicitAllowNullInteger\":null}")));
 
         var createdApplication = (SyntheticApplication)service.CreateApplication(applicationKey, DefaultsAsInput(properties));
         Assert.That(createdApplication.ApplicationName, Is.Null);
@@ -551,6 +566,18 @@ public class ApplicationSchemaServiceFixture
         [DataMember(Order = 13)]
         [JsonProperty(Required = Required.DisallowNull)]
         public string? DisallowNullDefault { get; set; }
+
+        [DataMember(Order = 131)]
+        [JsonProperty(Required = Required.AllowNull)]
+        public string ExplicitAllowNullContract { get; set; } = string.Empty;
+
+        [DataMember(Order = 132)]
+        [JsonProperty(Required = Required.AllowNull)]
+        public int ExplicitAllowNullInteger { get; set; } = 17;
+
+        [DataMember(Order = 133)]
+        [DisallowNull]
+        public string? AnnotatedDisallowNull { get; set; }
 
         [DataMember(Order = 14)]
         [JsonConverter(typeof(CamelCaseSampleEnumConverter))]

@@ -318,6 +318,21 @@ Create with a fixture HTTPS URL, then patch `BaseUrl` with the revision returned
 
 The SDK fixture covers discovery, schema visibility, creation/readback, and revision-checked updates without making network requests.
 
+## Task 10 end-to-end verification (2026-11-25)
+
+The live pass used Designer in offline mode with a disposable inventory under `.builds/task10-offline-inventory` and an SDK MCP client over loopback. No fixture URL was requested. MCP discovery found the Playwright and Windows application types; creation returned Storefront `c4eb04d3-7299-4159-a273-5a0b6deff3b4` / Home `d995ef14-b2c8-4359-92d4-3ca35f10fb0e` and DesktopDemo `9bab2aea-1cfd-45e1-b0d8-50d5d2d45fc4` / Home `e8c2af4d-5d25-4b26-9a85-b58862a80ff4`. DesktopDemo was selected in Designer immediately before MCP created Storefront's Checkout screen and Submit control. MCP readback showed Checkout `7ce76e53-cfe0-4dc3-9faf-4c1054f8f6aa` owns Submit `acbb2526-cc0e-4f4a-91b5-f4a5681bd660` at version `1.0`; DesktopDemo Home owns Save `fd212e5a-5f40-4ad9-a41a-ce7c2343f502` at version `1.0`.
+
+An MCP settings patch changed Storefront `TargetUri` to `https://storefront-updated.example.com`, retained `PreferredBrowser`, and returned revision `sha256:224e824adf6286519fad626a7c93ed8b1934c79a4eae3602106a3c57a67f4329`. Replaying the prior revision returned `ApplicationRevisionConflict`, and readback kept the patched URI. After restarting Designer on the same inventory, MCP returned both original application IDs, Home and Checkout IDs, settings revisions, control IDs and versions, and screen memberships; the user confirmed the patched URI and memberships were visible in Designer.
+
+The live instance was offline, and no service listener was available on `localhost:5000`; live service-backed verification remains pending. The partial-save readback was verified by the test-double path in `DesignerMcpEndpointFixture`: the fixture verifies the `ApplicationPersistenceFailed` tool error, then reads the assigned ID and confirms the partial application name and settings remain stored. The persistence client fixtures also use test doubles for local save and reconciliation failure cases.
+
+
+The UI edit was completed manually: Storefront `TargetUri` was changed to `https://storefront-ui.example.test/catalog`. MCP read back that value with revision `sha256:bad3d1efb2ae4c45fe4b7953fe2ec69f49a476a7f4ab58a20d109e2cc61db5d7`. Using that UI-originated revision, MCP patched the value to `https://storefront-updated.example.com`; replaying the UI revision returned `ApplicationRevisionConflict` and left the new value intact.
+
+The plan's rejected-write checks also ran against the live offline instance. A Storefront `add_control` request using DesktopDemo's Home screen returned `ScreenNotInApplication`; an array-valued `TargetUri` patch returned `InvalidApplicationPatch`. Subsequent MCP readback preserved the saved Storefront URI and the Home, Checkout, and BackgroundCheck memberships. BackgroundCheck is screen `a3aaab69-bf18-4caf-b5eb-135aececdccb`; MCP registered and read back `Background Submit` (`71d261d2-249f-409b-b68e-3c3656717eee`) and `Background Submit Selection Check` (`350633e1-a428-486b-ace0-40cfe64e79a6`), both version `1.0`, as owned by that screen. Before the second registration, the user selected DesktopDemo Home and confirmed Save was visible; after MCP saved and read back the control, the user confirmed DesktopDemo Home remained selected with Save visible.
+
+Verification completed: Applications tests 61/61, Persistence Services Client tests 19/19, AppExplorer tests 58/58, headless MCP tests 1/1, and Designer.Views Release build succeeded (107 warnings, 0 errors). The CRLF-aware `git -c core.whitespace=cr-at-eol diff --check` is recorded after this edit.
+
 ## Example client configuration
 
 For clients that accept an HTTP MCP server URL and custom headers, use this shape and replace the placeholder at runtime with the environment token:

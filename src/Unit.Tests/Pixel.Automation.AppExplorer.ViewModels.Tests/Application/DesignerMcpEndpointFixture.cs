@@ -598,6 +598,15 @@ public sealed class DesignerMcpEndpointFixture
         var persistenceError = GetToolError(partialCreate);
         Assert.That(persistenceError.GetProperty("code").GetString(), Is.EqualTo("ApplicationPersistenceFailed"));
         Assert.That(persistenceError.GetProperty("targetId").GetString(), Is.Not.Empty);
+        var failedApplicationId = persistenceError.GetProperty("targetId").GetString()!;
+        var reconciledApplication = GetStructuredJson(await client.CallToolAsync("get_application", new Dictionary<string, object?>
+        {
+            ["applicationId"] = failedApplicationId
+        }));
+        Assert.That(reconciledApplication.GetProperty("application").GetProperty("name").GetString(),
+            Is.EqualTo("Partial persistence"));
+        Assert.That(reconciledApplication.GetProperty("settings").GetProperty("TargetUri").GetString(),
+            Is.EqualTo("https://example.com/partial"));
         await setup.ExplorerUpdater.Received(4).AddCreatedApplicationAsync(Arg.Any<ApplicationDescription>(), selectApplication: false);
 
         await client.DisposeAsync();

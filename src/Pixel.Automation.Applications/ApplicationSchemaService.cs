@@ -343,16 +343,22 @@ public sealed class ApplicationSchemaService
             var descriptionAttribute = property.AttributeProvider?.GetAttributes(typeof(DescriptionAttribute), inherit: true)
                 .OfType<DescriptionAttribute>().FirstOrDefault();
             var clrProperty = type.GetProperty(property.UnderlyingName ?? property.PropertyName ?? string.Empty,
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            var disallowNullAttribute = (clrProperty?.GetCustomAttributes(typeof(DisallowNullAttribute), inherit: true).Length ?? 0) > 0
-                || (clrProperty != null && new NullabilityInfoContext().Create(clrProperty).WriteState == NullabilityState.NotNull);
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                ?? type.GetProperty(property.PropertyName ?? string.Empty, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var allowsNullValue = !property.PropertyType!.IsValueType
+                || Nullable.GetUnderlyingType(property.PropertyType) != null;
+            var explicitJsonAllowsNull = allowsNullValue && property.AttributeProvider?.GetAttributes(typeof(JsonPropertyAttribute), inherit: true)
+                .OfType<JsonPropertyAttribute>().Any(attribute => attribute.Required == Required.AllowNull) == true;
+            var explicitDisallowNull = HasDisallowNullAnnotation(clrProperty);
+            var inferredWriteDisallowsNull = !explicitJsonAllowsNull && clrProperty != null
+                && new NullabilityInfoContext().Create(clrProperty).WriteState == NullabilityState.NotNull;
             var propertyDefault = defaults == null ? null : property.ValueProvider?.GetValue(defaults);
             var hasDefault = context.IncludeDefaults && defaults != null;
             var nullability = GetNullabilityInfo(type, property);
             var propertySchema = BuildTypeSchema(property.PropertyType!, propertyDefault, hasDefault, context,
                 nullability, GetPropertyConverter(property), GetPropertyItemConverter(property),
-                requiredAttribute == null && !disallowNullAttribute
-                    && AllowsNull(property.PropertyType!, nullability, property));
+                requiredAttribute == null && !explicitDisallowNull && (explicitJsonAllowsNull
+                    || !inferredWriteDisallowsNull && AllowsNull(property.PropertyType!, nullability, property)));
             if (descriptionAttribute != null)
                 propertySchema["description"] ??= descriptionAttribute.Description;
             if (regularExpressionAttribute != null)
@@ -684,6 +690,14 @@ public sealed class ApplicationSchemaService
         // Unknown reference annotations occur in nullable-disabled plugins. Treat them as nullable;
         // this also admits legitimate null instance defaults without widening non-nullable value types.
         return nullability?.ReadState != NullabilityState.NotNull;
+    }
+
+    private static bool HasDisallowNullAnnotation(PropertyInfo? property)
+    {
+        if (property == null) return false;
+        return property.IsDefined(typeof(DisallowNullAttribute), inherit: true)
+            || property.SetMethod?.GetParameters().Any(parameter =>
+                parameter.IsDefined(typeof(DisallowNullAttribute), inherit: true)) == true;
     }
 
     private static void RemoveInvalidDefaults(JObject rootSchema)
