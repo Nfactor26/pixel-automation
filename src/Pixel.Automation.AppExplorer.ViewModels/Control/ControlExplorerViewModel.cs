@@ -37,7 +37,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
         private readonly INotificationManager notificationManager;
         private readonly IApplicationDataManager applicationDataManager;
         private readonly IApplicationControlRegistrationService controlRegistrationService;
-        private readonly IApplicationExplorerDispatcher applicationDispatcher;
+        private readonly IPlatformProvider platformProvider;
 
         private ApplicationDescriptionViewModel activeApplication;
 
@@ -83,7 +83,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
         /// <param name="applicationDataManager"></param>
         public ControlExplorerViewModel(IWindowManager windowManager, INotificationManager notificationManager, IEventAggregator eventAggregator, 
             IControlEditorFactory controlEditorFactory, IApplicationDataManager applicationDataManager,
-            IApplicationControlRegistrationService controlRegistrationService, IApplicationExplorerDispatcher applicationDispatcher)
+            IApplicationControlRegistrationService controlRegistrationService, IPlatformProvider platformProvider)
         {
             this.DisplayName = "Control Explorer";
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).Value;
@@ -93,7 +93,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             this.controlEditorFactory = controlEditorFactory;
             this.applicationDataManager = applicationDataManager;
             this.controlRegistrationService = controlRegistrationService;
-            this.applicationDispatcher = applicationDispatcher;
+            this.platformProvider = platformProvider;
 
             CreateCollectionView();
         }
@@ -680,7 +680,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Control
             }
 
             var committedControl = new ControlDescriptionViewModel(registration.SavedControl);
-            await applicationDispatcher.InvokeAsync(() =>
+            await platformProvider.OnUIThreadAsync(() =>
             {
                 // Keep the inactive application's cache current without changing the user's current selection.
                 if (owningApplication == null || owningApplication.ApplicationId != applicationId)

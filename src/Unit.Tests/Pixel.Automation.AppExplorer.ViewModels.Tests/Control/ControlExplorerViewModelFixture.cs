@@ -33,7 +33,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         private INotificationManager notificationManager;
         private IApplicationDataManager applicationDataManager;
         private IApplicationControlRegistrationService controlRegistrationService;
-        private IApplicationExplorerDispatcher applicationDispatcher;
+        private IPlatformProvider platformProvider;
         
         [OneTimeSetUp]
         public void SetUp()
@@ -45,8 +45,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             notificationManager = Substitute.For<INotificationManager>();
             applicationDataManager = Substitute.For<IApplicationDataManager>();
             controlRegistrationService = Substitute.For<IApplicationControlRegistrationService>();
-            applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
-            applicationDispatcher.InvokeAsync(Arg.Any<System.Func<Task>>()).Returns(call => call.Arg<System.Func<Task>>()());
+            platformProvider = Substitute.For<IPlatformProvider>();
+            platformProvider.OnUIThreadAsync(Arg.Any<System.Func<Task>>()).Returns(call => call.Arg<System.Func<Task>>()());
             controlRegistrationService.RegisterAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ControlDescription>(), Arg.Any<Stream>())
                 .Returns(call => Task.FromResult(new ApplicationControlRegistrationResult(
                     call.ArgAt<string>(0), call.Arg<ControlDescription>().ControlId, call.ArgAt<string>(1),
@@ -465,7 +465,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         }
 
         private ControlExplorerViewModel CreateControlExplorer() => new(windowManager, notificationManager,
-            eventAggregator, controlEditorFactory, applicationDataManager, controlRegistrationService, applicationDispatcher);
+            eventAggregator, controlEditorFactory, applicationDataManager, controlRegistrationService, platformProvider);
 
         ControlDescription CreateControl(string name)
         {

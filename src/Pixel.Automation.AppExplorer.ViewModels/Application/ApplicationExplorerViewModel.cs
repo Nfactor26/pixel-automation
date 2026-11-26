@@ -33,7 +33,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         private readonly IApplicationCreationService applicationCreationService;
         private readonly IApplicationScreenCreationService screenCreationService;
         private readonly IApplicationUpdateService applicationUpdateService;
-        private readonly IApplicationExplorerDispatcher applicationDispatcher;
+        private readonly IPlatformProvider platformProvider;
         private readonly IApplicationDataManager applicationDataManager;
         private readonly IApplicationWriteCoordinator writeCoordinator;
         private readonly IWindowManager windowManager;
@@ -105,7 +105,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         public ApplicationExplorerViewModel(IEventAggregator eventAggregator, IApplicationDataManager applicationDataManager,
             IApplicationTypeRegistry applicationTypeRegistry, IApplicationCreationService applicationCreationService,
             IApplicationScreenCreationService screenCreationService,
-            IApplicationUpdateService applicationUpdateService, IApplicationExplorerDispatcher applicationDispatcher,
+            IApplicationUpdateService applicationUpdateService, IPlatformProvider platformProvider,
             IApplicationWriteCoordinator writeCoordinator, IEnumerable<IApplicationAware> childView,
             IWindowManager windowManager, INotificationManager notificationManager)
         {
@@ -115,7 +115,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
             this.applicationCreationService = Guard.Argument(applicationCreationService, nameof(applicationCreationService)).NotNull().Value;
             this.screenCreationService = Guard.Argument(screenCreationService, nameof(screenCreationService)).NotNull().Value;
             this.applicationUpdateService = Guard.Argument(applicationUpdateService, nameof(applicationUpdateService)).NotNull().Value;
-            this.applicationDispatcher = Guard.Argument(applicationDispatcher, nameof(applicationDispatcher)).NotNull().Value;
+            this.platformProvider = Guard.Argument(platformProvider, nameof(platformProvider)).NotNull().Value;
             this.applicationDataManager = Guard.Argument(applicationDataManager, nameof(applicationDataManager)).NotNull().Value;
             this.writeCoordinator = Guard.Argument(writeCoordinator, nameof(writeCoordinator)).NotNull().Value;
             this.windowManager = Guard.Argument(windowManager, nameof(windowManager)).NotNull().Value;
@@ -243,7 +243,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
         {
             Guard.Argument(application, nameof(application)).NotNull();
 
-            void AddToExplorer()
+            return platformProvider.OnUIThreadAsync(() =>
             {
                 var applicationViewModel = Applications.SingleOrDefault(existing =>
                     existing.ApplicationId == application.ApplicationId);
@@ -262,14 +262,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     SelectedApplication = applicationViewModel;
 
                 NotifyOfPropertyChange(() => Applications);
-            }
-
-            var dispatcher = System.Windows.Application.Current?.Dispatcher;
-            if (dispatcher != null && !dispatcher.CheckAccess())
-                return dispatcher.InvokeAsync(AddToExplorer).Task;
-
-            AddToExplorer();
-            return Task.CompletedTask;
+                return Task.CompletedTask;
+            });
         }
 
         /// <summary>Refreshes a saved application on the UI thread and publishes its update notification.</summary>
@@ -286,7 +280,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                     var committedApplication = await applicationDataManager.GetApplicationForReconciliationAsync(application.ApplicationId)
                         .ConfigureAwait(false)
                         ?? throw new InvalidOperationException($"Committed application '{application.ApplicationId}' was not found.");
-                    await applicationDispatcher.InvokeAsync(async () =>
+                    await platformProvider.OnUIThreadAsync(async () =>
                     {
                         // Read selection when this dispatched work runs; the user may have changed it while MCP awaited.
                         var selectedApplicationId = SelectedApplication?.ApplicationId;
@@ -324,7 +318,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
                 var createdScreen = committedApplication.Screens.SingleOrDefault(screen => screen.ScreenId == screenId)
                     ?? throw new InvalidOperationException(
                         $"Screen '{screenId}' was saved on application '{applicationId}', but is missing from the committed local snapshot.");
-                await applicationDispatcher.InvokeAsync(() =>
+                await platformProvider.OnUIThreadAsync(() =>
                 {
                     var applicationViewModel = Applications.SingleOrDefault(item => item.ApplicationId == applicationId)
                         ?? throw new InvalidOperationException($"Application '{applicationId}' is not present in the explorer.");
@@ -356,7 +350,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Application
 
                 var committedControlViewModel = new ControlDescriptionViewModel(committedControl);
                 var explorerUpdated = false;
-                await applicationDispatcher.InvokeAsync(() =>
+                await platformProvider.OnUIThreadAsync(() =>
                 {
                     var applicationViewModel = Applications.SingleOrDefault(item => item.ApplicationId == applicationId);
                     if (applicationViewModel == null)

@@ -31,7 +31,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         private IApplicationCreationService applicationCreationService;
         private IApplicationScreenCreationService screenCreationService;
         private IApplicationUpdateService applicationUpdateService;
-        private IApplicationExplorerDispatcher applicationDispatcher;
+        private IPlatformProvider platformProvider;
         private IApplicationDataManager applicationDataManager;
         private IApplicationWriteCoordinator writeCoordinator;
         private IApplicationAware childScreen;
@@ -61,8 +61,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             applicationCreationService = Substitute.For<IApplicationCreationService>();
             screenCreationService = Substitute.For<IApplicationScreenCreationService>();
             applicationUpdateService = Substitute.For<IApplicationUpdateService>();
-            applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
-            applicationDispatcher.InvokeAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+            platformProvider = CreateImmediatePlatformProvider();
             applicationUpdateService.GetRevisionAsync(Arg.Any<string>()).Returns(Task.FromResult("revision"));
             var editModel = CreateCreationResult().Application;
             applicationUpdateService.GetDraftAsync(Arg.Any<string>()).Returns(Task.FromResult(new ApplicationUpdateDraft(editModel, "revision")));
@@ -85,6 +84,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [TearDown]
         public void TearDown()
         {
+            platformProvider = CreateImmediatePlatformProvider();
             eventAggregator.ClearReceivedCalls();
             applicationDataManager.ClearReceivedCalls();
             applicationDataManager.GetAllApplications().Returns(new[] { CreateApplicationDescription() });
@@ -226,6 +226,38 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         }
 
         [Test]
+        public async Task McpApplicationCreationWaitsForUiDispatchAndPreservesSelection()
+        {
+            var controlledProvider = new ControlledPlatformProvider();
+            platformProvider = controlledProvider.PlatformProvider;
+            var explorer = CreateViewModel();
+            var selectedApplication = explorer.Applications.Single();
+            explorer.SelectedApplication = selectedApplication;
+            var newApplication = new MockApplication { ApplicationName = "Created through MCP" };
+            var description = new ApplicationDescription(newApplication)
+            {
+                ApplicationType = typeof(MockApplication).Name,
+                SupportedPlatforms = new[] { "WINDOWS" }
+            };
+            description.Screens.Add(new ApplicationScreen("Home"));
+            controlledProvider.QueueOperations();
+
+            var addApplication = explorer.AddCreatedApplicationAsync(description, selectApplication: false);
+
+            Assert.That(addApplication.IsCompleted, Is.False,
+                "The MCP callback must wait until the queued UI collection update completes.");
+            Assert.That(explorer.Applications.Count, Is.EqualTo(1),
+                "The application collection must remain unchanged until the UI callback runs.");
+            await controlledProvider.OperationQueued;
+            await controlledProvider.ExecutePendingAsync();
+            await addApplication;
+
+            Assert.That(explorer.Applications.Count, Is.EqualTo(2));
+            Assert.That(explorer.Applications.Single(item => item.ApplicationId == description.ApplicationId), Is.Not.Null);
+            Assert.That(explorer.SelectedApplication, Is.SameAs(selectedApplication));
+        }
+
+        [Test]
         public async Task RefreshingAnUpdatedApplicationPublishesNotificationAndKeepsSelection()
         {
             var explorer = CreateViewModel();
@@ -257,8 +289,8 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Apartment(ApartmentState.STA)]
         public async Task BackgroundUpdateRefreshUsesSelectionPresentWhenDispatcherRuns()
         {
-            var controlledDispatcher = new ControlledApplicationExplorerDispatcher();
-            applicationDispatcher = controlledDispatcher;
+            var controlledProvider = new ControlledPlatformProvider();
+            platformProvider = controlledProvider.PlatformProvider;
             var explorer = CreateViewModel();
             var updatedItem = explorer.Applications.Single();
             var otherApplication = new MockApplication { ApplicationName = "Other" };
@@ -271,6 +303,7 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             await explorer.AddCreatedApplicationAsync(otherDescription, selectApplication: false);
             var otherItem = explorer.Applications.Single(item => item.ApplicationId == otherDescription.ApplicationId);
             explorer.SelectedApplication = updatedItem;
+            controlledProvider.QueueOperations();
 
             var updatedDetails = new MockApplication
             {
@@ -289,9 +322,9 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             var backgroundRefresh = Task.Run(() =>
                 explorer.RefreshUpdatedApplicationAsync(savedApplication, "committed-revision"));
-            await controlledDispatcher.OperationQueued;
+            await controlledProvider.OperationQueued;
             explorer.SelectedApplication = otherItem;
-            await controlledDispatcher.ExecutePendingAsync();
+            await controlledProvider.ExecutePendingAsync();
             await backgroundRefresh;
 
             Assert.That(updatedItem.ApplicationName, Is.EqualTo("Updated from MCP"));
@@ -300,8 +333,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
                 .Select(call => call.GetArguments().FirstOrDefault())
                 .OfType<ApplicationUpdatedEventArgs>().Single();
             Assert.That(notification.ApplicationId, Is.EqualTo(updatedItem.ApplicationId));
-            applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
-            applicationDispatcher.InvokeAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
         }
 
         [Test]
@@ -381,10 +412,11 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         [Apartment(ApartmentState.STA)]
         public async Task RefreshWaitsForSameApplicationWriteAndAppliesCommittedState()
         {
-            var controlledDispatcher = new ControlledApplicationExplorerDispatcher();
-            applicationDispatcher = controlledDispatcher;
+            var controlledProvider = new ControlledPlatformProvider();
+            platformProvider = controlledProvider.PlatformProvider;
             var initialApplication = CreateApplicationDescription("Initial");
             var explorer = CreateViewModel();
+            controlledProvider.QueueOperations();
             var staleCallbackPayload = CreateApplicationDescription("Stale callback", initialApplication.ApplicationId);
             var committedApplication = CreateApplicationDescription("Committed while refreshing", initialApplication.ApplicationId);
             ((MockApplication)committedApplication.ApplicationDetails).ExecutablePath = "C:\\committed-during-refresh.exe";
@@ -405,11 +437,9 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             allowWriteToCommit.SetResult();
             await heldWrite;
-            await controlledDispatcher.OperationQueued;
-            await controlledDispatcher.ExecutePendingAsync();
+            await controlledProvider.OperationQueued;
+            await controlledProvider.ExecutePendingAsync();
             await refresh;
-            applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
-            applicationDispatcher.InvokeAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
 
             var visibleApplication = explorer.Applications.Single();
             Assert.That(visibleApplication.ApplicationName, Is.EqualTo("Committed while refreshing"));
@@ -444,23 +474,24 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
 
             var originalDataManager = applicationDataManager;
             var originalCoordinator = writeCoordinator;
-            var controlledDispatcher = new ControlledApplicationExplorerDispatcher();
+            var controlledProvider = new ControlledPlatformProvider();
             applicationDataManager = realDataManager;
             writeCoordinator = coordinator;
-            applicationDispatcher = controlledDispatcher;
+            platformProvider = controlledProvider.PlatformProvider;
+            controlledProvider.QueueOperations();
             try
             {
                 var explorer = CreateViewModel();
                 var staleCallbackPayload = CreateApplicationDescription("Callback payload");
                 var refresh = explorer.RefreshUpdatedApplicationAsync(staleCallbackPayload, "saved-revision");
 
-                await controlledDispatcher.OperationQueued;
+                await controlledProvider.OperationQueued;
                 Assert.That(serializer.DeserializeThreadIds.Last(), Is.Not.EqualTo(uiThreadId),
                     "The targeted application file must be deserialized away from the UI thread.");
-                await controlledDispatcher.ExecutePendingAsync();
+                await controlledProvider.ExecutePendingAsync();
                 await refresh;
 
-                Assert.That(controlledDispatcher.OperationThreadId, Is.EqualTo(uiThreadId),
+                Assert.That(controlledProvider.OperationThreadId, Is.EqualTo(uiThreadId),
                     "The explorer model operation must run on the UI thread.");
                 var visibleApplication = explorer.Applications.Single();
                 Assert.That(visibleApplication.ApplicationName, Is.EqualTo("Committed from disk"));
@@ -471,8 +502,6 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
             {
                 applicationDataManager = originalDataManager;
                 writeCoordinator = originalCoordinator;
-                applicationDispatcher = Substitute.For<IApplicationExplorerDispatcher>();
-                applicationDispatcher.InvokeAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
                 if (Directory.Exists(inventoryPath))
                     Directory.Delete(inventoryPath, recursive: true);
             }
@@ -703,24 +732,42 @@ namespace Pixel.Automation.AppExplorer.ViewModels.Tests
         ApplicationExplorerViewModel CreateViewModel()
         {
             return new ApplicationExplorerViewModel(eventAggregator, applicationDataManager, applicationTypeRegistry, applicationCreationService,
-                screenCreationService, applicationUpdateService, applicationDispatcher, writeCoordinator, new[] { childScreen }, windowManager, notificationManager);
+                screenCreationService, applicationUpdateService, platformProvider, writeCoordinator, new[] { childScreen }, windowManager, notificationManager);
         }
 
-        private sealed class ControlledApplicationExplorerDispatcher : IApplicationExplorerDispatcher
+        private static IPlatformProvider CreateImmediatePlatformProvider()
+        {
+            var provider = Substitute.For<IPlatformProvider>();
+            provider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+            return provider;
+        }
+
+        private sealed class ControlledPlatformProvider
         {
             private readonly TaskCompletionSource<bool> operationQueued = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource<bool> operationCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private Func<Task> pendingOperation;
+            private bool queueOperations;
             public int OperationThreadId { get; private set; }
+            public IPlatformProvider PlatformProvider { get; } = Substitute.For<IPlatformProvider>();
+
+            public ControlledPlatformProvider()
+            {
+                PlatformProvider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call =>
+                {
+                    var operation = call.Arg<Func<Task>>();
+                    if (!queueOperations)
+                        return operation();
+
+                    pendingOperation = operation;
+                    operationQueued.TrySetResult(true);
+                    return operationCompleted.Task;
+                });
+            }
 
             public Task OperationQueued => operationQueued.Task;
 
-            public Task InvokeAsync(Func<Task> operation)
-            {
-                pendingOperation = operation;
-                operationQueued.TrySetResult(true);
-                return operationCompleted.Task;
-            }
+            public void QueueOperations() => queueOperations = true;
 
             public async Task ExecutePendingAsync()
             {
