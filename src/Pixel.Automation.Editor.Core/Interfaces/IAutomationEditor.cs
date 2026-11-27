@@ -23,6 +23,12 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// <summary>Reload persisted state for the current project version without switching editor tabs.</summary>
         Task ReloadFromPersistedStateAsync();
 
+        /// <summary>Refresh editor services after a persisted project reference update.</summary>
+        Task<bool> RefreshReferencesAsync();
+
+        /// <summary>Adopt persisted control references without recompiling or reinitializing the editor.</summary>
+        Task ApplyControlReferencesAsync();
+
         /// <summary>
         /// Load project from the current workspace
         /// </summary>

@@ -47,6 +47,24 @@ public class ReferencesRepositoryClient : IReferencesRepositoryClient
     }
 
     /// <inheritdoc/>
+    public async Task<ProjectReferences> GetProjectReferencesIfExistsAsync(string projectId, string projectVersion)
+    {
+        Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();
+        Guard.Argument(projectVersion, nameof(projectVersion)).NotNull().NotEmpty();
+
+        RestRequest request = new RestRequest($"references/{projectId}/{projectVersion}");
+        var response = await this.clientFactory.GetOrCreateClient().ExecuteGetAsync(request);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        response.EnsureSuccess();
+        using var stream = new MemoryStream(response.RawBytes);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return serializer.DeserializeContent<ProjectReferences>(reader.ReadToEnd());
+    }
+
+    /// <inheritdoc/>
     public async Task<ProjectReferences> AddProjectReferencesAsync(string projectId, string projectVersion, ProjectReferences projectReferences)
     {
         Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();

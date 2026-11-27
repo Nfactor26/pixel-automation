@@ -13,6 +13,9 @@ public  interface IReferencesRepositoryClient
     /// <returns></returns>
     Task<ProjectReferences> GetProjectReferencesAsync(string projectId, string projectVersion);
 
+    /// <summary>Read project references, returning null only when the requested snapshot does not exist.</summary>
+    Task<ProjectReferences> GetProjectReferencesIfExistsAsync(string projectId, string projectVersion);
+
     /// <summary>
     /// Add ProjectReferences for a given version of project
     /// </summary>

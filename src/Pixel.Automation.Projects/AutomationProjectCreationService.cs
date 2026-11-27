@@ -5,6 +5,7 @@ using Pixel.Automation.Core.Components.Entities;
 using Pixel.Automation.Core.Components.TestCase;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
+using Pixel.Automation.Reference.Manager.Contracts;
 using Pixel.Persistence.Services.Client.Interfaces;
 using Pixel.Scripting.Editor.Core.Contracts;
 using Serilog;
@@ -32,15 +33,20 @@ public sealed class AutomationProjectCreationService : IAutomationProjectCreatio
     private readonly IProjectDataManager persistence;
     private readonly IApplicationFileSystem fileSystem;
     private readonly ICodeGenerator codeGenerator;
+    private readonly IReferenceManagerFactory referenceManagerFactory;
+    private readonly ApplicationSettings applicationSettings;
 
     public AutomationProjectCreationService(IAutomationProjectCatalog catalog, ISerializer serializer,
-        IProjectDataManager persistence, IApplicationFileSystem fileSystem, ICodeGenerator codeGenerator)
+        IProjectDataManager persistence, IApplicationFileSystem fileSystem, ICodeGenerator codeGenerator,
+        IReferenceManagerFactory referenceManagerFactory, ApplicationSettings applicationSettings)
     {
         this.catalog = catalog;
         this.serializer = serializer;
         this.persistence = persistence;
         this.fileSystem = fileSystem;
         this.codeGenerator = codeGenerator;
+        this.referenceManagerFactory = referenceManagerFactory;
+        this.applicationSettings = applicationSettings;
     }
 
     public string? ValidateProjectName(string name)
@@ -208,6 +214,11 @@ public sealed class AutomationProjectCreationService : IAutomationProjectCreatio
 
     private async Task PersistInitialAssetsAsync(AutomationProject project, VersionInfo version, string directory)
     {
+        var projectFileSystem = new ProjectFileSystem(serializer, applicationSettings);
+        projectFileSystem.Initialize(project, version);
+        await referenceManagerFactory.CreateReferenceManagerForProjectCreationAsync(project.ProjectId,
+            version.ToString(), projectFileSystem).ConfigureAwait(false);
+
         foreach (var asset in new[]
         {
             Path.Combine(directory, Constants.AutomationProcessFileName),
@@ -235,5 +246,11 @@ public enum AutomationProjectManagementErrorCode
     InvalidVersion,
     PersistenceFailure,
     UnknownProject,
-    UnknownVersion
+    UnknownVersion,
+    InvalidProjectReferences,
+    UnknownApplication,
+    UnknownControl,
+    UnknownControlVersion,
+    UnknownControlReference,
+    ReferenceRefreshDeferred
 }

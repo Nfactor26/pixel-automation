@@ -13,6 +13,7 @@ using Pixel.Persistence.Services.Client.Interfaces;
 using Pixel.Scripting.Editor.Core.Contracts;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using Pixel.Scripting.Editor.Core;
 
 namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
@@ -229,7 +230,7 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
                 this.scriptEngineFactory.WithAdditionalAssemblyReferences(this.entityManager.Arguments.GetType().Assembly)
                     .WithAdditionalAssemblyReferences(updated.ScriptEngineReferences.ToArray())
                     .WithAdditionalNamespaces(updated.ScriptImports.ToArray())
-                    .WithWhiteListedReferences(updated.WhiteListedReferences);
+                    .ReplaceWhiteListedReferences(updated.WhiteListedReferences);
 
                 this.ConfigureArgumentTypeProvider(this.entityManager.Arguments.GetType().Assembly);
 
@@ -369,6 +370,128 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
             this.fileSystem.SaveToFile(references, Path.GetDirectoryName(this.fileSystem.ReferencesFile),
                 Path.GetFileName(this.fileSystem.ReferencesFile));
             this.referenceManager.SetProjectReferences(references);
+        }
+
+        public Task<bool> RefreshEditorReferencesAsync(ProjectReferences references, EditorReferences existingReferences)
+        {
+            ArgumentNullException.ThrowIfNull(references);
+            ArgumentNullException.ThrowIfNull(existingReferences);
+            using var activity = Telemetry.DefaultSource?.StartActivity(nameof(RefreshEditorReferencesAsync), ActivityKind.Internal);
+
+            var updatedReferences = references.EditorReferences;
+            var existingCodeReferences = existingReferences.GetCodeEditorReferences().ToArray();
+            var updatedCodeReferences = updatedReferences.GetCodeEditorReferences().ToArray();
+            if (!SameReferences(existingCodeReferences, updatedCodeReferences))
+            {
+                logger.Warning("Deferred editor reference refresh for {ProjectId}; code-editor references changed and require a safe workspace rebuild.",
+                    this.activeProject?.ProjectId);
+                return Task.FromResult(false);
+            }
+
+            var existingScriptEditorReferences = existingReferences.GetScriptEditorReferences().ToArray();
+            var updatedScriptEditorReferences = updatedReferences.GetScriptEditorReferences().ToArray();
+            var scriptEditorReferencesChanged = !SameReferences(existingScriptEditorReferences, updatedScriptEditorReferences);
+            var scriptEngineReferencesChanged = !SameReferences(existingReferences.ScriptEngineReferences, updatedReferences.ScriptEngineReferences);
+            var importsChanged = !SameReferences(existingReferences.ScriptImports, updatedReferences.ScriptImports);
+            var whitelistChanged = !SameReferences(existingReferences.WhiteListedReferences, updatedReferences.WhiteListedReferences);
+
+            if (!scriptEditorReferencesChanged && !scriptEngineReferencesChanged && !importsChanged && !whitelistChanged)
+            {
+                this.referenceManager.SetProjectReferences(references);
+                return Task.FromResult(true);
+            }
+
+            try
+            {
+                ValidateReferenceAssemblies(existingScriptEditorReferences.Concat(updatedScriptEditorReferences)
+                    .Concat(existingReferences.ScriptEngineReferences).Concat(updatedReferences.ScriptEngineReferences));
+            }
+            catch (Exception exception)
+            {
+                logger.Warning(exception, "Deferred reference refresh for {ProjectId}; a candidate script reference could not be loaded.",
+                    this.activeProject?.ProjectId);
+                return Task.FromResult(false);
+            }
+
+            try
+            {
+                if (scriptEditorReferencesChanged)
+                {
+                    this.scriptEditorFactory.RemoveAssemblyReferences(existingScriptEditorReferences);
+                    this.scriptEditorFactory.AddAssemblyReferences(updatedScriptEditorReferences);
+                }
+                if (importsChanged)
+                {
+                    this.scriptEditorFactory.RemoveImports(existingReferences.ScriptImports.ToArray());
+                    this.scriptEditorFactory.AddImports(updatedReferences.ScriptImports.ToArray());
+                    this.scriptEngineFactory.RemoveNamespaces(existingReferences.ScriptImports.ToArray());
+                    this.scriptEngineFactory.WithAdditionalNamespaces(updatedReferences.ScriptImports.ToArray());
+                }
+                if (scriptEngineReferencesChanged)
+                {
+                    this.scriptEngineFactory.RemoveReferences(existingReferences.ScriptEngineReferences.ToArray());
+                    this.scriptEngineFactory.WithAdditionalAssemblyReferences(updatedReferences.ScriptEngineReferences);
+                }
+                if (whitelistChanged)
+                {
+                    this.scriptEngineFactory.ReplaceWhiteListedReferences(updatedReferences.WhiteListedReferences);
+                }
+
+                this.referenceManager.SetProjectReferences(references);
+                return Task.FromResult(true);
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    if (scriptEditorReferencesChanged)
+                    {
+                        this.scriptEditorFactory.RemoveAssemblyReferences(updatedScriptEditorReferences);
+                        this.scriptEditorFactory.AddAssemblyReferences(existingScriptEditorReferences);
+                    }
+                    if (importsChanged)
+                    {
+                        this.scriptEditorFactory.RemoveImports(updatedReferences.ScriptImports.ToArray());
+                        this.scriptEditorFactory.AddImports(existingReferences.ScriptImports.ToArray());
+                        this.scriptEngineFactory.RemoveNamespaces(updatedReferences.ScriptImports.ToArray());
+                        this.scriptEngineFactory.WithAdditionalNamespaces(existingReferences.ScriptImports.ToArray());
+                    }
+                    if (scriptEngineReferencesChanged)
+                    {
+                        this.scriptEngineFactory.RemoveReferences(updatedReferences.ScriptEngineReferences.ToArray());
+                        this.scriptEngineFactory.WithAdditionalAssemblyReferences(existingReferences.ScriptEngineReferences);
+                    }
+                    if (whitelistChanged)
+                    {
+                        this.scriptEngineFactory.ReplaceWhiteListedReferences(existingReferences.WhiteListedReferences);
+                    }
+                }
+                catch (Exception rollbackException)
+                {
+                    logger.Error(rollbackException, "Could not restore script workspaces after a failed reference refresh for {ProjectId}.",
+                        this.activeProject?.ProjectId);
+                }
+                logger.Warning(exception, "Deferred reference refresh for {ProjectId}; script workspace updates failed and rollback was attempted.",
+                    this.activeProject?.ProjectId);
+                return Task.FromResult(false);
+            }
+        }
+
+        private static bool SameReferences(IEnumerable<string> current, IEnumerable<string> candidate) =>
+            current.SequenceEqual(candidate, StringComparer.Ordinal);
+
+        private static void ValidateReferenceAssemblies(IEnumerable<string> references)
+        {
+            foreach (var reference in references.Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(reference))
+                    throw new FileNotFoundException("A script assembly reference is empty.");
+
+                var path = Path.IsPathRooted(reference) ? reference : Path.Combine(Environment.CurrentDirectory, reference);
+                if (!File.Exists(path))
+                    throw new FileNotFoundException($"Script assembly reference '{reference}' was not found.", path);
+                _ = Assembly.LoadFrom(path);
+            }
         }
 
         private string GetProcessSnapshot()

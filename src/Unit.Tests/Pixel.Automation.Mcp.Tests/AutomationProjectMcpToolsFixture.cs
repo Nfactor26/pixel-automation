@@ -48,6 +48,21 @@ public sealed class AutomationProjectMcpToolsFixture
             Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
                 throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
                     "The target has unsaved edits.", "open-project"));
+        var projectReferences = new AutomationProjectReferencesDetail("open-project", "1.0", "revision-open-1.0",
+            new[] { "common.dll" }, new[] { "model.dll" }, new[] { "script-editor.dll" },
+            new[] { "script-engine.dll" }, new[] { "System" }, new[] { "allowed" });
+        var clearedReferences = projectReferences with { Revision = "references-revision", ScriptImports = Array.Empty<string>() };
+        managementService.GetProjectReferencesAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>())
+            .Returns(projectReferences);
+        managementService.UpdateProjectReferencesAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            Arg.Any<EditorReferencesUpdate>(), Arg.Any<CancellationToken>()).Returns(clearedReferences);
+        managementService.ListControlReferencesAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<AutomationProjectControlReference>>(new[]
+            {
+                new AutomationProjectControlReference("app-1", "control-1", "1.0")
+            });
+        managementService.SetControlReferenceVersionAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            "app-1", "control-1", new Version(2, 0), Arg.Any<CancellationToken>()).Returns(createdDetail);
         var port = GetAvailablePort();
         await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
             configureServices: services => services.AddAutomationProjectMcpServices(catalog, managementService),
@@ -67,6 +82,10 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("save_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("reload_automation_project"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_project_references"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_automation_project_references"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_automation_project_control_references"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("set_automation_project_control_reference_version"));
 
         var createdProject = await client.CallToolAsync("create_automation_project", new Dictionary<string, object?>
         {
@@ -92,6 +111,32 @@ public sealed class AutomationProjectMcpToolsFixture
         });
         Assert.That(savedProject.IsError, Is.Not.True);
         Assert.That(GetStructuredJson(savedProject).GetProperty("revision").GetString(), Is.EqualTo("created-revision"));
+
+        var readReferences = await client.CallToolAsync("get_automation_project_references", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0"
+        });
+        Assert.That(GetStructuredJson(readReferences).GetProperty("codeEditorReferences")[0].GetString(), Is.EqualTo("model.dll"));
+
+        var updateReferences = await client.CallToolAsync("update_automation_project_references", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["scriptImports"] = Array.Empty<string>()
+        });
+        Assert.That(GetStructuredJson(updateReferences).GetProperty("scriptImports").GetArrayLength(), Is.EqualTo(0));
+
+        var controlReferences = await client.CallToolAsync("list_automation_project_control_references", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0"
+        });
+        Assert.That(GetStructuredJson(controlReferences).GetProperty("items")[0].GetProperty("controlId").GetString(), Is.EqualTo("control-1"));
+
+        var selectedControlVersion = await client.CallToolAsync("set_automation_project_control_reference_version", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["applicationId"] = "app-1", ["controlId"] = "control-1", ["controlVersion"] = "2.0"
+        });
+        Assert.That(selectedControlVersion.IsError, Is.Not.True);
 
         var dirtyReload = await client.CallToolAsync("reload_automation_project", new Dictionary<string, object?>
         {

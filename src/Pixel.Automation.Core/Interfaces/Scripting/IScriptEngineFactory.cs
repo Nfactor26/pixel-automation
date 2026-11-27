@@ -58,6 +58,9 @@ namespace Pixel.Automation.Core
         /// <returns></returns>
         IScriptEngineFactory WithWhiteListedReferences(IEnumerable<string> whiteListedReferences);
 
+        /// <summary>Replace the project's saved whitelist entries.</summary>
+        IScriptEngineFactory ReplaceWhiteListedReferences(IEnumerable<string> whiteListedReferences);
+
         /// <summary>
         /// Remove one or more assembly references to be made available to the script
         /// </summary>

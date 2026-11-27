@@ -8,6 +8,7 @@ namespace Pixel.Automation.Mcp;
 
 /// <summary>Automation project metadata returned by list_automation_projects.</summary>
 public sealed record AutomationProjectsResult(IReadOnlyList<AutomationProjectSummary> Items);
+public sealed record AutomationControlReferencesResult(IReadOnlyList<AutomationProjectControlReference> Items);
 
 /// <summary>Read-only automation project discovery and exact-version tools.</summary>
 [McpServerToolType]
@@ -101,8 +102,59 @@ public sealed class AutomationProjectMcpTools
             RequireManagementService().ReloadProjectAsync(projectId, ParseVersion(version, projectId), expectedRevision,
                 cancellationToken));
 
-    private async Task<CallToolResult> RunManagementAsync(string toolName, string? targetId,
-        Func<Task<AutomationProjectVersionDetail>> action) =>
+    [McpServerTool(Name = "get_automation_project_references", UseStructuredContent = true),
+        Description("Read the editor-reference collections for one exact automation project version.")]
+    public Task<CallToolResult> GetAutomationProjectReferences(
+        [Description("Automation project ID.")] string projectId,
+        [Description("Exact numeric project version, for example 1.0.0.0.")] string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("get_automation_project_references", projectId, () =>
+            RequireManagementService().GetProjectReferencesAsync(projectId, ParseVersion(version, projectId), cancellationToken));
+
+    [McpServerTool(Name = "update_automation_project_references", UseStructuredContent = true),
+        Description("Update selected editor-reference collections for one exact project version. Omitted collections are retained; empty collections are cleared.")]
+    public Task<CallToolResult> UpdateAutomationProjectReferences(
+        [Description("Automation project ID.")] string projectId,
+        [Description("Exact numeric project version.")] string version,
+        [Description("Current reference revision returned by get_automation_project_references or the last successful reference write.")] string expectedRevision,
+        [Description("Common assembly references; omit to retain or pass an empty array to clear.")] string[]? commonEditorReferences = null,
+        [Description("Code editor assembly references; omit to retain or pass an empty array to clear.")] string[]? codeEditorReferences = null,
+        [Description("Script editor assembly references; omit to retain or pass an empty array to clear.")] string[]? scriptEditorReferences = null,
+        [Description("Script engine assembly references; omit to retain or pass an empty array to clear.")] string[]? scriptEngineReferences = null,
+        [Description("Script imports; omit to retain or pass an empty array to clear.")] string[]? scriptImports = null,
+        [Description("Whitelisted script references; omit to retain or pass an empty array to clear.")] string[]? whiteListedReferences = null,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("update_automation_project_references", projectId, () =>
+            RequireManagementService().UpdateProjectReferencesAsync(projectId, ParseVersion(version, projectId), expectedRevision,
+                new EditorReferencesUpdate(commonEditorReferences, codeEditorReferences, scriptEditorReferences,
+                    scriptEngineReferences, scriptImports, whiteListedReferences), cancellationToken));
+
+    [McpServerTool(Name = "list_automation_project_control_references", UseStructuredContent = true),
+        Description("List selected control versions referenced by one exact project version.")]
+    public Task<CallToolResult> ListAutomationProjectControlReferences(
+        [Description("Automation project ID.")] string projectId,
+        [Description("Exact numeric project version.")] string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_automation_project_control_references", projectId, async () =>
+            new AutomationControlReferencesResult(await RequireManagementService().ListControlReferencesAsync(projectId,
+                ParseVersion(version, projectId), cancellationToken).ConfigureAwait(false)));
+
+    [McpServerTool(Name = "set_automation_project_control_reference_version", UseStructuredContent = true),
+        Description("Change the selected version of an existing application control reference in one project version.")]
+    public Task<CallToolResult> SetAutomationProjectControlReferenceVersion(
+        [Description("Automation project ID.")] string projectId,
+        [Description("Exact numeric project version.")] string version,
+        [Description("Current reference revision returned by get_automation_project_references or the last successful reference write.")] string expectedRevision,
+        [Description("Application ID containing the control.")] string applicationId,
+        [Description("Existing referenced control ID.")] string controlId,
+        [Description("Exact available control revision to select.")] string controlVersion,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("set_automation_project_control_reference_version", projectId, () =>
+            RequireManagementService().SetControlReferenceVersionAsync(projectId, ParseVersion(version, projectId),
+                expectedRevision, applicationId, controlId, ParseVersion(controlVersion, projectId), cancellationToken));
+
+    private async Task<CallToolResult> RunManagementAsync<T>(string toolName, string? targetId,
+        Func<Task<T>> action) =>
         await toolRunner.RunAsync(toolName, targetId, async () =>
         {
             try
@@ -139,6 +191,12 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.PersistenceFailure => "AutomationProjectPersistenceFailure",
         AutomationProjectManagementErrorCode.UnknownProject => "UnknownAutomationProject",
         AutomationProjectManagementErrorCode.UnknownVersion => "UnknownAutomationProjectVersion",
+        AutomationProjectManagementErrorCode.InvalidProjectReferences => "InvalidAutomationProjectReference",
+        AutomationProjectManagementErrorCode.UnknownApplication => "UnknownApplication",
+        AutomationProjectManagementErrorCode.UnknownControl => "UnknownControl",
+        AutomationProjectManagementErrorCode.UnknownControlVersion => "UnknownControlVersion",
+        AutomationProjectManagementErrorCode.UnknownControlReference => "UnknownControlReference",
+        AutomationProjectManagementErrorCode.ReferenceRefreshDeferred => "AutomationProjectReferenceRefreshDeferred",
         _ => "InternalError"
     };
 

@@ -72,7 +72,7 @@ public sealed record AutomationProjectVersionSummary(string Version, bool IsActi
 
 /// <summary>A project summary paired with the exact requested version.</summary>
 public sealed record AutomationProjectVersionDetail(AutomationProjectSummary Project,
-    AutomationProjectVersionSummary RequestedVersion, string Revision);
+    AutomationProjectVersionSummary RequestedVersion, string Revision, string? Warning = null);
 
 /// <summary>Creates and coordinates mutations for Designer automation projects.</summary>
 public interface IAutomationProjectManagementService
@@ -82,7 +82,31 @@ public interface IAutomationProjectManagementService
         CancellationToken cancellationToken = default);
     Task<AutomationProjectVersionDetail> ReloadProjectAsync(string projectId, Version version, string expectedRevision,
         CancellationToken cancellationToken = default);
+    Task<AutomationProjectReferencesDetail> GetProjectReferencesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectReferencesDetail> UpdateProjectReferencesAsync(string projectId, Version version,
+        string expectedRevision, EditorReferencesUpdate update, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AutomationProjectControlReference>> ListControlReferencesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectVersionDetail> SetControlReferenceVersionAsync(string projectId, Version version,
+        string expectedRevision, string applicationId, string controlId, Version controlVersion,
+        CancellationToken cancellationToken = default);
 }
+
+/// <summary>Optional editor reference collections; null retains the persisted collection.</summary>
+public sealed record EditorReferencesUpdate(IReadOnlyList<string>? CommonEditorReferences = null,
+    IReadOnlyList<string>? CodeEditorReferences = null, IReadOnlyList<string>? ScriptEditorReferences = null,
+    IReadOnlyList<string>? ScriptEngineReferences = null, IReadOnlyList<string>? ScriptImports = null,
+    IReadOnlyList<string>? WhiteListedReferences = null);
+
+/// <summary>The complete reference state for one exact project version.</summary>
+public sealed record AutomationProjectReferencesDetail(string ProjectId, string Version, string Revision,
+    IReadOnlyList<string> CommonEditorReferences, IReadOnlyList<string> CodeEditorReferences,
+    IReadOnlyList<string> ScriptEditorReferences, IReadOnlyList<string> ScriptEngineReferences,
+    IReadOnlyList<string> ScriptImports, IReadOnlyList<string> WhiteListedReferences, string? Warning = null);
+
+/// <summary>A selected application control revision used by one project version.</summary>
+public sealed record AutomationProjectControlReference(string ApplicationId, string ControlId, string? Version);
 
 /// <summary>Serializes writes and reloads for an exact project version.</summary>
 public interface IAutomationProjectWriteCoordinator

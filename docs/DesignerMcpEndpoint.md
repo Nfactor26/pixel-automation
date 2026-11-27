@@ -40,6 +40,9 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `add_control`: validates and registers a plugin identity on the requested screen, then refreshes the owning application's explorer projection when Designer is attached.
 - `list_automation_projects`: reads local project metadata and lists available versions, active and published flags, and each project's latest active version.
 - `get_automation_project`: takes an explicit `projectId` and numeric `version`, then reads that project's summary and exact version metadata.
+- `get_automation_project_references` and `update_automation_project_references`: read or partially update editor-reference collections for one exact project version.
+- `list_automation_project_control_references`: reads selected application/control versions for one exact project version.
+- `set_automation_project_control_reference_version`: validates and changes the selected version of an existing control reference.
 
 ### Read automation project metadata
 
@@ -85,6 +88,24 @@ Example response for that read-only request:
   "expectedRevision": "revision-from-get_automation_project"
 }
 ```
+
+### Manage project references
+
+Application-configured whitelist defaults seed a new project's saved references. After creation, the saved project whitelist is authoritative. An explicitly empty `whiteListedReferences` array clears it.
+
+`get_automation_project_references` reads the six editor-reference collections for an exact project version: common, code-editor, script-editor, script-engine, script imports, and whitelisted references. Its revision covers the project version and the authoritative reference snapshot returned by that read, including an online reference-service snapshot. `update_automation_project_references` accepts the same collections as optional inputs. Omitted collections retain their saved values; an explicitly supplied empty array clears that collection. Supply the revision returned by `get_automation_project_references` or the latest successful reference write. Updates preserve control and prefab references, fixture membership, and grouped data-source membership. The remote reference service has no conditional-write API, so an independent remote writer can still race after the snapshot is read and before this update is persisted. For example, this clears script imports while changing only the code-editor assembly list:
+
+```json
+{
+  "projectId": "sample-project-id",
+  "version": "1.0.0.0",
+  "expectedRevision": "revision-from-get_automation_project_references",
+  "codeEditorReferences": ["./References/DomainModel.dll"],
+  "scriptImports": []
+}
+```
+
+`list_automation_project_control_references` reads each selected application/control/version tuple. `set_automation_project_control_reference_version` takes the project ID/version and reference revision, plus an existing `applicationId`, `controlId`, and exact available `controlVersion`. It validates the application, control revision, and existing project reference before saving. A successful write returns the updated project revision. Control-reference changes update the live reference cache without recompiling or running project scripts. Clean open targets apply unchanged code-reference inputs and supported script-editor, script-engine, import, and whitelist changes from one staged persisted snapshot, without saving or executing initialization scripts. Configured default whitelist entries remain effective when project-specific entries are cleared. If effective code-editor references change, candidate script references cannot be loaded, an editor is dirty, or refresh otherwise cannot be applied safely, the response includes a warning and the committed reference change remains available for a later refresh; the current editor workspace stays intact. Close and reopen that project version to apply deferred code-reference changes. Closed versions remain closed. The persisted editor-reference snapshot is also the source future draft compilation uses for effective code-editor assembly references.
 
 ## Installed application capability matrix
 

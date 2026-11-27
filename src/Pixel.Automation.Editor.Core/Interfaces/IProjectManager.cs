@@ -105,6 +105,9 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         Task<ProjectReferences> ReadPersistedProjectReferencesAsync();
 
         void CommitPersistedProjectReferences(ProjectReferences references);
+
+        /// <summary>Reconfigure editor and script workspaces for committed references without saving or running project scripts.</summary>
+        Task<bool> RefreshEditorReferencesAsync(ProjectReferences references, EditorReferences existingReferences);
     }
     
     /// <summary>

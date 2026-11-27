@@ -15,4 +15,8 @@ public interface IReferenceManagerFactory
     /// <param name="fileSystem"></param>
     /// <returns></returns>
     IReferenceManager CreateReferenceManager(string projectId, string projectVersion, IFileSystem fileSystem);
+
+    /// <summary>Initialize a project's local reference file and await first-time online registration without replacing an existing snapshot.</summary>
+    Task<IReferenceManager> CreateReferenceManagerForProjectCreationAsync(string projectId, string projectVersion,
+        IFileSystem fileSystem);
 }

@@ -12,6 +12,7 @@ namespace Pixel.Scripting.Common.CSharp
         private ScriptMetadataResolver resolver;
         private readonly ConcurrentDictionary<string, ImmutableArray<PortableExecutableReference>> cache;
         private readonly List<string> whiteListedReferences = new List<string>();
+        public IReadOnlyList<string> WhiteListedReferences => whiteListedReferences.ToArray();
 
         public ImmutableArray<string> SearchPaths => resolver.SearchPaths;
         
@@ -94,6 +95,16 @@ namespace Pixel.Scripting.Common.CSharp
         public CachedScriptMetadataResolver WithWhiteListedReference(string assemblyName)
         {
             if(!whiteListedReferences.Contains(assemblyName))
+            {
+                whiteListedReferences.Add(assemblyName);
+            }
+            return this;
+        }
+
+        public CachedScriptMetadataResolver ReplaceWhiteListedReferences(IEnumerable<string> assemblyNames)
+        {
+            whiteListedReferences.Clear();
+            foreach (var assemblyName in assemblyNames.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct())
             {
                 whiteListedReferences.Add(assemblyName);
             }

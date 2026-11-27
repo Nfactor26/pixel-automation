@@ -31,4 +31,13 @@ public class ReferenceManagerFactory : IReferenceManagerFactory
         referenceManager.Initialize(projectId, projectVersion, fileSystem);
         return referenceManager;
     }
+
+    public async Task<IReferenceManager> CreateReferenceManagerForProjectCreationAsync(string projectId,
+        string projectVersion, IFileSystem fileSystem)
+    {
+        var referenceManager = new ReferenceManager(this.applicationSettings, this.referencesRepositoryClient);
+        referenceManager.Initialize(projectId, projectVersion, fileSystem, persistOnlineDefaults: false);
+        await referenceManager.PersistInitialSnapshotIfMissingAsync().ConfigureAwait(false);
+        return referenceManager;
+    }
 }

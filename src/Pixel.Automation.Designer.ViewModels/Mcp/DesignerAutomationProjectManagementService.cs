@@ -1,9 +1,11 @@
 using Caliburn.Micro;
+#nullable enable
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Designer.ViewModels.Mcp;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.Projects;
+using Pixel.Automation.Core.Interfaces;
 using Serilog;
 using System.Diagnostics;
 
@@ -19,10 +21,12 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IHome home;
     private readonly IPlatformProvider platformProvider;
     private readonly IAutomationProjectWriteCoordinator writeCoordinator;
+    private readonly IAutomationProjectReferenceService referenceService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
-        IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator)
+        IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator,
+        IAutomationProjectReferenceService referenceService)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -30,6 +34,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.home = home;
         this.platformProvider = platformProvider;
         this.writeCoordinator = writeCoordinator;
+        this.referenceService = referenceService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -59,9 +64,90 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
             await editor.ReloadFromPersistedStateAsync();
         }, cancellationToken);
 
+    public Task<AutomationProjectReferencesDetail> GetProjectReferencesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default) => referenceService.GetReferencesAsync(projectId, version, cancellationToken);
+
+    public Task<AutomationProjectReferencesDetail> UpdateProjectReferencesAsync(string projectId, Version version,
+        string expectedRevision, EditorReferencesUpdate update, CancellationToken cancellationToken = default) =>
+        UpdateEditorReferencesAsync(projectId, version, expectedRevision, update, cancellationToken);
+
+    private async Task<AutomationProjectReferencesDetail> UpdateEditorReferencesAsync(string projectId, Version version,
+        string expectedRevision, EditorReferencesUpdate update, CancellationToken cancellationToken)
+    {
+        var updated = await referenceService.UpdateEditorReferencesAsync(projectId, version, expectedRevision, update,
+            cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshOpenEditorAsync(projectId, version, controlReferencesOnly: false).ConfigureAwait(false);
+        return updated with { Warning = warning };
+    }
+
+    public Task<IReadOnlyList<AutomationProjectControlReference>> ListControlReferencesAsync(string projectId,
+        Version version, CancellationToken cancellationToken = default)
+    {
+        return referenceService.ListControlReferencesAsync(projectId, version, cancellationToken);
+    }
+
+    public Task<AutomationProjectVersionDetail> SetControlReferenceVersionAsync(string projectId, Version version,
+        string expectedRevision, string applicationId, string controlId, Version controlVersion,
+        CancellationToken cancellationToken = default) =>
+        SetControlReferenceVersionCoreAsync(projectId, version, expectedRevision, applicationId, controlId, controlVersion,
+            cancellationToken);
+
+    private async Task<AutomationProjectVersionDetail> SetControlReferenceVersionCoreAsync(string projectId, Version version,
+        string expectedRevision, string applicationId, string controlId, Version controlVersion,
+        CancellationToken cancellationToken)
+    {
+        var updated = await referenceService.SetControlReferenceVersionAsync(projectId, version, expectedRevision,
+            applicationId, controlId, controlVersion, cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshOpenEditorAsync(projectId, version, controlReferencesOnly: true).ConfigureAwait(false);
+        return updated with { Warning = warning };
+    }
+
+    private async Task<string?> RefreshOpenEditorAsync(string projectId, Version version, bool controlReferencesOnly)
+    {
+        string? warning = null;
+        try
+        {
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (!controlReferencesOnly && editor.HasUnsavedChanges)
+                {
+                    warning = $"References were saved for project '{projectId}' version '{version}', but the open editor has unsaved edits. Close or reload the editor to apply them.";
+                    logger.Warning("References committed for project {ProjectId} version {ProjectVersion}; refresh deferred because the open editor has unsaved edits.",
+                        projectId, version);
+                    return;
+                }
+                try
+                {
+                    if (controlReferencesOnly) await editor.ApplyControlReferencesAsync();
+                    else if (!await editor.RefreshReferencesAsync())
+                    {
+                        warning = $"References were saved for project '{projectId}' version '{version}', but the open editor retained its previous workspaces because the candidate references could not be applied safely. Close and reopen the project version to apply them.";
+                        logger.Warning("References committed for project {ProjectId} version {ProjectVersion}; workspace refresh was deferred.",
+                            projectId, version);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    warning = $"References were saved for project '{projectId}' version '{version}', but the open editor could not refresh: {exception.Message}";
+                    logger.Warning(exception, "References committed for project {ProjectId} version {ProjectVersion}, but the open editor refresh failed.",
+                        projectId, version);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            warning = $"References were saved for project '{projectId}' version '{version}', but Designer could not dispatch the editor refresh: {exception.Message}";
+            logger.Warning(exception, "References committed for project {ProjectId} version {ProjectVersion}, but Designer could not dispatch the editor refresh.",
+                projectId, version);
+        }
+        return warning;
+    }
+
     private async Task<AutomationProjectVersionDetail> RunVersionOperationAsync(string operationName, string projectId, Version version,
         string expectedRevision, Func<IAutomationEditor, Task> operation, CancellationToken cancellationToken,
-        Func<Task> beforeDispatch = null)
+        Func<Task>? beforeDispatch = null)
     {
         using var activity = Telemetry.DefaultSource?.StartActivity(operationName, ActivityKind.Internal);
         activity?.SetTag("ProjectId", projectId);
@@ -100,7 +186,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
 
     private async Task<AutomationProjectVersionDetail> RunVersionOperationCoreAsync(string projectId, Version version,
         string expectedRevision, Func<IAutomationEditor, Task> operation, CancellationToken cancellationToken,
-        Func<Task> beforeDispatch)
+        Func<Task>? beforeDispatch)
     {
         cancellationToken.ThrowIfCancellationRequested();
         AutomationProjectVersionDetail current;

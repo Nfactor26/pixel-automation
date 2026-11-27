@@ -37,6 +37,11 @@ internal class ReferenceManager : IReferenceManager
     /// <inheritdoc/>
     public void Initialize(string projectId, string projectVersion, IFileSystem fileSystem)
     {
+        Initialize(projectId, projectVersion, fileSystem, persistOnlineDefaults: true);
+    }
+
+    internal void Initialize(string projectId, string projectVersion, IFileSystem fileSystem, bool persistOnlineDefaults)
+    {
         this.projectId = Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();
         this.projectVersion = Guard.Argument(projectVersion, nameof(projectVersion)).NotNull().NotEmpty();
         this.fileSystem = Guard.Argument(fileSystem, nameof(fileSystem)).NotNull().Value;      
@@ -47,7 +52,7 @@ internal class ReferenceManager : IReferenceManager
         else
         {
             this.projectReferences = CreateDefault();
-            if(!applicationSettings.IsOfflineMode)
+            if(persistOnlineDefaults && !applicationSettings.IsOfflineMode)
             {
                 _ = this.referencesRepositoryClient.AddProjectReferencesAsync(this.projectId, this.projectVersion, this.projectReferences);
             }
@@ -56,6 +61,22 @@ internal class ReferenceManager : IReferenceManager
 
         this.controlReferences = new ControlReferences(this.projectReferences.ControlReferences);
         this.prefabReferences = new PrefabReferences(this.projectReferences.PrefabReferences);
+    }
+
+    internal async Task PersistInitialSnapshotIfMissingAsync()
+    {
+        if (this.applicationSettings.IsOfflineMode)
+        {
+            return;
+        }
+
+        var existing = await this.referencesRepositoryClient.GetProjectReferencesIfExistsAsync(this.projectId,
+            this.projectVersion).ConfigureAwait(false);
+        if (existing == null)
+        {
+            await this.referencesRepositoryClient.AddProjectReferencesAsync(this.projectId, this.projectVersion,
+                this.projectReferences).ConfigureAwait(false);
+        }
     }
 
     ///<inheritdoc/>  
@@ -141,7 +162,7 @@ internal class ReferenceManager : IReferenceManager
         Guard.Argument(controlReference, nameof(controlReference)).NotNull();
         if (this.controlReferences.HasReference(controlReference))
         {
-            var existingReference = this.controlReferences.GetControlReference(controlReference.ControlId);
+            var existingReference = this.controlReferences.References.FirstOrDefault(reference => reference.Equals(controlReference));
             existingReference.Version = controlReference.Version;
             if (IsOnlineMode)
             {
@@ -159,7 +180,11 @@ internal class ReferenceManager : IReferenceManager
         {
             if (this.controlReferences.HasReference(controlReference))
             {
-                var existingReference = this.controlReferences.GetControlReference(controlReference.ControlId);
+                var existingReference = this.controlReferences.References.FirstOrDefault(reference => reference.Equals(controlReference));
+                if (existingReference == null)
+                {
+                    continue;
+                }
                 existingReference.Version = controlReference.Version;
                 if (IsOnlineMode)
                 {

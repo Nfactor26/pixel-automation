@@ -215,6 +215,13 @@ namespace Pixel.Scripting.Engine.CSharp
             return this;
         }
 
+        public IScriptEngineFactory ReplaceWhiteListedReferences(IEnumerable<string> whiteListedReferences)
+        {
+            Guard.Argument(whiteListedReferences).NotNull();
+            this.metaDataReferenceResolver.ReplaceWhiteListedReferences(whiteListedReferences);
+            return this;
+        }
+
         ///<inheritdoc/>
         public void RemoveReferences(params Assembly[] references)
         {

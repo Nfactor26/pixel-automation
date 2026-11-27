@@ -306,6 +306,16 @@ namespace Pixel.Automation.Designer.ViewModels
 
         public async Task ReloadFromPersistedStateAsync()
         {
+            if (!await ReloadPersistedStateCoreAsync())
+            {
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.ReferenceRefreshDeferred,
+                    "Persisted project references require a workspace change that could not be applied safely. Close and reopen the project version to apply them.",
+                    this.CurrentProject.ProjectId);
+            }
+        }
+
+        private async Task<bool> ReloadPersistedStateCoreAsync()
+        {
             if (this.HasUnsavedChanges)
             {
                 throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
@@ -322,12 +332,42 @@ namespace Pixel.Automation.Designer.ViewModels
                     "The project version became dirty while reload was staging persisted data.", this.CurrentProject.ProjectId);
             }
 
+            var existingEditorReferences = this.projectManager.GetReferenceManager().GetEditorReferences().Clone() as EditorReferences;
+            var referencesApplied = await this.projectManager.RefreshEditorReferencesAsync(references, existingEditorReferences);
+            if (!referencesApplied)
+            {
+                return false;
+            }
+            if (this.HasUnsavedChanges)
+            {
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
+                    "The project version became dirty while reload was applying persisted references.", this.CurrentProject.ProjectId);
+            }
+
             this.projectManager.CommitPersistedProjectReferences(references);
             await this.testExplorer.CommitReloadFromDiskAsync(testExplorerSnapshot);
             this.testDataRepository.CommitReloadFromDisk(testDataSnapshot);
             this.projectManager.CommitReloadedProcess(replacementRoot);
             UpdateWorkFlowRoot();
             await this.testExplorer.ReopenAfterDiskRefreshAsync();
+            return true;
+        }
+
+        public async Task<bool> RefreshReferencesAsync()
+        {
+            if (this.HasUnsavedChanges)
+            {
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
+                    "The project version has unsaved edits and cannot refresh its editor references yet.", this.CurrentProject.ProjectId);
+            }
+
+            return await ReloadPersistedStateCoreAsync();
+        }
+
+        public async Task ApplyControlReferencesAsync()
+        {
+            var references = await this.projectManager.ReadPersistedProjectReferencesAsync();
+            this.projectManager.CommitPersistedProjectReferences(references);
         }
       
         /// <inheritdoc/>  

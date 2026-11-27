@@ -31,6 +31,8 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
             Kernel.Bind<AutomationProjectWriteCoordinator>().ToSelf().InSingletonScope();
             Kernel.Bind<IAutomationProjectWriteCoordinator>().ToMethod(ctx => ctx.Kernel.Get<AutomationProjectWriteCoordinator>()).InSingletonScope();
             Kernel.Bind<IAutomationProjectCreationService>().To<AutomationProjectCreationService>().InSingletonScope();
+            Kernel.Bind<IAutomationControlVersionCatalog>().To<DesignerAutomationControlVersionCatalog>().InSingletonScope();
+            Kernel.Bind<IAutomationProjectReferenceService>().To<AutomationProjectReferenceService>().InSingletonScope();
             Kernel.Bind<IAutomationProjectManagementService>().To<DesignerAutomationProjectManagementService>().InSingletonScope();
           
             Kernel.Bind<IHome>().To<HomeViewModel>().InSingletonScope();

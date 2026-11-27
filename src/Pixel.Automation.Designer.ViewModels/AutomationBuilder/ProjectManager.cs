@@ -199,7 +199,7 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
                 this.scriptEngineFactory.WithSearchPaths(Environment.CurrentDirectory, Environment.CurrentDirectory, fileSystem.ReferencesDirectory)
                  .WithAdditionalSearchPaths(Directory.GetDirectories(Path.Combine(AppContext.BaseDirectory, "Plugins")))
                  .WithAdditionalSearchPaths(Directory.GetDirectories(Path.Combine(AppContext.BaseDirectory, "Scripts")))
-                 .WithWhiteListedReferences(referenceManager.GetWhiteListedReferences())
+                 .ReplaceWhiteListedReferences(referenceManager.GetWhiteListedReferences())
                  .WithAdditionalAssemblyReferences(referenceManager.GetScriptEngineReferences())
                  .WithAdditionalAssemblyReferences(dataModel.GetType().Assembly)
                  .WithAdditionalNamespaces(referenceManager.GetImportsForScripts().ToArray());
