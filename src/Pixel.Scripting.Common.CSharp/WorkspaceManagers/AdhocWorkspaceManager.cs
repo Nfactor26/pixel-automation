@@ -120,6 +120,11 @@ namespace Pixel.Scripting.Common.CSharp.WorkspaceManagers
             yield break;
         }
 
+        public IEnumerable<string> GetProjectDocuments(string projectName)
+        {
+            return GetProjectByName(projectName).Documents.Select(document => document.Name);
+        }
+
         protected virtual Project GetProjectByName(string projectName)
         {
             foreach (var project in this.workspace.CurrentSolution.Projects)

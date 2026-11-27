@@ -108,6 +108,11 @@ public interface IAutomationProjectManagementService
     Task<AutomationProjectTestCaseDetail> CreateTestCaseAsync(string projectId, Version version, string fixtureId, string expectedRevision, AutomationProjectTestCaseCreateRequest request, CancellationToken cancellationToken = default);
     Task<AutomationProjectTestCaseDetail> UpdateTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, AutomationProjectTestCaseUpdateRequest request, CancellationToken cancellationToken = default);
     Task<AutomationProjectVersionDetail> DeleteTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, string? recoveryCaseId = null, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataModelFileList> ListDataModelFilesAsync(string projectId, Version version, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataModelFileResult> GetDataModelFileAsync(string projectId, Version version, string fileName, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataModelWriteResult> AddDataModelFilesAsync(string projectId, Version version, string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataModelWriteResult> UpdateDataModelFilesAsync(string projectId, Version version, string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataModelWriteResult> ReconcileDataModelFilesAsync(string projectId, Version version, string recoveryId, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Optional editor reference collections; null retains the persisted collection.</summary>
@@ -176,14 +181,19 @@ public sealed class AutomationProjectManagementException : Exception
     public string? ProjectId { get; }
     public string? EntityId { get; }
     public string? CurrentRevision { get; }
+    public AutomationProjectDataModelImpact? DataModelImpact { get; }
+    public IReadOnlyList<string>? Diagnostics { get; }
 
     public AutomationProjectManagementException(AutomationProjectManagementErrorCode code, string message, string? projectId = null,
-        Exception? innerException = null, string? entityId = null, string? currentRevision = null) : base(message, innerException)
+        Exception? innerException = null, string? entityId = null, string? currentRevision = null,
+        AutomationProjectDataModelImpact? dataModelImpact = null, IReadOnlyList<string>? diagnostics = null) : base(message, innerException)
     {
         Code = code;
         ProjectId = projectId;
         EntityId = entityId;
         CurrentRevision = currentRevision;
+        DataModelImpact = dataModelImpact;
+        Diagnostics = diagnostics;
     }
 }
 

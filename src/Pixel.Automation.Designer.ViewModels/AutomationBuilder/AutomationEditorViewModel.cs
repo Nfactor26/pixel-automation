@@ -79,6 +79,11 @@ namespace Pixel.Automation.Designer.ViewModels
         public VersionInfo CurrentVersion { get; private set; }
         public bool HasUnsavedChanges => this.testExplorer.HasUnsavedChanges || this.projectManager.HasUnsavedProcessChanges;
 
+        public Task<bool> HasUnsavedDataModelChangesAsync() => this.projectManager.HasUnsavedDataModelChangesAsync();
+
+        public Task<string> RefreshDataModelAfterPersistedWriteAsync() => Task.FromResult(
+            "The data-model files were committed, but Designer defers activating a new model assembly to avoid replacing the live process arguments or executing initialization scripts. Close and reopen this project version to use the committed model.");
+
         public bool HasUnsavedFixtureChanges(string fixtureId) => this.testExplorer.HasUnsavedChangesForFixture(fixtureId);
 
         public bool IsFixtureBeingEdited(string fixtureId) => this.testExplorer.IsFixtureBeingEdited(fixtureId);

@@ -269,5 +269,18 @@ public enum AutomationProjectManagementErrorCode
     UnsavedTestCaseConflict,
     TestCasePartialFailure,
     TestCaseRecoveryNotFound,
-    TestCaseRecoveryIdentityMismatch
+    TestCaseRecoveryIdentityMismatch,
+    InvalidDataModelFileName,
+    InvalidDataModelFiles,
+    DuplicateDataModelFile,
+    UnknownDataModelFile,
+    DataModelCompilationFailed,
+    BreakingDataModelChange,
+    BreakingDataModelChangeNotAllowed,
+    DirtyDataModelBuffer,
+    DataModelPersistencePartialFailure,
+    PublishedVersionNotEditable,
+    DataModelReconciliationRequired,
+    DataModelRecoveryStateInvalid,
+    DataModelRecoveryNotFound
 }

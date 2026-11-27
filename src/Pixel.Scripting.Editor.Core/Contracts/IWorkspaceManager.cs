@@ -46,6 +46,9 @@ namespace Pixel.Scripting.Editor.Core.Contracts
         /// <returns></returns>
         IEnumerable<string> GetAllProjects();
 
+        /// <summary>Get document names in one workspace project.</summary>
+        IEnumerable<string> GetProjectDocuments(string projectName);
+
         /// <summary>
         /// Get the defualt namespace for a given project
         /// </summary>

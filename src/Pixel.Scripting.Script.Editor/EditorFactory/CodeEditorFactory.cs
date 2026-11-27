@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 
 namespace Pixel.Scripting.Script.Editor
 {
@@ -16,6 +17,7 @@ namespace Pixel.Scripting.Script.Editor
         private readonly string Identifier = Guid.NewGuid().ToString();
 
         private readonly IEditorService editorService;
+        private readonly Dictionary<string, Dictionary<string, string>> savedDocumentBaselines = new(StringComparer.Ordinal);
         private bool isInitialized = false;
 
         public CodeEditorFactory(IEditorService editorService)
@@ -89,6 +91,44 @@ namespace Pixel.Scripting.Script.Editor
             throw new Exception($"{nameof(ICodeWorkspaceManager)} is not available");
         }
 
+        public async Task<bool> HasUnsavedChangesAsync(string projectName, string sourceDirectory)
+        {
+            var workspace = GetWorkspaceManager();
+            foreach (var documentName in workspace.GetProjectDocuments(projectName))
+            {
+                if (!string.Equals(Path.GetExtension(documentName), ".cs", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var buffer = await workspace.GetBufferAsync(documentName, projectName).ConfigureAwait(false);
+                if (!savedDocumentBaselines.TryGetValue(projectName, out var projectBaselines) ||
+                    !projectBaselines.TryGetValue(documentName, out var savedContent))
+                {
+                    var documentPath = Path.Combine(sourceDirectory, documentName);
+                    if (!File.Exists(documentPath) || !string.Equals(buffer, File.ReadAllText(documentPath), StringComparison.Ordinal))
+                        return true;
+                    continue;
+                }
+                if (!string.Equals(buffer, savedContent, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        public void MarkDocumentSaved(string projectName, string documentName, string content)
+        {
+            if (!savedDocumentBaselines.TryGetValue(projectName, out var projectBaselines))
+            {
+                projectBaselines = new Dictionary<string, string>(StringComparer.Ordinal);
+                savedDocumentBaselines[projectName] = projectBaselines;
+            }
+            projectBaselines[documentName] = content;
+        }
+
+        public void MarkDocumentRemoved(string projectName, string documentName)
+        {
+            if (savedDocumentBaselines.TryGetValue(projectName, out var projectBaselines))
+                projectBaselines.Remove(documentName);
+        }
+
         public bool HasProject(string projectName)
         {
             return GetWorkspaceManager().HasProject(projectName);
@@ -111,6 +151,7 @@ namespace Pixel.Scripting.Script.Editor
             if (!workSpaceManager.HasDocument(documentName, projectName))
             {
                 workSpaceManager.AddDocument(documentName, projectName, documentContent);
+                MarkDocumentSaved(projectName, documentName, documentContent);
                 return;
             }
             logger.Information($"Document {documentName} already exists in project {projectName}");
@@ -122,6 +163,7 @@ namespace Pixel.Scripting.Script.Editor
             if (workSpaceManager.HasDocument(documentName, projectName))
             {
                 workSpaceManager.TryRemoveDocument(documentName, projectName);
+                MarkDocumentRemoved(projectName, documentName);
                 return;
             }
             logger.Information($"Document {documentName} doesn't exists in project {projectName}. Can't remove document.");
@@ -133,6 +175,7 @@ namespace Pixel.Scripting.Script.Editor
             if(workSpaceManager.HasProject(projectName))
             {
                 workSpaceManager.RemoveProject(projectName);
+                savedDocumentBaselines.Remove(projectName);
                 return;
             }
             logger.Information($"Project {projectName} doesn't exists in workspace. Can't remove project.");

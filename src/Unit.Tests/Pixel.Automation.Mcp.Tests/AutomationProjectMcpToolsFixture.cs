@@ -91,6 +91,20 @@ public sealed class AutomationProjectMcpToolsFixture
             Arg.Any<AutomationProjectTestCaseUpdateRequest>(), Arg.Any<CancellationToken>()).Returns(caseDetail);
         managementService.DeleteTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", "case-revision",
             null, Arg.Any<CancellationToken>()).Returns(createdDetail);
+        var modelFiles = new AutomationProjectDataModelFileList("open-project", "1.0", "model-revision",
+            new[] { new AutomationProjectDataModelFileSummary("OrderRow.cs", "file-revision") });
+        managementService.ListDataModelFilesAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>())
+            .Returns(modelFiles);
+        managementService.GetDataModelFileAsync("open-project", new Version(1, 0), "OrderRow.cs", Arg.Any<CancellationToken>())
+            .Returns(new AutomationProjectDataModelFileResult("open-project", "1.0", "OrderRow.cs", "model-revision", "namespace Example {}"));
+        managementService.AddDataModelFilesAsync("open-project", new Version(1, 0), "model-revision",
+            Arg.Any<IReadOnlyList<AutomationProjectDataModelFile>>(), false, Arg.Any<CancellationToken>())
+            .Returns(new AutomationProjectDataModelWriteResult("open-project", "1.0", "added-revision",
+                new[] { "OrderRow.cs" }, new AutomationProjectDataModelImpact(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>())));
+        managementService.UpdateDataModelFilesAsync("open-project", new Version(1, 0), "added-revision",
+            Arg.Any<IReadOnlyList<AutomationProjectDataModelFile>>(), false, Arg.Any<CancellationToken>())
+            .Returns(new AutomationProjectDataModelWriteResult("open-project", "1.0", "updated-revision",
+                new[] { "OrderRow.cs" }, new AutomationProjectDataModelImpact(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>())));
         managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-populated",
             false, Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
                 throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.FixtureDeletionConfirmationRequired,
@@ -133,6 +147,29 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_case"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_case"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_case"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_automation_data_model_files"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_data_model_file"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("add_automation_data_model_files"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_automation_data_model_files"));
+
+        var modelList = await client.CallToolAsync("list_automation_data_model_files", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0" });
+        Assert.That(GetStructuredJson(modelList).GetProperty("revision").GetString(), Is.EqualTo("model-revision"));
+        var modelFile = await client.CallToolAsync("get_automation_data_model_file", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fileName"] = "OrderRow.cs" });
+        Assert.That(GetStructuredJson(modelFile).GetProperty("content").GetString(), Does.Contain("namespace Example"));
+        var modelAdd = await client.CallToolAsync("add_automation_data_model_files", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "model-revision",
+            ["files"] = new[] { new Dictionary<string, object?> { ["fileName"] = "OrderRow.cs", ["content"] = "namespace Example {}" } }
+        });
+        Assert.That(GetStructuredJson(modelAdd).GetProperty("revision").GetString(), Is.EqualTo("added-revision"));
+        var modelUpdate = await client.CallToolAsync("update_automation_data_model_files", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "added-revision",
+            ["files"] = new[] { new Dictionary<string, object?> { ["fileName"] = "OrderRow.cs", ["content"] = "namespace Example { public class OrderRow {} }" } }
+        });
+        Assert.That(GetStructuredJson(modelUpdate).GetProperty("revision").GetString(), Is.EqualTo("updated-revision"));
 
         var cases = await client.CallToolAsync("list_test_cases", new Dictionary<string, object?>
         { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1" });

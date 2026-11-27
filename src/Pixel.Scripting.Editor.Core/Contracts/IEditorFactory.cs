@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
 
 namespace Pixel.Scripting.Editor.Core.Contracts
 {
@@ -79,6 +80,11 @@ namespace Pixel.Scripting.Editor.Core.Contracts
 
     public interface ICodeEditorFactory : IEditorFactory
     {       
+        Task<bool> HasUnsavedChangesAsync(string projectName, string sourceDirectory);
+
+        void MarkDocumentSaved(string projectName, string documentName, string content);
+        void MarkDocumentRemoved(string projectName, string documentName);
+
         void AddProject(string projectName, string defaultNameSpace, string[] projectreferences);
 
         /// <summary>

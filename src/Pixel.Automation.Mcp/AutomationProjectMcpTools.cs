@@ -13,6 +13,8 @@ public sealed record AutomationTestFixturesResult(string ProjectId, string Versi
     IReadOnlyList<AutomationProjectFixtureSummary> Items);
 public sealed record AutomationTestCasesResult(string ProjectId, string Version, string FixtureId, string Revision,
     IReadOnlyList<AutomationProjectTestCaseSummary> Items);
+public sealed record AutomationDataModelFilesResult(string ProjectId, string Version, string Revision,
+    IReadOnlyList<AutomationProjectDataModelFileSummary> Files, string? PendingRecoveryId = null, string? Warning = null);
 
 /// <summary>Read-only automation project discovery and exact-version tools.</summary>
 [McpServerToolType]
@@ -254,6 +256,52 @@ public sealed class AutomationProjectMcpTools
         RunManagementAsync("delete_test_case", projectId, () => RequireManagementService().DeleteTestCaseAsync(projectId,
             ParseVersion(version, projectId), fixtureId, testCaseId, expectedRevision, recoveryCaseId, cancellationToken));
 
+    [McpServerTool(Name = "list_automation_data_model_files", UseStructuredContent = true),
+        Description("List top-level C# data-model files for one exact project version and return their write revision.")]
+    public Task<CallToolResult> ListAutomationDataModelFiles(string projectId, string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_automation_data_model_files", projectId, async () =>
+        {
+            var result = await RequireManagementService().ListDataModelFilesAsync(projectId,
+                ParseVersion(version, projectId), cancellationToken).ConfigureAwait(false);
+            return new AutomationDataModelFilesResult(result.ProjectId, result.Version, result.Revision, result.Files,
+                result.PendingRecoveryId, result.Warning);
+        });
+
+    [McpServerTool(Name = "get_automation_data_model_file", UseStructuredContent = true),
+        Description("Read one top-level C# data-model file from an exact project version.")]
+    public Task<CallToolResult> GetAutomationDataModelFile(string projectId, string version, string fileName,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("get_automation_data_model_file", projectId, () =>
+            RequireManagementService().GetDataModelFileAsync(projectId, ParseVersion(version, projectId),
+                fileName, cancellationToken));
+
+    [McpServerTool(Name = "add_automation_data_model_files", UseStructuredContent = true),
+        Description("Add a batch of new top-level .cs model files and compile the complete candidate together. Use the revision from list_automation_data_model_files. A compiling breaking model change is rejected unless allowBreakingChanges is true on an active version.")]
+    public Task<CallToolResult> AddAutomationDataModelFiles(string projectId, string version, string expectedRevision,
+        AutomationProjectDataModelFile[] files, bool allowBreakingChanges = false,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("add_automation_data_model_files", projectId, () =>
+            RequireManagementService().AddDataModelFilesAsync(projectId, ParseVersion(version, projectId),
+                expectedRevision, files, allowBreakingChanges, cancellationToken));
+
+    [McpServerTool(Name = "update_automation_data_model_files", UseStructuredContent = true),
+        Description("Update existing top-level .cs model files and compile the complete candidate together. Use the revision from list_automation_data_model_files. Set create=true on an entry to add that file in the same batch. Breaking changes are rejected unless allowBreakingChanges is true on an active version.")]
+    public Task<CallToolResult> UpdateAutomationDataModelFiles(string projectId, string version, string expectedRevision,
+        AutomationProjectDataModelFile[] files, bool allowBreakingChanges = false,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("update_automation_data_model_files", projectId, () =>
+            RequireManagementService().UpdateDataModelFilesAsync(projectId, ParseVersion(version, projectId),
+                expectedRevision, files, allowBreakingChanges, cancellationToken));
+
+    [McpServerTool(Name = "reconcile_automation_data_model_files", UseStructuredContent = true),
+        Description("Replay the exact failed service-backed data-model batch identified by its recoveryId. Use the ID returned by DataModelPersistencePartialFailure; replaying the batch is idempotent.")]
+    public Task<CallToolResult> ReconcileAutomationDataModelFiles(string projectId, string version, string recoveryId,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("reconcile_automation_data_model_files", projectId, () =>
+            RequireManagementService().ReconcileDataModelFilesAsync(projectId, ParseVersion(version, projectId),
+                recoveryId, cancellationToken));
+
     private async Task<CallToolResult> RunManagementAsync<T>(string toolName, string? targetId,
         Func<Task<T>> action) =>
         await toolRunner.RunAsync(toolName, targetId, async () =>
@@ -315,6 +363,19 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.TestCasePartialFailure => "TestCasePersistencePartialFailure",
         AutomationProjectManagementErrorCode.TestCaseRecoveryNotFound => "TestCaseRecoveryNotFound",
         AutomationProjectManagementErrorCode.TestCaseRecoveryIdentityMismatch => "TestCaseRecoveryIdentityMismatch",
+        AutomationProjectManagementErrorCode.InvalidDataModelFileName => "InvalidDataModelFileName",
+        AutomationProjectManagementErrorCode.InvalidDataModelFiles => "InvalidDataModelFiles",
+        AutomationProjectManagementErrorCode.DuplicateDataModelFile => "DuplicateDataModelFile",
+        AutomationProjectManagementErrorCode.UnknownDataModelFile => "UnknownDataModelFile",
+        AutomationProjectManagementErrorCode.DataModelCompilationFailed => "DataModelCompilationFailed",
+        AutomationProjectManagementErrorCode.BreakingDataModelChange => "BreakingDataModelChange",
+        AutomationProjectManagementErrorCode.BreakingDataModelChangeNotAllowed => "BreakingDataModelChangeNotAllowed",
+        AutomationProjectManagementErrorCode.DirtyDataModelBuffer => "DataModelDirtyBufferConflict",
+        AutomationProjectManagementErrorCode.DataModelPersistencePartialFailure => "DataModelPersistencePartialFailure",
+        AutomationProjectManagementErrorCode.PublishedVersionNotEditable => "PublishedVersionNotEditable",
+        AutomationProjectManagementErrorCode.DataModelReconciliationRequired => "DataModelReconciliationRequired",
+        AutomationProjectManagementErrorCode.DataModelRecoveryStateInvalid => "DataModelRecoveryStateInvalid",
+        AutomationProjectManagementErrorCode.DataModelRecoveryNotFound => "DataModelRecoveryNotFound",
         _ => "InternalError"
     };
 

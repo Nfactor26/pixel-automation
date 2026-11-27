@@ -17,6 +17,8 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         /// <summary>Whether an open fixture or case has edits not yet persisted.</summary>
         bool HasUnsavedChanges { get; }
+        Task<bool> HasUnsavedDataModelChangesAsync();
+        Task<string> RefreshDataModelAfterPersistedWriteAsync();
 
         bool HasUnsavedFixtureChanges(string fixtureId);
         bool IsFixtureBeingEdited(string fixtureId);

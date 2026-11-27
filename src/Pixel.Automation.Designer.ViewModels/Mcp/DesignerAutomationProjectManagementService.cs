@@ -24,12 +24,14 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IAutomationProjectReferenceService referenceService;
     private readonly IAutomationProjectFixtureService fixtureService;
     private readonly IAutomationProjectTestCaseService? testCaseService;
+    private readonly IAutomationProjectDataModelService? dataModelService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
         IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator,
         IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService,
-        IAutomationProjectTestCaseService? testCaseService = null)
+        IAutomationProjectTestCaseService? testCaseService = null,
+        IAutomationProjectDataModelService? dataModelService = null)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -40,6 +42,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.referenceService = referenceService;
         this.fixtureService = fixtureService;
         this.testCaseService = testCaseService;
+        this.dataModelService = dataModelService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -176,6 +179,86 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
             recoveryCaseId, cancellationToken, () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
         var warning = await RefreshFixtureAfterCaseWriteAsync(projectId, version, fixtureId).ConfigureAwait(false);
         return deleted with { Warning = CombineWarnings(deleted.Warning, warning) };
+    }
+
+    public Task<AutomationProjectDataModelFileList> ListDataModelFilesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default) => RequireDataModelService().ListFilesAsync(projectId, version, cancellationToken);
+
+    public Task<AutomationProjectDataModelFileResult> GetDataModelFileAsync(string projectId, Version version,
+        string fileName, CancellationToken cancellationToken = default) =>
+        RequireDataModelService().GetFileAsync(projectId, version, fileName, cancellationToken);
+
+    public async Task<AutomationProjectDataModelWriteResult> AddDataModelFilesAsync(string projectId, Version version,
+        string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await RequireDataModelService().AddFilesAsync(projectId, version, expectedRevision, files,
+            allowBreakingChanges, cancellationToken, () => EnsureDataModelCanChangeAsync(projectId, version))
+            .ConfigureAwait(false);
+        var warning = await RefreshDataModelAfterWriteAsync(projectId, version).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectDataModelWriteResult> UpdateDataModelFilesAsync(string projectId, Version version,
+        string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await RequireDataModelService().UpdateFilesAsync(projectId, version, expectedRevision, files,
+            allowBreakingChanges, cancellationToken, () => EnsureDataModelCanChangeAsync(projectId, version))
+            .ConfigureAwait(false);
+        var warning = await RefreshDataModelAfterWriteAsync(projectId, version).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectDataModelWriteResult> ReconcileDataModelFilesAsync(string projectId, Version version,
+        string recoveryId, CancellationToken cancellationToken = default)
+    {
+        var result = await RequireDataModelService().ReconcilePendingWriteAsync(projectId, version, recoveryId,
+            cancellationToken, () => EnsureDataModelCanChangeAsync(projectId, version)).ConfigureAwait(false);
+        var warning = await RefreshDataModelAfterWriteAsync(projectId, version).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    private IAutomationProjectDataModelService RequireDataModelService() => dataModelService ??
+        throw new InvalidOperationException("Data-model service is unavailable.");
+
+    private async Task EnsureDataModelCanChangeAsync(string projectId, Version version)
+    {
+        AutomationProjectManagementException? conflict = null;
+        await platformProvider.OnUIThreadAsync(async () =>
+        {
+            var editor = sessionLookup.Find(projectId, version);
+            if (editor != null && (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync()))
+                conflict = new AutomationProjectManagementException(
+                    AutomationProjectManagementErrorCode.DirtyDataModelBuffer,
+                    "The target project has unsaved process, test, or data-model buffer changes.", projectId);
+        });
+        if (conflict != null) throw conflict;
+    }
+
+    private async Task<string?> RefreshDataModelAfterWriteAsync(string projectId, Version version)
+    {
+        string? warning = null;
+        try
+        {
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync())
+                {
+                    warning = "Data-model files were committed, but the open Designer version acquired unsaved edits before refresh. Refresh was deferred; close or reload that version before relying on its in-memory model.";
+                    return;
+                }
+                warning = await editor.RefreshDataModelAfterPersistedWriteAsync();
+            });
+        }
+        catch (Exception exception)
+        {
+            warning = $"Data-model files were committed, but Designer could not refresh the open version: {exception.Message}";
+            logger.Warning(exception, "Data-model write committed for {ProjectId} version {ProjectVersion}, but Designer refresh failed", projectId, version);
+        }
+        return warning;
     }
 
     private async Task<string?> RefreshFixtureAfterCaseWriteAsync(string projectId, Version version, string fixtureId)

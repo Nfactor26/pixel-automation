@@ -29,6 +29,12 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
         private VersionInfo loadedVersion;     
         private string persistedProcessSnapshot;
 
+        public Task<bool> HasUnsavedDataModelChangesAsync()
+        {
+            return this.codeEditorFactory.HasUnsavedChangesAsync(this.GetProjectName(),
+                this.projectFileSystem.DataModelDirectory);
+        }
+
         /// <summary>
         /// constructor
         /// </summary>
@@ -263,12 +269,15 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
         public override async Task AddOrUpdateDataFileAsync(string targetFile)
         {
             await this.projectDataManager.AddOrUpdateDataFileAsync(this.activeProject, this.loadedVersion, targetFile, this.activeProject.ProjectId);
+            if (File.Exists(targetFile))
+                this.codeEditorFactory.MarkDocumentSaved(GetProjectName(), Path.GetFileName(targetFile), File.ReadAllText(targetFile));
         }
 
         ///<inheritdoc/>
         public override async Task DeleteDataFileAsync(string fileToDelete)
         {
             await this.projectDataManager.DeleteDataFileAsync(this.activeProject, this.loadedVersion, fileToDelete);
+            this.codeEditorFactory.MarkDocumentRemoved(GetProjectName(), Path.GetFileName(fileToDelete));
         }
 
         ///<inheritdoc/>

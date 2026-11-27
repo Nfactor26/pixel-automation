@@ -98,6 +98,8 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         bool HasUnsavedProcessChanges { get; }
 
+        Task<bool> HasUnsavedDataModelChangesAsync();
+
         Entity ReadPersistedProcess();
 
         void CommitReloadedProcess(Entity replacementRoot);

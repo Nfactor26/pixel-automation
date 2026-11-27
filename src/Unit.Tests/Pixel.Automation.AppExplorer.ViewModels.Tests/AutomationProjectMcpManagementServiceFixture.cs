@@ -64,6 +64,86 @@ public sealed class AutomationProjectMcpManagementServiceFixture
     }
 
     [Test]
+    public async Task DataModelWriteRejectsAnUnsavedTargetBufferBeforePersistence()
+    {
+        var project = CreateProject("dirty-model-project");
+        var editor = CreateEditor(project, hasUnsavedChanges: false);
+        editor.HasUnsavedDataModelChangesAsync().Returns(Task.FromResult(true));
+        var registry = new DesignerAutomationProjectSessionRegistry();
+        registry.Attach(() => new[] { editor });
+        var projectDataManager = Substitute.For<IProjectDataManager>();
+        projectDataManager.GetProjectById(project.ProjectId).Returns(project);
+        var catalog = new AutomationProjectCatalog(projectDataManager);
+        var platformProvider = Substitute.For<IPlatformProvider>();
+        platformProvider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+        var dataModelService = Substitute.For<IAutomationProjectDataModelService>();
+        var candidateResult = new AutomationProjectDataModelWriteResult(project.ProjectId,
+            project.LatestActiveVersion.Version.ToString(), "new-revision", new[] { "Row.cs" },
+            new AutomationProjectDataModelImpact(Array.Empty<string>(), Array.Empty<string>(),
+                Array.Empty<string>(), Array.Empty<string>()));
+        dataModelService.AddFilesAsync(project.ProjectId, project.LatestActiveVersion.Version, "revision",
+            Arg.Any<IReadOnlyList<AutomationProjectDataModelFile>>(), false, Arg.Any<CancellationToken>(), Arg.Any<Func<Task>>())
+            .Returns(async call =>
+            {
+                await call.Arg<Func<Task>>()();
+                return candidateResult;
+            });
+        var managementService = new DesignerAutomationProjectManagementService(catalog, registry,
+            Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platformProvider,
+            new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>(), dataModelService: dataModelService);
+
+        var conflict = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+            await managementService.AddDataModelFilesAsync(project.ProjectId, project.LatestActiveVersion.Version,
+                "revision", new[] { new AutomationProjectDataModelFile("Row.cs", "namespace Example {}") }));
+
+        Assert.That(conflict!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.DirtyDataModelBuffer));
+        await editor.DidNotReceive().ReloadFromPersistedStateAsync();
+    }
+
+    [Test]
+    public async Task DataModelWriteReportsDeferredOpenEditorActivationWithoutRunningReload()
+    {
+        var project = CreateProject("deferred-model-project");
+        var editor = CreateEditor(project, hasUnsavedChanges: false);
+        editor.HasUnsavedDataModelChangesAsync().Returns(Task.FromResult(false));
+        editor.RefreshDataModelAfterPersistedWriteAsync().Returns(Task.FromResult(
+            "Committed model activation is deferred; reopen the project version."));
+        var registry = new DesignerAutomationProjectSessionRegistry();
+        registry.Attach(() => new[] { editor });
+        var projectDataManager = Substitute.For<IProjectDataManager>();
+        projectDataManager.GetProjectById(project.ProjectId).Returns(project);
+        var catalog = new AutomationProjectCatalog(projectDataManager);
+        var platformProvider = Substitute.For<IPlatformProvider>();
+        platformProvider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+        var dataModelService = Substitute.For<IAutomationProjectDataModelService>();
+        var writeResult = new AutomationProjectDataModelWriteResult(project.ProjectId,
+            project.LatestActiveVersion.Version.ToString(), "committed-revision", new[] { "Row.cs" },
+            new AutomationProjectDataModelImpact(Array.Empty<string>(), Array.Empty<string>(),
+                Array.Empty<string>(), Array.Empty<string>()));
+        dataModelService.AddFilesAsync(project.ProjectId, project.LatestActiveVersion.Version, "revision",
+            Arg.Any<IReadOnlyList<AutomationProjectDataModelFile>>(), false, Arg.Any<CancellationToken>(), Arg.Any<Func<Task>>())
+            .Returns(async call =>
+            {
+                await call.Arg<Func<Task>>()();
+                return writeResult;
+            });
+        var managementService = new DesignerAutomationProjectManagementService(catalog, registry,
+            Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platformProvider,
+            new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>(), dataModelService: dataModelService);
+
+        var result = await managementService.AddDataModelFilesAsync(project.ProjectId,
+            project.LatestActiveVersion.Version, "revision",
+            new[] { new AutomationProjectDataModelFile("Row.cs", "namespace Example {}") });
+
+        Assert.That(result.Revision, Is.EqualTo("committed-revision"));
+        Assert.That(result.Warning, Does.Contain("reopen the project version"));
+        await editor.DidNotReceive().ReloadFromPersistedStateAsync();
+        await editor.DidNotReceive().SaveProjectAsync();
+    }
+
+    [Test]
     public async Task StandardProjectCreationPersistsAReadableInitialVersion()
     {
         var inventoryRoot = Path.Combine(Path.GetTempPath(), "Pixel.Automation.ProjectCreate.Tests", Guid.NewGuid().ToString("N"));

@@ -463,3 +463,18 @@ For clients that accept an HTTP MCP server URL and custom headers, use this shap
 ```
 
 Client configuration formats differ; keep the placeholder out of committed files and enter the actual token through that client's secret or environment-variable facility.
+
+## C# data-model files
+
+`list_automation_data_model_files` and `get_automation_data_model_file` read top-level `.cs` files from one exact project ID and version. The list result includes a revision covering the saved source set and effective code-editor references. `add_automation_data_model_files` and `update_automation_data_model_files` accept a `files` array of `{ "fileName", "content" }` entries, so interdependent changes compile as one candidate. Add rejects existing names; update requires existing files unless an entry sets `"create": true`, which lets one update batch mix new files with edits. Names must be plain top-level `.cs` names without rooted paths or traversal, Windows reserved names, trailing dots or spaces, or non-normalized Unicode. Both writes require the latest list revision, reject published versions, and reject dirty source buffers in the open target.
+
+The full candidate source set is compiled before source persistence. Compiler failures include source file and line diagnostics and preserve the saved files and last good type resolver. A write that partially reaches service-backed persistence creates a durable per-version recovery marker before the first upload and returns its recovery ID. Until reconciliation, list/get expose the preserved local source snapshot with a warning, further writes are blocked, and type resolution refuses to activate any possibly partial remote snapshot, including after Designer restarts. Call `reconcile_automation_data_model_files` with the exact project ID, version, and recovery ID to replay that batch idempotently; if replay fails, the marker remains and the same ID can be retried. Removed or changed public and protected types and members are reported as compatibility breaks. Definite data-source targets and assigned cases are included when they can be read; dependent scripts, workflows, or unreadable dependent metadata are listed as unchecked. Breaking changes are rejected by default. `allowBreakingChanges: true` opts in only for an active editable version and returns the impact report with the resulting revision. For an open Designer version, compilation is committed but activation of the new model is deferred until the version is reopened; the tool returns a warning and does not execute initialization scripts. Publishing and automatic dependency repair are separate operations. The persistence service has no conditional remote write or atomic multi-file batch API, so independent remote writers can still race with reconciliation.
+
+For example, add two interdependent files:
+
+```json
+{"tool":"list_automation_data_model_files","arguments":{"projectId":"project-id","version":"1.0.0.0"}}
+{"tool":"add_automation_data_model_files","arguments":{"projectId":"project-id","version":"1.0.0.0","expectedRevision":"<revision-from-list>","files":[{"fileName":"OrderRow.cs","content":"namespace Example { public class OrderRow { public int Id { get; set; } } }"},{"fileName":"OrderEnvelope.cs","content":"namespace Example { public class OrderEnvelope { public OrderRow Row { get; set; } } }"}]}}
+```
+
+The saved model can be resolved for a closed project version without opening a tab or executing project scripts. The resolver rebuilds after restart and whenever saved sources or effective code-editor references change.
