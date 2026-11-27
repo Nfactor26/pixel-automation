@@ -65,6 +65,9 @@ public interface IReferenceManager
     /// <param name="projectReferences"></param>
     void SetProjectReferences(ProjectReferences projectReferences);
 
+    /// <summary>Persist the currently assigned project-reference snapshot to the local version file.</summary>
+    void SaveProjectReferences();
+
     /// <summary>
     /// Set the EditorReferences for the version of project being managed
     /// </summary>

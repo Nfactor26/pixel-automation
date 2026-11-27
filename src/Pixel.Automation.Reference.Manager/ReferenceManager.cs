@@ -130,6 +130,12 @@ internal class ReferenceManager : IReferenceManager
     }
 
     /// <inheritdoc/>
+    public void SaveProjectReferences()
+    {
+        SaveLocal();
+    }
+
+    /// <inheritdoc/>
     public async Task SetEditorReferencesAsync(EditorReferences editorReferences)
     {
         Guard.Argument(editorReferences, nameof(editorReferences)).NotNull();

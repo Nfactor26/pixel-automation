@@ -198,6 +198,9 @@ public interface ITestFixtureManager
     /// <returns></returns>
     Task<TestFixture> AddTestFixtureAsync(TestFixture testFixture);
 
+    /// <summary>Ensure a fixture's local scaffold and remote assets are present without replacing an existing fixture.</summary>
+    Task<TestFixture> EnsureTestFixtureCreatedAsync(TestFixture testFixture);
+
     /// <summary>
     /// Update an existing TestFixture
     /// </summary>
@@ -211,6 +214,9 @@ public interface ITestFixtureManager
     /// <param name="testFixture"></param>
     /// <returns></returns>
     Task DeleteTestFixtureAsync(TestFixture testFixture);
+
+    /// <summary>Ensure a fixture and its owned local files are deleted; safe to repeat after partial deletion.</summary>
+    Task EnsureTestFixtureDeletedAsync(TestFixture testFixture);
 
     /// <summary>
     /// Save data files belonging to a TestFixture

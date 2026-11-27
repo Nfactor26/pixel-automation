@@ -11,6 +11,11 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// <summary>Whether any open fixture or case contains unsaved edits.</summary>
         bool HasUnsavedChanges { get; }
 
+        bool HasUnsavedChangesForFixture(string fixtureId);
+        bool IsFixtureBeingEdited(string fixtureId);
+
+        Task ApplyPersistedFixtureChangeAsync(TestFixture fixture, bool deleted, ProjectReferences references);
+
         Task RefreshFromDiskAsync();
 
         Task<TestExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null);

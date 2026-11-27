@@ -272,7 +272,8 @@ public class ProjectDataManager : IProjectDataManager
                 var relativePath = Path.GetRelativePath(versionDirectory, file);
                 var firstSegment = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
                 if (firstSegment.Equals(Constants.TemporaryDirectory, StringComparison.OrdinalIgnoreCase) ||
-                    Path.GetExtension(relativePath).Equals(".pending", StringComparison.OrdinalIgnoreCase))
+                    Path.GetExtension(relativePath).Equals(".pending", StringComparison.OrdinalIgnoreCase) ||
+                    relativePath.Equals(Constants.LastUpdatedFileName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

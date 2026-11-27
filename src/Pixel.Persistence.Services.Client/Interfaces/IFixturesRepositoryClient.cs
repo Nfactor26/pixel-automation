@@ -16,6 +16,9 @@ public interface IFixturesRepositoryClient
     /// <returns></returns>
     Task<TestFixture> GetByIdAsync(string projectId, string projectVersion, string fixtureId);
 
+    /// <summary>Get a fixture, returning null only when it does not exist in this exact project version.</summary>
+    Task<TestFixture> GetByIdIfExistsAsync(string projectId, string projectVersion, string fixtureId);
+
     /// <summary>
     /// Get TestFixture by name for a given version of project
     /// </summary>

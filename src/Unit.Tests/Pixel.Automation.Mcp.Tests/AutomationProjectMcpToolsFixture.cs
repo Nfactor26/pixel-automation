@@ -63,6 +63,30 @@ public sealed class AutomationProjectMcpToolsFixture
             });
         managementService.SetControlReferenceVersionAsync("open-project", new Version(1, 0), "revision-open-1.0",
             "app-1", "control-1", new Version(2, 0), Arg.Any<CancellationToken>()).Returns(createdDetail);
+        var fixtureSummary = new AutomationProjectFixtureSummary("fixture-1", "Smoke", "Default", null,
+            1, false, 0, 1, 0, new Dictionary<string, string>());
+        var fixtureDetail = new AutomationProjectFixtureDetail("open-project", "1.0", "fixture-revision",
+            "fixture-1", "Smoke", "Default", null, 1, false, 0, 1, Array.Empty<string>(),
+            new Dictionary<string, string>());
+        managementService.ListTestFixturesAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>())
+            .Returns(new AutomationProjectFixtureList("open-project", "1.0", "fixture-revision", new[] { fixtureSummary }));
+        managementService.GetTestFixtureAsync("open-project", new Version(1, 0), "fixture-1", Arg.Any<CancellationToken>())
+            .Returns(fixtureDetail);
+        managementService.CreateTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            Arg.Any<AutomationProjectFixtureCreateRequest>(), Arg.Any<CancellationToken>()).Returns(fixtureDetail);
+        managementService.UpdateTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-1",
+            Arg.Any<AutomationProjectFixtureUpdateRequest>(), Arg.Any<CancellationToken>()).Returns(fixtureDetail);
+        managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-1",
+            false, Arg.Any<CancellationToken>()).Returns(createdDetail);
+        managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-populated",
+            false, Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.FixtureDeletionConfirmationRequired,
+                    "Explicit confirmation is required.", "open-project", entityId: "fixture-populated"));
+        managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "prior-revision", "fixture-partial",
+            false, Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.FixturePartialFailure,
+                    "Deletion is incomplete; retry with currentRevision.", "open-project", entityId: "fixture-partial",
+                    currentRevision: "recovery-revision"));
         var port = GetAvailablePort();
         await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
             configureServices: services => services.AddAutomationProjectMcpServices(catalog, managementService),
@@ -86,6 +110,54 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_automation_project_references"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_automation_project_control_references"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("set_automation_project_control_reference_version"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_test_fixtures"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_test_fixture"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_fixture"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_fixture"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_fixture"));
+
+        var fixtures = await client.CallToolAsync("list_test_fixtures", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0"
+        });
+        Assert.That(GetStructuredJson(fixtures).GetProperty("items")[0].GetProperty("fixtureId").GetString(),
+            Is.EqualTo("fixture-1"));
+        var fixture = await client.CallToolAsync("get_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1"
+        });
+        Assert.That(GetStructuredJson(fixture).GetProperty("displayName").GetString(), Is.EqualTo("Smoke"));
+        var createdFixture = await client.CallToolAsync("create_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["displayName"] = "Smoke"
+        });
+        Assert.That(GetStructuredJson(createdFixture).GetProperty("fixtureId").GetString(), Is.EqualTo("fixture-1"));
+        var updatedFixture = await client.CallToolAsync("update_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["fixtureId"] = "fixture-1", ["isMuted"] = true
+        });
+        Assert.That(GetStructuredJson(updatedFixture).GetProperty("fixtureId").GetString(), Is.EqualTo("fixture-1"));
+        var deletedFixture = await client.CallToolAsync("delete_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["fixtureId"] = "fixture-1", ["confirmDeleteOwnedTests"] = false
+        });
+        Assert.That(deletedFixture.IsError, Is.Not.True);
+        var unconfirmedDelete = await client.CallToolAsync("delete_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "revision-open-1.0",
+            ["fixtureId"] = "fixture-populated", ["confirmDeleteOwnedTests"] = false
+        });
+        AssertToolError(unconfirmedDelete, "TestFixtureDeletionConfirmationRequired");
+        var partialDelete = await client.CallToolAsync("delete_test_fixture", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["expectedRevision"] = "prior-revision",
+            ["fixtureId"] = "fixture-partial", ["confirmDeleteOwnedTests"] = false
+        });
+        AssertToolError(partialDelete, "TestFixturePersistencePartialFailure");
+        Assert.That(GetToolError(partialDelete).GetProperty("currentRevision").GetString(), Is.EqualTo("recovery-revision"));
 
         var createdProject = await client.CallToolAsync("create_automation_project", new Dictionary<string, object?>
         {

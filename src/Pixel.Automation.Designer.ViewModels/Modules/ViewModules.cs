@@ -33,6 +33,7 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
             Kernel.Bind<IAutomationProjectCreationService>().To<AutomationProjectCreationService>().InSingletonScope();
             Kernel.Bind<IAutomationControlVersionCatalog>().To<DesignerAutomationControlVersionCatalog>().InSingletonScope();
             Kernel.Bind<IAutomationProjectReferenceService>().To<AutomationProjectReferenceService>().InSingletonScope();
+            Kernel.Bind<IAutomationProjectFixtureService>().To<AutomationProjectFixtureService>().InSingletonScope();
             Kernel.Bind<IAutomationProjectManagementService>().To<DesignerAutomationProjectManagementService>().InSingletonScope();
           
             Kernel.Bind<IHome>().To<HomeViewModel>().InSingletonScope();

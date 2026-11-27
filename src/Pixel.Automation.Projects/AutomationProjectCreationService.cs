@@ -252,5 +252,14 @@ public enum AutomationProjectManagementErrorCode
     UnknownControl,
     UnknownControlVersion,
     UnknownControlReference,
-    ReferenceRefreshDeferred
+    ReferenceRefreshDeferred,
+    UnknownFixture,
+    InvalidFixtureId,
+    InvalidFixtureMetadata,
+    DuplicateFixtureName,
+    FixtureDeletionConfirmationRequired,
+    UnsavedFixtureConflict,
+    FixturePartialFailure,
+    FixtureRecoveryNotFound,
+    FixtureRecoveryIdentityMismatch
 }

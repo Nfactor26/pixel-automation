@@ -49,6 +49,25 @@ public class FixturesRepositoryClient : IFixturesRepositoryClient
         }
     }
 
+    /// <inheritdoc/>
+    public async Task<TestFixture> GetByIdIfExistsAsync(string projectId, string projectVersion, string fixtureId)
+    {
+        Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();
+        Guard.Argument(projectVersion, nameof(projectVersion)).NotNull().NotEmpty();
+        Guard.Argument(fixtureId, nameof(fixtureId)).NotNull().NotEmpty();
+
+        var request = new RestRequest($"fixtures/{projectId}/{projectVersion}/id/{fixtureId}");
+        var response = await this.clientFactory.GetOrCreateClient().ExecuteGetAsync(request);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        response.EnsureSuccess();
+        using var stream = new MemoryStream(response.RawBytes);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return serializer.DeserializeContent<TestFixture>(reader.ReadToEnd());
+    }
+
     /// <inheritdoc/>  
     public async Task<TestFixture> GetByNameAsync(string projectId, string projectVersion, string displayName)
     {

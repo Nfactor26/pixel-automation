@@ -22,11 +22,12 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IPlatformProvider platformProvider;
     private readonly IAutomationProjectWriteCoordinator writeCoordinator;
     private readonly IAutomationProjectReferenceService referenceService;
+    private readonly IAutomationProjectFixtureService fixtureService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
         IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator,
-        IAutomationProjectReferenceService referenceService)
+        IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -35,6 +36,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.platformProvider = platformProvider;
         this.writeCoordinator = writeCoordinator;
         this.referenceService = referenceService;
+        this.fixtureService = fixtureService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -91,6 +93,129 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         CancellationToken cancellationToken = default) =>
         SetControlReferenceVersionCoreAsync(projectId, version, expectedRevision, applicationId, controlId, controlVersion,
             cancellationToken);
+
+    public Task<AutomationProjectFixtureList> ListTestFixturesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default) => fixtureService.ListFixturesAsync(projectId, version, cancellationToken);
+
+    public Task<AutomationProjectFixtureDetail> GetTestFixtureAsync(string projectId, Version version, string fixtureId,
+        CancellationToken cancellationToken = default) => fixtureService.GetFixtureAsync(projectId, version, fixtureId,
+            cancellationToken);
+
+    public async Task<AutomationProjectFixtureDetail> CreateTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, AutomationProjectFixtureCreateRequest request, CancellationToken cancellationToken = default)
+    {
+        Func<Task>? validateBeforeWrite = request.RecoveryFixtureId == null
+            ? null
+            : () => EnsureFixtureCanChangeAsync(projectId, version, request.RecoveryFixtureId!);
+        var created = await fixtureService.CreateFixtureAsync(projectId, version, expectedRevision, request,
+            cancellationToken, validateBeforeWrite)
+            .ConfigureAwait(false);
+        var warning = await RefreshFixtureInEditorAsync(projectId, version, ToTestFixture(created), deleted: false)
+            .ConfigureAwait(false);
+        return created with { Warning = CombineWarnings(created.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectFixtureDetail> UpdateTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, string fixtureId, AutomationProjectFixtureUpdateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var updated = await fixtureService.UpdateFixtureAsync(projectId, version, expectedRevision, fixtureId, request,
+            cancellationToken, () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureInEditorAsync(projectId, version, ToTestFixture(updated), deleted: false)
+            .ConfigureAwait(false);
+        return updated with { Warning = CombineWarnings(updated.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectVersionDetail> DeleteTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, string fixtureId, bool confirmDeleteOwnedTests,
+        CancellationToken cancellationToken = default)
+    {
+        var deleted = await fixtureService.DeleteFixtureAsync(projectId, version, expectedRevision, fixtureId,
+            confirmDeleteOwnedTests, cancellationToken,
+            () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureInEditorAsync(projectId, version,
+            new Pixel.Automation.Core.TestData.TestFixture { FixtureId = fixtureId }, deleted: true).ConfigureAwait(false);
+        return deleted with { Warning = CombineWarnings(deleted.Warning, warning) };
+    }
+
+    private async Task EnsureFixtureCanChangeAsync(string projectId, Version version, string fixtureId)
+    {
+        await platformProvider.OnUIThreadAsync(async () =>
+        {
+            var editor = sessionLookup.Find(projectId, version);
+            if (editor != null && (editor.HasUnsavedFixtureChanges(fixtureId) || editor.IsFixtureBeingEdited(fixtureId)))
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.UnsavedFixtureConflict,
+                    $"Fixture '{fixtureId}' or one of its cases is open for editing or has unsaved edits.", projectId, entityId: fixtureId);
+            await Task.CompletedTask;
+        });
+    }
+
+    private async Task<string?> RefreshFixtureInEditorAsync(string projectId, Version version,
+        Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted)
+    {
+        string? warning = null;
+        try
+        {
+            var references = await fixtureService.GetFixtureReferencesAsync(projectId, version).ConfigureAwait(false);
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor != null)
+                {
+                    try
+                    {
+                        if (editor.HasUnsavedFixtureChanges(fixture.FixtureId) || editor.IsFixtureBeingEdited(fixture.FixtureId))
+                        {
+                            warning = $"Fixture '{fixture.FixtureId}' was committed, but its open editor now has an active or unsaved edit. The Designer refresh was deferred; read the fixture through MCP and reopen or reconcile the editor manually.";
+                            logger.Warning("Fixture {FixtureId} was committed for {ProjectId} version {ProjectVersion}, but its explorer refresh was deferred because the target changed during persistence.",
+                                fixture.FixtureId, projectId, version);
+                            return;
+                        }
+                        await editor.ApplyPersistedFixtureChangeAsync(fixture, deleted, references);
+                    }
+                    catch (Exception exception)
+                    {
+                        warning = $"Fixture '{fixture.FixtureId}' was saved, but the open Designer explorer could not refresh: {exception.Message}";
+                        logger.Warning(exception, "Fixture {FixtureId} was committed for {ProjectId} version {ProjectVersion}, but its explorer refresh failed.",
+                            fixture.FixtureId, projectId, version);
+                    }
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            warning = $"Fixture '{fixture.FixtureId}' was saved, but Designer could not refresh the exact open project version: {exception.Message}";
+            logger.Warning(exception, "Fixture {FixtureId} was committed for {ProjectId} version {ProjectVersion}, but UI dispatch failed.",
+                fixture.FixtureId, projectId, version);
+        }
+        return warning;
+    }
+
+    private static Pixel.Automation.Core.TestData.TestFixture ToTestFixture(AutomationProjectFixtureDetail detail)
+    {
+        var fixture = new Pixel.Automation.Core.TestData.TestFixture
+        {
+            FixtureId = detail.FixtureId,
+            DisplayName = detail.DisplayName,
+            Category = detail.Category,
+            Description = detail.Description,
+            Order = detail.Order,
+            IsMuted = detail.IsMuted,
+            PostDelay = detail.PostDelay,
+            DelayFactor = detail.DelayFactor
+        };
+        fixture.TestCases.AddRange(detail.TestCaseIds);
+        foreach (var tag in detail.Tags)
+            fixture.Tags.Add(tag.Key, tag.Value);
+        return fixture;
+    }
+
+    private static string? CombineWarnings(string? first, string? second)
+    {
+        if (string.IsNullOrWhiteSpace(first)) return second;
+        if (string.IsNullOrWhiteSpace(second)) return first;
+        return $"{first} {second}";
+    }
 
     private async Task<AutomationProjectVersionDetail> SetControlReferenceVersionCoreAsync(string projectId, Version version,
         string expectedRevision, string applicationId, string controlId, Version controlVersion,

@@ -91,6 +91,18 @@ public interface IAutomationProjectManagementService
     Task<AutomationProjectVersionDetail> SetControlReferenceVersionAsync(string projectId, Version version,
         string expectedRevision, string applicationId, string controlId, Version controlVersion,
         CancellationToken cancellationToken = default);
+    Task<AutomationProjectFixtureList> ListTestFixturesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectFixtureDetail> GetTestFixtureAsync(string projectId, Version version, string fixtureId,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectFixtureDetail> CreateTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, AutomationProjectFixtureCreateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectFixtureDetail> UpdateTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, string fixtureId, AutomationProjectFixtureUpdateRequest request,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectVersionDetail> DeleteTestFixtureAsync(string projectId, Version version,
+        string expectedRevision, string fixtureId, bool confirmDeleteOwnedTests,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Optional editor reference collections; null retains the persisted collection.</summary>
@@ -157,12 +169,16 @@ public sealed class AutomationProjectManagementException : Exception
 {
     public AutomationProjectManagementErrorCode Code { get; }
     public string? ProjectId { get; }
+    public string? EntityId { get; }
+    public string? CurrentRevision { get; }
 
     public AutomationProjectManagementException(AutomationProjectManagementErrorCode code, string message, string? projectId = null,
-        Exception? innerException = null) : base(message, innerException)
+        Exception? innerException = null, string? entityId = null, string? currentRevision = null) : base(message, innerException)
     {
         Code = code;
         ProjectId = projectId;
+        EntityId = entityId;
+        CurrentRevision = currentRevision;
     }
 }
 

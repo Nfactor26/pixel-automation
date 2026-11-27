@@ -17,6 +17,12 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// <summary>Whether an open fixture or case has edits not yet persisted.</summary>
         bool HasUnsavedChanges { get; }
 
+        bool HasUnsavedFixtureChanges(string fixtureId);
+        bool IsFixtureBeingEdited(string fixtureId);
+
+        Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
+            ProjectReferences references);
+
         /// <summary>Save open test definitions and the automation process.</summary>
         Task SaveProjectAsync();
 

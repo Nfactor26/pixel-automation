@@ -78,6 +78,14 @@ namespace Pixel.Automation.Designer.ViewModels
         public VersionInfo CurrentVersion { get; private set; }
         public bool HasUnsavedChanges => this.testExplorer.HasUnsavedChanges || this.projectManager.HasUnsavedProcessChanges;
 
+        public bool HasUnsavedFixtureChanges(string fixtureId) => this.testExplorer.HasUnsavedChangesForFixture(fixtureId);
+
+        public bool IsFixtureBeingEdited(string fixtureId) => this.testExplorer.IsFixtureBeingEdited(fixtureId);
+
+        public Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
+            Pixel.Automation.Core.Models.ProjectReferences references) =>
+            this.testExplorer.ApplyPersistedFixtureChangeAsync(fixture, deleted, references);
+
         public async Task DoLoad(AutomationProject project, VersionInfo versionToLoad = null)
         {
             using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(DoLoad), ActivityKind.Internal))

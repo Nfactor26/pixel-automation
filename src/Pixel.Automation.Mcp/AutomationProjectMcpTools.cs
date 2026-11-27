@@ -9,6 +9,8 @@ namespace Pixel.Automation.Mcp;
 /// <summary>Automation project metadata returned by list_automation_projects.</summary>
 public sealed record AutomationProjectsResult(IReadOnlyList<AutomationProjectSummary> Items);
 public sealed record AutomationControlReferencesResult(IReadOnlyList<AutomationProjectControlReference> Items);
+public sealed record AutomationTestFixturesResult(string ProjectId, string Version, string Revision,
+    IReadOnlyList<AutomationProjectFixtureSummary> Items);
 
 /// <summary>Read-only automation project discovery and exact-version tools.</summary>
 [McpServerToolType]
@@ -153,6 +155,57 @@ public sealed class AutomationProjectMcpTools
             RequireManagementService().SetControlReferenceVersionAsync(projectId, ParseVersion(version, projectId),
                 expectedRevision, applicationId, controlId, ParseVersion(controlVersion, projectId), cancellationToken));
 
+    [McpServerTool(Name = "list_test_fixtures", UseStructuredContent = true),
+        Description("List fixture definitions that belong to one exact automation project version.")]
+    public Task<CallToolResult> ListTestFixtures(string projectId, string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_test_fixtures", projectId, async () =>
+        {
+            var result = await RequireManagementService().ListTestFixturesAsync(projectId,
+                ParseVersion(version, projectId), cancellationToken).ConfigureAwait(false);
+            return new AutomationTestFixturesResult(result.ProjectId, result.Version, result.Revision, result.Items);
+        });
+
+    [McpServerTool(Name = "get_test_fixture", UseStructuredContent = true),
+        Description("Read one fixture definition only when its ID belongs to the exact project ID and version.")]
+    public Task<CallToolResult> GetTestFixture(string projectId, string version, string fixtureId,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("get_test_fixture", projectId, () =>
+            RequireManagementService().GetTestFixtureAsync(projectId, ParseVersion(version, projectId), fixtureId,
+                cancellationToken));
+
+    [McpServerTool(Name = "create_test_fixture", UseStructuredContent = true),
+        Description("Create the standard empty fixture scaffold in one exact project version. Supply expectedRevision from get_automation_project_references or the latest successful fixture write. Omitted metadata uses Designer defaults. To resume a reported partial create, supply its exact recoveryFixtureId.")]
+    public Task<CallToolResult> CreateTestFixture(string projectId, string version, string expectedRevision,
+        string? displayName = null, string? category = null, string? description = null, int? order = null,
+        bool? isMuted = null, int? postDelay = null, int? delayFactor = null,
+        Dictionary<string, string>? tags = null, string? recoveryFixtureId = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("create_test_fixture", projectId, () =>
+            RequireManagementService().CreateTestFixtureAsync(projectId, ParseVersion(version, projectId), expectedRevision,
+                new AutomationProjectFixtureCreateRequest(displayName, category, description, order, isMuted, postDelay,
+                    delayFactor, tags, recoveryFixtureId), cancellationToken));
+
+    [McpServerTool(Name = "update_test_fixture", UseStructuredContent = true),
+        Description("Update only supplied fixture metadata fields in one exact project version. Use expectedRevision from get_test_fixture. Fixture identity, setup, teardown, scripts, process, cases, and usage records are retained.")]
+    public Task<CallToolResult> UpdateTestFixture(string projectId, string version,
+        [Description("Per-fixture revision returned by get_test_fixture.")] string expectedRevision,
+        string fixtureId, string? displayName = null, string? category = null, string? description = null,
+        int? order = null, bool? isMuted = null, int? postDelay = null, int? delayFactor = null,
+        Dictionary<string, string>? tags = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("update_test_fixture", projectId, () =>
+            RequireManagementService().UpdateTestFixtureAsync(projectId, ParseVersion(version, projectId), expectedRevision,
+                fixtureId, new AutomationProjectFixtureUpdateRequest(displayName, category, description, order, isMuted,
+                    postDelay, delayFactor, tags), cancellationToken));
+
+    [McpServerTool(Name = "delete_test_fixture", UseStructuredContent = true),
+        Description("Delete a fixture from one exact project version. This also deletes all owned test cases and their files; confirmDeleteOwnedTests must be true for a populated fixture. Use get_test_fixture revision, or currentRevision from a partial-delete error for recovery.")]
+    public Task<CallToolResult> DeleteTestFixture(string projectId, string version,
+        [Description("Per-fixture revision from get_test_fixture, or the recovery token from a partial-delete error.")] string expectedRevision,
+        string fixtureId, bool confirmDeleteOwnedTests = false, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("delete_test_fixture", projectId, () =>
+            RequireManagementService().DeleteTestFixtureAsync(projectId, ParseVersion(version, projectId), expectedRevision,
+                fixtureId, confirmDeleteOwnedTests, cancellationToken));
+
     private async Task<CallToolResult> RunManagementAsync<T>(string toolName, string? targetId,
         Func<Task<T>> action) =>
         await toolRunner.RunAsync(toolName, targetId, async () =>
@@ -168,7 +221,7 @@ public sealed class AutomationProjectMcpTools
                         "for this project ID and version with the returned revision."
                     : exception.Message;
                 throw McpToolRunner.CreateToolError(MapManagementError(exception.Code), message,
-                    exception.ProjectId ?? targetId);
+                    exception.ProjectId ?? targetId, exception.CurrentRevision);
             }
         }).ConfigureAwait(false);
 
@@ -197,6 +250,15 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.UnknownControlVersion => "UnknownControlVersion",
         AutomationProjectManagementErrorCode.UnknownControlReference => "UnknownControlReference",
         AutomationProjectManagementErrorCode.ReferenceRefreshDeferred => "AutomationProjectReferenceRefreshDeferred",
+        AutomationProjectManagementErrorCode.UnknownFixture => "UnknownTestFixture",
+        AutomationProjectManagementErrorCode.InvalidFixtureId => "InvalidTestFixtureId",
+        AutomationProjectManagementErrorCode.InvalidFixtureMetadata => "InvalidTestFixtureMetadata",
+        AutomationProjectManagementErrorCode.DuplicateFixtureName => "DuplicateTestFixtureName",
+        AutomationProjectManagementErrorCode.FixtureDeletionConfirmationRequired => "TestFixtureDeletionConfirmationRequired",
+        AutomationProjectManagementErrorCode.UnsavedFixtureConflict => "TestFixtureUnsavedChangesConflict",
+        AutomationProjectManagementErrorCode.FixturePartialFailure => "TestFixturePersistencePartialFailure",
+        AutomationProjectManagementErrorCode.FixtureRecoveryNotFound => "TestFixtureRecoveryNotFound",
+        AutomationProjectManagementErrorCode.FixtureRecoveryIdentityMismatch => "TestFixtureRecoveryIdentityMismatch",
         _ => "InternalError"
     };
 

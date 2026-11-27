@@ -93,7 +93,7 @@ Example response for that read-only request:
 
 Application-configured whitelist defaults seed a new project's saved references. After creation, the saved project whitelist is authoritative. An explicitly empty `whiteListedReferences` array clears it.
 
-`get_automation_project_references` reads the six editor-reference collections for an exact project version: common, code-editor, script-editor, script-engine, script imports, and whitelisted references. Its revision covers the project version and the authoritative reference snapshot returned by that read, including an online reference-service snapshot. `update_automation_project_references` accepts the same collections as optional inputs. Omitted collections retain their saved values; an explicitly supplied empty array clears that collection. Supply the revision returned by `get_automation_project_references` or the latest successful reference write. Updates preserve control and prefab references, fixture membership, and grouped data-source membership. The remote reference service has no conditional-write API, so an independent remote writer can still race after the snapshot is read and before this update is persisted. For example, this clears script imports while changing only the code-editor assembly list:
+`get_automation_project_references` reads the six editor-reference collections for an exact project version: common, code-editor, script-editor, script-engine, script imports, and whitelisted references. Its revision covers the project version and the authoritative reference snapshot returned by that read, including an online reference-service snapshot. `update_automation_project_references` accepts the same collections as optional inputs. Omitted collections retain their saved values; an explicitly supplied empty array clears that collection. Application-configured whitelist defaults seed a new project's saved references. The saved whitelist is authoritative thereafter, so an empty array clears those entries too and reopening does not restore them. Supply the revision returned by `get_automation_project_references` or the latest successful reference write. Updates preserve control and prefab references, fixture membership, and grouped data-source membership. The remote reference service has no conditional-write API, so an independent remote writer can still race after the snapshot is read and before this update is persisted. For example, this clears script imports while changing only the code-editor assembly list:
 
 ```json
 {
@@ -105,7 +105,7 @@ Application-configured whitelist defaults seed a new project's saved references.
 }
 ```
 
-`list_automation_project_control_references` reads each selected application/control/version tuple. `set_automation_project_control_reference_version` takes the project ID/version and reference revision, plus an existing `applicationId`, `controlId`, and exact available `controlVersion`. It validates the application, control revision, and existing project reference before saving. A successful write returns the updated project revision. Control-reference changes update the live reference cache without recompiling or running project scripts. Clean open targets apply unchanged code-reference inputs and supported script-editor, script-engine, import, and whitelist changes from one staged persisted snapshot, without saving or executing initialization scripts. Configured default whitelist entries remain effective when project-specific entries are cleared. If effective code-editor references change, candidate script references cannot be loaded, an editor is dirty, or refresh otherwise cannot be applied safely, the response includes a warning and the committed reference change remains available for a later refresh; the current editor workspace stays intact. Close and reopen that project version to apply deferred code-reference changes. Closed versions remain closed. The persisted editor-reference snapshot is also the source future draft compilation uses for effective code-editor assembly references.
+`list_automation_project_control_references` reads each selected application/control/version tuple. `set_automation_project_control_reference_version` takes the project ID/version and reference revision, plus an existing `applicationId`, `controlId`, and exact available `controlVersion`. It validates the application, control revision, and existing project reference before saving. A successful write returns the updated project revision. Control-reference changes update the live reference cache without recompiling or running project scripts. Clean open targets apply unchanged code-reference inputs and supported script-editor, script-engine, import, and whitelist changes from one staged persisted snapshot, without saving or executing initialization scripts. If effective code-editor references change, candidate script references cannot be loaded, an editor is dirty, or refresh otherwise cannot be applied safely, the response includes a warning and the committed reference change remains available for a later refresh; the current editor workspace stays intact. Close and reopen that project version to apply deferred code-reference changes. Closed versions remain closed. The persisted editor-reference snapshot is also the source future draft compilation uses for effective code-editor assembly references.
 
 ## Installed application capability matrix
 
@@ -396,6 +396,26 @@ Create with a fixture HTTPS URL, then patch `BaseUrl` with the revision returned
 ```
 
 The SDK fixture covers discovery, schema visibility, creation/readback, and revision-checked updates without making network requests.
+
+## Automation project fixture tools
+
+Fixture tools always take a `projectId` and exact numeric `version`. `list_test_fixtures` and `get_test_fixture` read only fixtures that are members of that project version. `create_test_fixture` takes the project-reference revision from `get_automation_project_references`. `update_test_fixture` and an initial `delete_test_fixture` take the per-fixture revision returned by `get_test_fixture`; that token covers both the authoritative reference snapshot and the exact saved fixture metadata snapshot. Re-read the fixture before another update or delete. Pending deletion recovery is the exception: after a partial delete has removed the server fixture, retry with the `currentRevision` field in the error result, which hashes the saved deletion marker and the current reference snapshot.
+
+```json
+{"projectId":"project-123","version":"1.0.0.0"}
+```
+
+```json
+{"projectId":"project-123","version":"1.0.0.0","expectedRevision":"sha256:...","displayName":"Smoke fixture"}
+```
+
+`create_test_fixture` creates the standard empty fixture scaffold with Designer defaults for category, order, delays, mute state, and tags. `update_test_fixture` changes only metadata fields supplied in its request; it preserves the fixture ID, setup and teardown, scripts, process, cases, and usage records. Display names must be unique within the project version. A partial create returns the affected fixture ID and an actionable retry message; pass that exact value as `recoveryFixtureId` to resume. Ordinary create requests never adopt a pending fixture marker. A partial delete records its owned-test confirmation in its marker so an authorized retry can finish the same deletion. If a metadata update commits but post-write readback fails, the result includes a warning and an empty revision; call `get_test_fixture` for the next write token.
+
+The revision in a successful create result is the project-reference token used by create; call `get_test_fixture` to obtain the fixture snapshot token before updating or deleting that new fixture. A successful update result includes a new fixture snapshot token.
+
+`delete_test_fixture` deletes the fixture and its owned test cases and files. The request must include `confirmDeleteOwnedTests: true` when the fixture has cases. Writes reject stale revisions and will not overwrite or remove a fixture or case with unsaved Designer edits. Only the exact open project version is refreshed after persistence; other tabs are left alone, and closed versions remain closed. If the exact open editor cannot refresh after the write commits, the tool returns the committed result with a warning.
+
+Online fixture writes compare the revision against the authoritative references snapshot read for the operation, then seed local membership updates from that same snapshot so unrelated references are retained. The persistence service does not expose conditional reference writes, so independent remote writers racing after the snapshot check cannot be excluded.
 
 ## Task 10 end-to-end verification (2026-11-25)
 

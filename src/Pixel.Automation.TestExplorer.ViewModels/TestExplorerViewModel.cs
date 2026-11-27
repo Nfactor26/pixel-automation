@@ -1154,6 +1154,52 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         public bool HasUnsavedChanges => this.TestFixtures.Any(fixture => fixture.IsDirty ||
             fixture.Tests.Any(testCase => testCase.IsDirty));
 
+        public bool HasUnsavedChangesForFixture(string fixtureId) => this.TestFixtures
+            .Where(fixture => fixture.FixtureId == fixtureId)
+            .Any(fixture => fixture.IsDirty || fixture.Tests.Any(testCase => testCase.IsDirty));
+
+        public bool IsFixtureBeingEdited(string fixtureId) => this.TestFixtures
+            .Where(fixture => fixture.FixtureId == fixtureId)
+            .Any(fixture => fixture.IsOpenForEdit || fixture.Tests.Any(testCase => testCase.IsOpenForEdit));
+
+        public async Task ApplyPersistedFixtureChangeAsync(TestFixture fixture, bool deleted, ProjectReferences references)
+        {
+            this.projectManager.GetReferenceManager().SetProjectReferences(references);
+            var existing = this.TestFixtures.FirstOrDefault(candidate => candidate.FixtureId == fixture.FixtureId);
+            if (deleted)
+            {
+                if (existing == null) return;
+                if (existing.IsOpenForEdit)
+                {
+                    await CloseTestFixtureAsync(existing, autoSave: false);
+                }
+                this.TestFixtures.Remove(existing);
+            }
+            else if (existing == null)
+            {
+                this.TestFixtures.Add(new TestFixtureViewModel(fixture));
+            }
+            else
+            {
+                var current = existing.TestFixture;
+                current.DisplayName = fixture.DisplayName;
+                current.Category = fixture.Category;
+                current.Description = fixture.Description;
+                current.Order = fixture.Order;
+                current.IsMuted = fixture.IsMuted;
+                current.PostDelay = fixture.PostDelay;
+                current.DelayFactor = fixture.DelayFactor;
+                current.Tags.Clear();
+                foreach (var tag in fixture.Tags)
+                {
+                    current.Tags.Add(tag.Key, tag.Value);
+                }
+                existing.Refresh();
+            }
+            CollectionViewSource.GetDefaultView(TestFixtures).Refresh();
+            NotifyOfPropertyChange(nameof(CanSaveAll));
+        }
+
         /// <summary>
         /// Save all open test fixtures and test cases locally.     
         /// </summary>

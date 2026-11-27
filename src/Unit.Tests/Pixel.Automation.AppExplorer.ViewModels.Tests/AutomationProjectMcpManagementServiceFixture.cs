@@ -157,7 +157,8 @@ public sealed class AutomationProjectMcpManagementServiceFixture
         });
         var home = Substitute.For<IHome>();
         var service = new DesignerAutomationProjectManagementService(catalog, registry, creationService, home,
-            platformProvider, new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>());
+            platformProvider, new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>());
 
         var save = service.SaveProjectAsync(project.ProjectId, project.LatestActiveVersion.Version, "revision");
         await recoveryStarted.Task;
@@ -275,7 +276,8 @@ public sealed class AutomationProjectMcpManagementServiceFixture
             var registry = new DesignerAutomationProjectSessionRegistry();
             registry.Attach(() => Array.Empty<IAutomationEditor>());
             var management = new DesignerAutomationProjectManagementService(catalog, registry, creation, home, platform,
-                new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>());
+                new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+                Substitute.For<IAutomationProjectFixtureService>());
 
             var dialog = new NewProjectViewModel(creation);
             dialog.Name = "Shared Project";
@@ -411,7 +413,8 @@ public sealed class AutomationProjectMcpManagementServiceFixture
                 Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>()));
         var service = new DesignerAutomationProjectManagementService(new AutomationProjectCatalog(
             Substitute.For<IProjectDataManager>()), registry, Substitute.For<IAutomationProjectCreationService>(),
-            Substitute.For<IHome>(), platform, new AutomationProjectWriteCoordinator(), referenceService);
+            Substitute.For<IHome>(), platform, new AutomationProjectWriteCoordinator(), referenceService,
+            Substitute.For<IAutomationProjectFixtureService>());
 
         var result = await service.UpdateProjectReferencesAsync(project.ProjectId, project.LatestActiveVersion.Version,
             "revision", new EditorReferencesUpdate(CodeEditorReferences: new[] { "new.dll" }));
@@ -450,7 +453,7 @@ public sealed class AutomationProjectMcpManagementServiceFixture
             Substitute.For<IAutomationControlVersionCatalog>(), coordinator, serializer, settings);
         var service = new DesignerAutomationProjectManagementService(catalog, registry,
             Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platformProvider,
-            coordinator, referenceService);
+            coordinator, referenceService, Substitute.For<IAutomationProjectFixtureService>());
         var initialRevision = (await service.GetProjectReferencesAsync(project.ProjectId,
             project.LatestActiveVersion.Version)).Revision;
 
@@ -683,7 +686,8 @@ public sealed class AutomationProjectMcpManagementServiceFixture
         var referenceService = new AutomationProjectReferenceService(catalog, projectDataManager, referenceManagerFactory,
             CreateControlVersionCatalog(applicationDataManager), coordinator, new JsonSerializer(), settings);
         var service = new DesignerAutomationProjectManagementService(catalog, registry, creationService,
-            Substitute.For<IHome>(), platformProvider, coordinator, referenceService);
+            Substitute.For<IHome>(), platformProvider, coordinator, referenceService,
+            Substitute.For<IAutomationProjectFixtureService>());
         return (service, projectDataManager, referenceManager, applicationDataManager, registry);
     }
 
@@ -718,7 +722,8 @@ public sealed class AutomationProjectMcpManagementServiceFixture
             .Returns(call => call.Arg<Func<Task>>()());
         var writeCoordinator = new AutomationProjectWriteCoordinator();
         var service = new DesignerAutomationProjectManagementService(catalog, registry, creationService, home,
-            platformProvider, writeCoordinator, Substitute.For<IAutomationProjectReferenceService>());
+            platformProvider, writeCoordinator, Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>());
         return (service, projectDataManager, home, registry, creationService, writeCoordinator);
     }
 

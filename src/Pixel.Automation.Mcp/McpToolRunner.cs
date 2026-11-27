@@ -115,8 +115,9 @@ public sealed class McpToolRunner
     };
 
     /// <summary>Creates a validation failure that a tool can raise before calling a repository operation.</summary>
-    public static McpToolException CreateToolError(string code, string message, string? targetId) =>
-        new(new ToolErrorResult(code, message, targetId));
+    public static McpToolException CreateToolError(string code, string message, string? targetId,
+        string? currentRevision = null) =>
+        new(new ToolErrorResult(code, message, targetId, CurrentRevision: currentRevision));
 
 }
 
@@ -128,7 +129,8 @@ public sealed record ToolErrorResult(
     [property: JsonPropertyName("persistenceOutcome"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PersistenceOutcome = null,
     [property: JsonPropertyName("applicationId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ApplicationId = null,
     [property: JsonPropertyName("controlId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ControlId = null,
-    [property: JsonPropertyName("version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Version = null);
+    [property: JsonPropertyName("version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Version = null,
+    [property: JsonPropertyName("currentRevision"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CurrentRevision = null);
 
 public sealed record PageResult<T>(
     [property: JsonPropertyName("items")] IReadOnlyList<T> Items,

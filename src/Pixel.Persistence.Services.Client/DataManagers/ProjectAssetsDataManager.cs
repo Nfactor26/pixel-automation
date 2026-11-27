@@ -163,6 +163,50 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         return testFixture;
     }
 
+    /// <inheritdoc/>
+    public async Task<TestFixture> EnsureTestFixtureCreatedAsync(TestFixture testFixture)
+    {
+        var fixtureFiles = this.projectFileSystem.GetTestFixtureFiles(testFixture);
+        if (!File.Exists(fixtureFiles.FixtureFile))
+        {
+            this.projectFileSystem.SaveToFile<TestFixture>(testFixture, fixtureFiles.FixtureDirectory,
+                Path.GetFileName(fixtureFiles.FixtureFile));
+        }
+        if (!File.Exists(fixtureFiles.ProcessFile))
+        {
+            if (testFixture.TestFixtureEntity == null)
+            {
+                testFixture.TestFixtureEntity = new Pixel.Automation.Core.Components.TestCase.TestFixtureEntity
+                {
+                    Tag = testFixture.FixtureId
+                };
+            }
+            this.projectFileSystem.SaveToFile<Entity>(testFixture.TestFixtureEntity, fixtureFiles.FixtureDirectory,
+                Path.GetFileName(fixtureFiles.ProcessFile));
+        }
+        if (!File.Exists(fixtureFiles.ScriptFile))
+        {
+            testFixture.ScriptFile = this.projectFileSystem.GetRelativePath(fixtureFiles.ScriptFile).Replace("\\", "/");
+            this.projectFileSystem.CreateOrReplaceFile(fixtureFiles.FixtureDirectory,
+                Path.GetFileName(fixtureFiles.ScriptFile), string.Empty);
+            this.projectFileSystem.SaveToFile<TestFixture>(testFixture, fixtureFiles.FixtureDirectory,
+                Path.GetFileName(fixtureFiles.FixtureFile));
+        }
+
+        if (IsOnlineMode)
+        {
+            if (await this.fixturesClient.GetByIdIfExistsAsync(this.automationProject.ProjectId,
+                    this.projectVersion.ToString(), testFixture.FixtureId) == null)
+            {
+                await this.fixturesClient.AddFixtureAsync(this.automationProject.ProjectId,
+                    this.projectVersion.ToString(), testFixture);
+            }
+            await AddDataFileAsync(fixtureFiles.ProcessFile, testFixture.FixtureId);
+            await AddDataFileAsync(fixtureFiles.ScriptFile, testFixture.FixtureId);
+        }
+        return testFixture;
+    }
+
     /// <inheritdoc/>  
     public async Task<TestFixture> UpdateTestFixtureAsync(TestFixture testFixture)
     {
@@ -186,6 +230,22 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         var fixtureFiles = this.projectFileSystem.GetTestFixtureFiles(testFixture);
         Directory.Delete(fixtureFiles.FixtureDirectory, true);
         logger.Information("Deleted test fixture : '{0}' from version : '{1}' of automation project : '{2}'.", testFixture.DisplayName, projectVersion, automationProject.Name);
+    }
+
+    /// <inheritdoc/>
+    public async Task EnsureTestFixtureDeletedAsync(TestFixture testFixture)
+    {
+        if (IsOnlineMode && await this.fixturesClient.GetByIdIfExistsAsync(this.automationProject.ProjectId,
+                this.projectVersion.ToString(), testFixture.FixtureId) != null)
+        {
+            await this.fixturesClient.DeleteFixtureAsync(this.automationProject.ProjectId,
+                this.projectVersion.ToString(), testFixture.FixtureId);
+        }
+        var fixtureFiles = this.projectFileSystem.GetTestFixtureFiles(testFixture);
+        if (Directory.Exists(fixtureFiles.FixtureDirectory))
+        {
+            Directory.Delete(fixtureFiles.FixtureDirectory, true);
+        }
     }
 
     /// <inheritdoc/>  
