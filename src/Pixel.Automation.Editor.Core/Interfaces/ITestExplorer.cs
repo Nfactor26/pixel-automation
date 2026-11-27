@@ -1,9 +1,24 @@
 ﻿using System.Threading.Tasks;
 
+using System.Collections.Generic;
+using Pixel.Automation.Core.TestData;
+using Pixel.Automation.Core.Models;
+
 namespace Pixel.Automation.Editor.Core.Interfaces
 {
     public interface ITestExplorer
     {
+        /// <summary>Whether any open fixture or case contains unsaved edits.</summary>
+        bool HasUnsavedChanges { get; }
+
+        Task RefreshFromDiskAsync();
+
+        Task<TestExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null);
+
+        Task CommitReloadFromDiskAsync(TestExplorerReloadSnapshot snapshot);
+
+        Task ReopenAfterDiskRefreshAsync();
+
         /// <summary>
         /// Add a new test fixture to the automation project
         /// </summary>
@@ -56,4 +71,6 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// </summary>
         Task SaveAll();
     }
+    public sealed record TestExplorerReloadSnapshot(IReadOnlyList<TestFixture> Fixtures,
+        IReadOnlyList<TestCase> TestCases, IReadOnlyList<string> OpenFixtureIds, IReadOnlyList<string> OpenCaseIds);
 }

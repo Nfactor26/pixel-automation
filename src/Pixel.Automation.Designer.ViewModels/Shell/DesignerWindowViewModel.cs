@@ -4,6 +4,7 @@ using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Editor.Core;
 using Pixel.Automation.Editor.Core.Interfaces;
+using Pixel.Automation.Designer.ViewModels.Mcp;
 using Serilog;
 using System.Windows;
 using MessageBox = System.Windows.MessageBox;
@@ -23,7 +24,8 @@ namespace Pixel.Automation.Designer.ViewModels
         private readonly ISerializer serializer;
         
         public DesignerWindowViewModel(IEventAggregator eventAggregator, ISerializer serializer, IReadOnlyCollection<IAnchorable> tools,
-            IEnumerable<IControlScrapper> scrappers, IHome homeScreen) : base()
+            IEnumerable<IControlScrapper> scrappers, IHome homeScreen,
+            IAutomationProjectSessionRegistration projectSessions) : base()
         {
             Guard.Argument(eventAggregator).NotNull();
             Guard.Argument(tools).NotNull().NotEmpty();
@@ -35,6 +37,8 @@ namespace Pixel.Automation.Designer.ViewModels
 
             this.Anchorables.AddRange(tools);
             this.ScreenScrappers.AddRange(scrappers);
+            Guard.Argument(projectSessions, nameof(projectSessions)).NotNull().Value
+                .Attach(() => this.Items.OfType<IAutomationEditor>());
           
             propertyGrid = this.Anchorables.OfType<PropertyGridViewModel>().FirstOrDefault();
           
@@ -51,11 +55,10 @@ namespace Pixel.Automation.Designer.ViewModels
             
             IWindowManager windowManager = IoC.Get<IWindowManager>();
             INewProject newProjectVM = IoC.Get<INewProject>();
-            AutomationProject newProject = newProjectVM.NewProject;
             var result = await windowManager.ShowDialogAsync(newProjectVM);
             if (result.HasValue && result.Value)
             {
-                await OpenProject(newProject);
+                await OpenProject(newProjectVM.NewProject);
             }
             logger.Debug("DoNew end");
         }

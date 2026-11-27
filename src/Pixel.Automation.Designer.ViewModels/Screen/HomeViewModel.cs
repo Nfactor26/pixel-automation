@@ -14,6 +14,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows.Data;
 using Pixel.Automation.Editor.Core.Helpers;
+using Pixel.Automation.Projects;
+using Pixel.Automation.Designer.ViewModels.Mcp;
 
 namespace Pixel.Automation.Designer.ViewModels
 {
@@ -112,20 +114,13 @@ namespace Pixel.Automation.Designer.ViewModels
                 try
                 {
                     INewProject newProjectVM = IoC.Get<INewProject>();
-                    AutomationProject newProject = newProjectVM.NewProject;
                     var result = await windowManager.ShowDialogAsync(newProjectVM);
                     if (result.HasValue && result.Value)
                     {
+                        AutomationProject newProject = newProjectVM.NewProject;
                         var newProjectViewModel = new AutomationProjectViewModel(newProject);
                         this.Projects.Insert(0, newProjectViewModel);
                         await OpenProject(newProjectViewModel);
-                        var projectsDirectory = this.applicationFileSystem.GetAutomationProjectWorkingDirectory(newProject, newProject.LatestActiveVersion);
-                        await this.projectDataManager.AddOrUpdateDataFileAsync(newProject, newProject.LatestActiveVersion,
-                            Path.Combine(projectsDirectory, Constants.AutomationProcessFileName), newProject.ProjectId);
-                        await this.projectDataManager.AddOrUpdateDataFileAsync(newProject, newProject.LatestActiveVersion,
-                          Path.Combine(projectsDirectory, Constants.DataModelDirectory, $"{Constants.AutomationProcessDataModelName}.cs"), newProject.ProjectId);
-                        await this.projectDataManager.AddOrUpdateDataFileAsync(newProject, newProject.LatestActiveVersion,
-                         Path.Combine(projectsDirectory, Constants.ScriptsDirectory, Constants.InitializeEnvironmentScript), newProject.ProjectId);
                     }
                 }
                 catch (Exception ex)
@@ -135,6 +130,14 @@ namespace Pixel.Automation.Designer.ViewModels
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }
             }           
+        }
+
+        public Task AddCreatedProjectAsync(AutomationProject project)
+        {
+            ArgumentNullException.ThrowIfNull(project);
+            if (!this.Projects.Any(existing => existing.ProjectId.Equals(project.ProjectId, StringComparison.Ordinal)))
+                this.Projects.Insert(0, new AutomationProjectViewModel(project));
+            return Task.CompletedTask;
         }
 
         private readonly object locker = new();

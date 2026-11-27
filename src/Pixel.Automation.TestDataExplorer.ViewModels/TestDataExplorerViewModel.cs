@@ -3,6 +3,7 @@ using Dawn;
 using Notifications.Wpf.Core;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
+using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Editor.Core;
 using Pixel.Automation.Editor.Core.Helpers;
@@ -105,6 +106,55 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
             }
             this.SelectedGroup = this.Groups.First();
             this.projectManager.ProjectLoaded -= OnProjectLoaded;
+        }
+
+        public async Task RefreshFromDiskAsync()
+        {
+            var snapshot = await StageReloadFromDiskAsync();
+            CommitReloadFromDisk(snapshot);
+        }
+
+        public async Task<TestDataExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null)
+        {
+            await this.testDataManager.DownloadAllTestDataSourcesAsync();
+            var referenceManager = this.projectManager.GetReferenceManager();
+            var stagedGroups = references?.TestDataSources.Select(group => group.GroupName).ToArray() ??
+                referenceManager.GetTestDataSourceGroups().ToArray();
+            var stagedCache = new Dictionary<string, IReadOnlyList<TestDataSource>>();
+            foreach (var group in stagedGroups)
+            {
+                var sources = new List<TestDataSource>();
+                var sourceIds = references?.TestDataSources.FirstOrDefault(entry => entry.GroupName == group)?.Collection ??
+                    referenceManager.GetTestDataSources(group);
+                foreach (var sourceId in sourceIds)
+                {
+                    var source = this.projectFileSystem.GetTestDataSourceById(sourceId);
+                    if (source == null)
+                    {
+                        throw new InvalidDataException($"Test data source '{sourceId}' could not be read from the project version.");
+                    }
+                    if (!source.IsDeleted)
+                    {
+                        sources.Add(source);
+                    }
+                }
+                stagedCache.Add(group, sources);
+            }
+
+            var selectedGroup = stagedGroups.Contains(this.SelectedGroup) ? this.SelectedGroup : stagedGroups.FirstOrDefault();
+            var selectedId = this.SelectedTestDataSource?.DataSourceId;
+            return new TestDataExplorerReloadSnapshot(stagedCache, selectedGroup, selectedId);
+        }
+
+        public void CommitReloadFromDisk(TestDataExplorerReloadSnapshot snapshot)
+        {
+            this.CachedCollection = snapshot.SourcesByGroup.ToDictionary(entry => entry.Key, entry => entry.Value.ToList());
+            this.Groups.Clear();
+            this.Groups.AddRange(snapshot.SourcesByGroup.Keys);
+            this.SelectedGroup = null;
+            this.SelectedGroup = snapshot.SelectedGroup;
+            this.SelectedTestDataSource = snapshot.SelectedGroup == null ? null : this.CachedCollection[snapshot.SelectedGroup]
+                .FirstOrDefault(source => source.DataSourceId == snapshot.SelectedDataSourceId);
         }
 
        

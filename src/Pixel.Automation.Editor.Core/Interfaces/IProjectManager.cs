@@ -95,6 +95,16 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// Update the state of script engine and script editors whenever version of prefab is changed
         /// </summary>       
         void OnPrefabVersionChanged(IEnumerable<PrefabReference> prefabs);
+
+        bool HasUnsavedProcessChanges { get; }
+
+        Entity ReadPersistedProcess();
+
+        void CommitReloadedProcess(Entity replacementRoot);
+
+        Task<ProjectReferences> ReadPersistedProjectReferencesAsync();
+
+        void CommitPersistedProjectReferences(ProjectReferences references);
     }
     
     /// <summary>

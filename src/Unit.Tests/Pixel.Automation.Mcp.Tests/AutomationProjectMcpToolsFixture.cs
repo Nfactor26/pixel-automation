@@ -1,0 +1,277 @@
+#nullable enable
+using ModelContextProtocol.Client;
+using NSubstitute;
+using NUnit.Framework;
+using Pixel.Automation.Core.Models;
+using Pixel.Automation.Core;
+using Pixel.Automation.Mcp;
+using Pixel.Automation.Projects;
+using Pixel.Persistence.Services.Client;
+using Pixel.Persistence.Services.Client.Interfaces;
+using System.IO;
+using RuntimeJsonSerializer = Pixel.Automation.RunTime.Serialization.JsonSerializer;
+using System.Net.Sockets;
+using System.Text.Json;
+
+namespace Pixel.Automation.Mcp.Tests;
+
+[TestFixture]
+public sealed class AutomationProjectMcpToolsFixture
+{
+    private const string BearerToken = "automation-project-test-token";
+
+    [Test]
+    public async Task ProjectToolsDiscoverAndReadExactVersionsWithoutAnEditorSession()
+    {
+        var projectDataManager = Substitute.For<IProjectDataManager>();
+        var projects = new[]
+        {
+            CreateProject("open-project", "Open project", ("1.0", false), ("1.1", true), ("2.0", true)),
+            CreateProject("closed-project", "Closed project", ("0.9", false), ("1.0", false))
+        };
+        projectDataManager.GetAllProjects().Returns(_ => projects);
+        projectDataManager.GetProjectById("open-project").Returns(projects[0]);
+        projectDataManager.GetProjectVersionRevision("open-project", Arg.Any<VersionInfo>()).Returns("revision-open-1.0");
+        var catalog = new AutomationProjectCatalog(projectDataManager);
+        var managementService = Substitute.For<IAutomationProjectManagementService>();
+        var createdDetail = new AutomationProjectVersionDetail(
+            new AutomationProjectSummary("created-project", "Created project",
+                new[] { new AutomationProjectVersionSummary("1.0.0.0", true, false) }, "1.0.0.0"),
+            new AutomationProjectVersionSummary("1.0.0.0", true, false), "created-revision");
+        managementService.CreateProjectAsync("Created project", Arg.Any<CancellationToken>()).Returns(createdDetail);
+        managementService.CreateProjectAsync("Partial project", Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
+            throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.ScaffoldPartialFailure,
+                "Initial asset persistence failed.", "partial-project"));
+        managementService.SaveProjectAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            Arg.Any<CancellationToken>()).Returns(createdDetail);
+        managementService.ReloadProjectAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
+                    "The target has unsaved edits.", "open-project"));
+        var port = GetAvailablePort();
+        await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
+            configureServices: services => services.AddAutomationProjectMcpServices(catalog, managementService),
+            configureAdditionalTools: serverBuilder => serverBuilder.AddAutomationProjectMcpTools());
+
+        var transport = new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = endpoint.EndpointUri,
+            TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+        });
+        await using var client = await McpClient.CreateAsync(transport);
+
+        var tools = await client.ListToolsAsync();
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_automation_projects"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_project"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_automation_project"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("save_automation_project"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("reload_automation_project"));
+
+        var createdProject = await client.CallToolAsync("create_automation_project", new Dictionary<string, object?>
+        {
+            ["name"] = "Created project"
+        });
+        Assert.That(createdProject.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(createdProject).GetProperty("project").GetProperty("projectId").GetString(),
+            Is.EqualTo("created-project"));
+
+        var partialCreate = await client.CallToolAsync("create_automation_project", new Dictionary<string, object?>
+        {
+            ["name"] = "Partial project"
+        });
+        AssertToolError(partialCreate, "AutomationProjectScaffoldPersistencePartialFailure");
+        Assert.That(GetToolError(partialCreate).GetProperty("message").GetString(), Does.Contain("get_automation_project"));
+        Assert.That(GetToolError(partialCreate).GetProperty("message").GetString(), Does.Contain("save_automation_project"));
+
+        var savedProject = await client.CallToolAsync("save_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "1.0",
+            ["expectedRevision"] = "revision-open-1.0"
+        });
+        Assert.That(savedProject.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(savedProject).GetProperty("revision").GetString(), Is.EqualTo("created-revision"));
+
+        var dirtyReload = await client.CallToolAsync("reload_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "1.0",
+            ["expectedRevision"] = "revision-open-1.0"
+        });
+        AssertToolError(dirtyReload, "AutomationProjectDirtyReloadConflict");
+
+        var listed = await client.CallToolAsync("list_automation_projects");
+        Assert.That(listed.IsError, Is.Not.True);
+        var listedProjects = GetStructuredJson(listed).GetProperty("items").EnumerateArray().ToArray();
+        Assert.That(listedProjects.Select(project => project.GetProperty("projectId").GetString()),
+            Is.EqualTo(new[] { "closed-project", "open-project" }));
+
+        var openProject = listedProjects.Single(project => project.GetProperty("projectId").GetString() == "open-project");
+        Assert.That(openProject.GetProperty("latestActiveVersion").GetString(), Is.EqualTo("2.0"));
+        var listedVersions = openProject.GetProperty("availableVersions").EnumerateArray().ToArray();
+        Assert.That(listedVersions.Select(version => version.GetProperty("version").GetString()),
+            Is.EqualTo(new[] { "1.0", "1.1", "2.0" }));
+        Assert.That(listedVersions[0].GetProperty("isActive").GetBoolean(), Is.False);
+        Assert.That(listedVersions[0].GetProperty("isPublished").GetBoolean(), Is.True);
+        Assert.That(listedVersions[2].GetProperty("isActive").GetBoolean(), Is.True);
+        Assert.That(listedVersions[2].GetProperty("isPublished").GetBoolean(), Is.False);
+
+        var closedProject = listedProjects.Single(project => project.GetProperty("projectId").GetString() == "closed-project");
+        Assert.That(closedProject.GetProperty("latestActiveVersion").ValueKind, Is.EqualTo(JsonValueKind.Null));
+
+        var exactVersion = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "1.0"
+        });
+        Assert.That(exactVersion.IsError, Is.Not.True);
+        var detail = GetStructuredJson(exactVersion);
+        Assert.That(detail.GetProperty("project").GetProperty("projectId").GetString(), Is.EqualTo("open-project"));
+        Assert.That(detail.GetProperty("requestedVersion").GetProperty("version").GetString(), Is.EqualTo("1.0"));
+        Assert.That(detail.GetProperty("revision").GetString(), Is.EqualTo("revision-open-1.0"));
+        Assert.That(detail.GetProperty("requestedVersion").GetProperty("isActive").GetBoolean(), Is.False);
+
+        var unknownProject = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "missing-project",
+            ["version"] = "1.0"
+        });
+        AssertToolError(unknownProject, "UnknownAutomationProject");
+
+        var unknownVersion = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "9.9"
+        });
+        AssertToolError(unknownVersion, "UnknownAutomationProjectVersion");
+
+        var malformedVersion = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "latest"
+        });
+        AssertToolError(malformedVersion, "InvalidAutomationProjectVersion");
+        Assert.That(GetToolError(malformedVersion).GetProperty("message").GetString(), Does.Contain("1.0"));
+
+        var pathLikeProjectId = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "..\\outside",
+            ["version"] = "1.0"
+        });
+        AssertToolError(pathLikeProjectId, "InvalidAutomationProjectId");
+
+        projectDataManager.Received(1).GetAllProjects();
+        projectDataManager.Received(2).GetProjectById("open-project");
+        projectDataManager.Received(1).GetProjectById("missing-project");
+        await projectDataManager.DidNotReceiveWithAnyArgs().AddProjectAsync(default!);
+        await projectDataManager.DidNotReceiveWithAnyArgs().DownloadProjectDataFilesAsync(default!, default!);
+    }
+
+    [Test]
+    public async Task ExactVersionReadUsesOnlyTheRequestedLocalProjectFile()
+    {
+        var inventoryRoot = Path.Combine(Path.GetTempPath(), "Pixel.Automation.Mcp.Tests", Guid.NewGuid().ToString("N"));
+        var automationDirectory = Path.Combine(inventoryRoot, "Automations");
+        Directory.CreateDirectory(automationDirectory);
+        try
+        {
+            WriteProject(automationDirectory, CreateProject("healthy-project", "Healthy project", ("1.0", true)));
+            WriteMalformedProject(automationDirectory, "unrelated-project");
+            WriteMalformedProject(automationDirectory, "damaged-project");
+
+            var settings = new ApplicationSettings
+            {
+                AutomationDirectory = automationDirectory,
+                IsOfflineMode = true
+            };
+            var dataManager = new ProjectDataManager(new RuntimeJsonSerializer(),
+                Substitute.For<IAutomationsRepositoryClient>(),
+                Substitute.For<IReferencesRepositoryClient>(),
+                Substitute.For<IProjectFilesRepositoryClient>(),
+                new ApplicationFileSystem(settings), settings);
+            var catalog = new AutomationProjectCatalog(dataManager);
+            var port = GetAvailablePort();
+            await using var endpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, BearerToken),
+                configureServices: services => services.AddAutomationProjectMcpServices(catalog),
+                configureAdditionalTools: serverBuilder => serverBuilder.AddAutomationProjectMcpTools());
+
+            var transport = new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = endpoint.EndpointUri,
+                TransportMode = HttpTransportMode.StreamableHttp,
+                AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {BearerToken}" }
+            });
+            await using var client = await McpClient.CreateAsync(transport);
+
+            var healthyRead = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+            {
+                ["projectId"] = "healthy-project",
+                ["version"] = "1.0"
+            });
+            Assert.That(healthyRead.IsError, Is.Not.True);
+            Assert.That(GetStructuredJson(healthyRead).GetProperty("requestedVersion").GetProperty("version").GetString(),
+                Is.EqualTo("1.0"));
+
+            var damagedRead = await client.CallToolAsync("get_automation_project", new Dictionary<string, object?>
+            {
+                ["projectId"] = "damaged-project",
+                ["version"] = "1.0"
+            });
+            AssertToolError(damagedRead, "InternalError");
+        }
+        finally
+        {
+            if (Directory.Exists(inventoryRoot))
+            {
+                Directory.Delete(inventoryRoot, recursive: true);
+            }
+        }
+    }
+
+    private static void WriteProject(string automationDirectory, AutomationProject project)
+    {
+        var projectDirectory = Path.Combine(automationDirectory, project.ProjectId);
+        Directory.CreateDirectory(projectDirectory);
+        new RuntimeJsonSerializer().Serialize(Path.Combine(projectDirectory, $"{project.ProjectId}.atm"), project);
+    }
+
+    private static void WriteMalformedProject(string automationDirectory, string projectId)
+    {
+        var projectDirectory = Path.Combine(automationDirectory, projectId);
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, $"{projectId}.atm"), "{ invalid metadata");
+    }
+
+    private static AutomationProject CreateProject(string projectId, string name,
+        params (string Version, bool IsActive)[] versions)
+    {
+        var project = new AutomationProject { ProjectId = projectId, Name = name, Namespace = name.Replace(" ", string.Empty) };
+        foreach (var (version, isActive) in versions)
+            project.AvailableVersions.Add(new VersionInfo(new Version(version)) { IsActive = isActive });
+        return project;
+    }
+
+    private static JsonElement GetStructuredJson(ModelContextProtocol.Protocol.CallToolResult result)
+    {
+        Assert.That(result.StructuredContent.HasValue, Is.True);
+        return result.StructuredContent!.Value;
+    }
+
+    private static JsonElement GetToolError(ModelContextProtocol.Protocol.CallToolResult result)
+    {
+        Assert.That(result.IsError, Is.True);
+        return JsonDocument.Parse(result.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().Single().Text)
+            .RootElement.Clone();
+    }
+
+    private static void AssertToolError(ModelContextProtocol.Protocol.CallToolResult result, string code) =>
+        Assert.That(GetToolError(result).GetProperty("code").GetString(), Is.EqualTo(code));
+
+    private static int GetAvailablePort()
+    {
+        using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

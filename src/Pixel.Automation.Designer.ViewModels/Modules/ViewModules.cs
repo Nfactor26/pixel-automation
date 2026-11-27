@@ -1,10 +1,13 @@
 ﻿using Caliburn.Micro;
 using Ninject.Modules;
+using Ninject;
 using Notifications.Wpf.Core;
 using Pixel.Automation.AppExplorer.ViewModels.ControlEditor;
 using Pixel.Automation.Designer.ViewModels.AutomationBuilder;
 using Pixel.Automation.Designer.ViewModels.DragDropHandlers;
 using Pixel.Automation.Designer.ViewModels.Factory;
+using Pixel.Automation.Designer.ViewModels.Mcp;
+using Pixel.Automation.Projects;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.HttpRequest.Editor;
@@ -22,6 +25,13 @@ namespace Pixel.Automation.Designer.ViewModels.Modules
             Kernel.Bind<IPlatformProvider>().To<XamlPlatformProvider>().InSingletonScope();
 
             Kernel.Bind<IShell>().To<DesignerWindowViewModel>();
+            Kernel.Bind<DesignerAutomationProjectSessionRegistry>().ToSelf().InSingletonScope();
+            Kernel.Bind<IAutomationProjectSessionLookup>().ToMethod(ctx => ctx.Kernel.Get<DesignerAutomationProjectSessionRegistry>()).InSingletonScope();
+            Kernel.Bind<IAutomationProjectSessionRegistration>().ToMethod(ctx => ctx.Kernel.Get<DesignerAutomationProjectSessionRegistry>()).InSingletonScope();
+            Kernel.Bind<AutomationProjectWriteCoordinator>().ToSelf().InSingletonScope();
+            Kernel.Bind<IAutomationProjectWriteCoordinator>().ToMethod(ctx => ctx.Kernel.Get<AutomationProjectWriteCoordinator>()).InSingletonScope();
+            Kernel.Bind<IAutomationProjectCreationService>().To<AutomationProjectCreationService>().InSingletonScope();
+            Kernel.Bind<IAutomationProjectManagementService>().To<DesignerAutomationProjectManagementService>().InSingletonScope();
           
             Kernel.Bind<IHome>().To<HomeViewModel>().InSingletonScope();
             Kernel.Bind<INewProject>().To<NewProjectViewModel>();

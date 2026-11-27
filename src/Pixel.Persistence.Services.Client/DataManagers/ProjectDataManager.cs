@@ -9,6 +9,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -208,6 +210,117 @@ public class ProjectDataManager : IProjectDataManager
             logger.Warning("Project file {file} doesn't exist.", automationProjectFile);
         }
         yield break;
+    }
+
+    /// <inheritdoc/>
+    public AutomationProject GetProjectById(string projectId)
+    {
+        ValidateProjectId(projectId);
+
+        var projectFile = this.applicationFileSystem.GetAutomationProjectFile(projectId);
+        try
+        {
+            File.GetAttributes(projectFile);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        var automationProject = this.serializer.Deserialize<AutomationProject>(projectFile, null);
+        if (automationProject == null || !string.Equals(automationProject.ProjectId, projectId, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"Project metadata at '{projectFile}' does not match project ID '{projectId}'.");
+        }
+
+        return automationProject;
+    }
+
+    /// <inheritdoc/>
+    public string GetProjectVersionRevision(string projectId, VersionInfo projectVersion)
+    {
+        ValidateProjectId(projectId);
+        if (projectVersion == null)
+        {
+            throw new ArgumentNullException(nameof(projectVersion));
+        }
+
+        var project = GetProjectById(projectId);
+        if (project == null)
+        {
+            throw new FileNotFoundException($"Automation project '{projectId}' was not found.");
+        }
+
+        var version = project.AvailableVersions.SingleOrDefault(candidate => candidate.Version.Equals(projectVersion.Version));
+        if (version == null)
+        {
+            throw new FileNotFoundException($"Version '{projectVersion}' was not found for automation project '{projectId}'.");
+        }
+
+        using var revision = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendFileRevision(revision, this.applicationFileSystem.GetAutomationProjectFile(projectId), string.Empty);
+        var versionDirectory = this.applicationFileSystem.GetAutomationProjectWorkingDirectory(project, version);
+        if (Directory.Exists(versionDirectory))
+        {
+            foreach (var file in Directory.EnumerateFiles(versionDirectory, "*", SearchOption.AllDirectories)
+                         .OrderBy(path => Path.GetRelativePath(versionDirectory, path), StringComparer.Ordinal))
+            {
+                var relativePath = Path.GetRelativePath(versionDirectory, file);
+                var firstSegment = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+                if (firstSegment.Equals(Constants.TemporaryDirectory, StringComparison.OrdinalIgnoreCase) ||
+                    Path.GetExtension(relativePath).Equals(".pending", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                AppendFileRevision(revision, file, relativePath);
+            }
+        }
+
+        return Convert.ToHexString(revision.GetHashAndReset());
+    }
+
+    public async Task<ProjectReferences> ReadProjectReferencesAsync(AutomationProject project, VersionInfo projectVersion)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(projectVersion);
+
+        if (IsOnlineMode)
+        {
+            return await this.referencesRepositoryClient.GetProjectReferencesAsync(project.ProjectId, projectVersion.ToString())
+                .ConfigureAwait(false) ?? new ProjectReferences();
+        }
+
+        var referencesFile = Path.Combine(this.applicationFileSystem.GetAutomationProjectWorkingDirectory(project, projectVersion),
+            Constants.ReferencesFileName);
+        return File.Exists(referencesFile)
+            ? this.serializer.Deserialize<ProjectReferences>(referencesFile)
+            : new ProjectReferences();
+    }
+
+    private static void AppendFileRevision(IncrementalHash revision, string filePath, string relativePath)
+    {
+        var pathBytes = Encoding.UTF8.GetBytes(relativePath);
+        revision.AppendData(pathBytes);
+        revision.AppendData(new byte[] { 0 });
+        revision.AppendData(File.ReadAllBytes(filePath));
+        revision.AppendData(new byte[] { 0 });
+    }
+
+    private static void ValidateProjectId(string projectId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || Path.IsPathRooted(projectId) ||
+            projectId is "." or ".." || projectId.IndexOfAny(new[] { Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar, '/', '\\' }) >= 0 ||
+            projectId.IndexOfAny(new[] { '<', '>', ':', '"', '|', '?', '*' }) >= 0 ||
+            projectId.EndsWith('.') || projectId.EndsWith(' '))
+        {
+            throw new ArgumentException("Project ID must be a single safe path segment.", nameof(projectId));
+        }
     }
 
     /// <inheritdoc/>  

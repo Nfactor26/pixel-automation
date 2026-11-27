@@ -69,6 +69,8 @@
 		</ProjectReference>	
 		<ProjectReference Include="..\Pixel.Automation.Applications\Pixel.Automation.Applications.csproj" />
 		<ProjectReference Include="..\Pixel.Automation.Mcp\Pixel.Automation.Mcp.csproj" />
+		<ProjectReference Include="..\Pixel.Automation.Projects\Pixel.Automation.Projects.csproj" />
+		<ProjectReference Include="..\Pixel.Scripting.CodeGeneration\Pixel.Scripting.CodeGeneration.csproj" />
 		<ProjectReference Include="..\Pixel.Persistence.Services.Client\Pixel.Persistence.Services.Client.csproj" />
 	</ItemGroup>
 

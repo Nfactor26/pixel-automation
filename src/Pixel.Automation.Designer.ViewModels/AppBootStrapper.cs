@@ -158,16 +158,22 @@ namespace Pixel.Automation.Designer.ViewModels
                     (applicationId, screenId, controlId, version) =>
                         explorerUpdater.RefreshAddedControlAsync(applicationId, screenId, controlId, version);
                 mcpEndpoint = await McpEndpoint.StartAsync(new McpEndpointOptions(port, bearerToken),
-                    configureServices: services => services.AddApplicationMcpServices(
-                        kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
-                        kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
-                        kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationScreenCreationService>(),
-                        kernel.Get<Pixel.Automation.Applications.IApplicationControlRegistrationService>()),
+                    configureServices: services =>
+                    {
+                        services.AddApplicationMcpServices(
+                            kernel.Get<Pixel.Automation.Applications.IApplicationTypeRegistry>(),
+                            kernel.Get<Pixel.Automation.Applications.ApplicationSchemaService>(),
+                            kernel.Get<Pixel.Automation.Applications.ApplicationRepositoryQueryService>(),
+                            kernel.Get<Pixel.Automation.Applications.IApplicationCreationService>(),
+                            kernel.Get<Pixel.Automation.Applications.IApplicationUpdateService>(),
+                            kernel.Get<Pixel.Automation.Applications.IApplicationScreenCreationService>(),
+                            kernel.Get<Pixel.Automation.Applications.IApplicationControlRegistrationService>());
+                        services.AddAutomationProjectMcpServices(kernel.Get<Pixel.Automation.Projects.IAutomationProjectCatalog>(),
+                            kernel.Get<Pixel.Automation.Projects.IAutomationProjectManagementService>());
+                    },
                     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(postCreateCallback,
-                        postUpdateCallback, postScreenCreateCallback, postControlCreateCallback),
+                        postUpdateCallback, postScreenCreateCallback, postControlCreateCallback)
+                        .AddAutomationProjectMcpTools(),
                     configureHost: host => host.UseSerilog(Log.Logger, dispose: false),
                     cancellationToken: shutdownToken);
                 if (mcpEndpoint != null)

@@ -3,6 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 using Pixel.Automation.Applications;
 using Pixel.Automation.Core.Models;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Pixel.Automation.Projects;
 
 namespace Pixel.Automation.Mcp;
 
@@ -51,5 +53,24 @@ public static class McpEndpointRegistration
         if (postControlCreateCallback != null)
             serverBuilder.Services.AddSingleton(new ApplicationPostControlCreateCallback(postControlCreateCallback));
         return serverBuilder.WithTools<ApplicationMcpTools>();
+    }
+
+    /// <summary>Registers the read-only automation project catalog for project MCP tools.</summary>
+    public static IServiceCollection AddAutomationProjectMcpServices(this IServiceCollection services,
+        IAutomationProjectCatalog catalog, IAutomationProjectManagementService? managementService = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddSingleton(catalog);
+        if (managementService != null)
+            services.AddSingleton(managementService);
+        services.TryAddSingleton<McpToolRunner>();
+        return services;
+    }
+
+    /// <summary>Adds automation project discovery, exact-version, and management tools.</summary>
+    public static IMcpServerBuilder AddAutomationProjectMcpTools(this IMcpServerBuilder serverBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(serverBuilder);
+        return serverBuilder.WithTools<AutomationProjectMcpTools>();
     }
 }

@@ -26,6 +26,7 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
         private readonly IProjectAssetsDataManager projectAssetDataManager;
         private AutomationProject activeProject;
         private VersionInfo loadedVersion;     
+        private string persistedProcessSnapshot;
 
         /// <summary>
         /// constructor
@@ -149,6 +150,7 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
                 this.RootEntity = DeserializeProject();
             }
             RestoreParentChildRelation(this.RootEntity);
+            this.persistedProcessSnapshot = GetProcessSnapshot();
 
             logger.Information($"Project file for {this.GetProjectName()} has been loaded ");
         }
@@ -303,14 +305,22 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
                     testFixtureEntity.Parent.RemoveComponent(testFixtureEntity, false);
                 }
 
-                serializer.Serialize(this.projectFileSystem.ProjectFile, this.activeProject);
-                this.RootEntity.ResetHierarchy();
-                serializer.Serialize(this.projectFileSystem.ProcessFile, this.RootEntity, typeProvider.GetKnownTypes());
-
-                //Add back the test cases that were already open
-                foreach (var testFixtureEntity in testFixtureEntities)
+                try
                 {
-                    parentEntity.AddComponent(testFixtureEntity);
+                    serializer.Serialize(this.projectFileSystem.ProjectFile, this.activeProject);
+                    this.RootEntity.ResetHierarchy();
+                    serializer.Serialize(this.projectFileSystem.ProcessFile, this.RootEntity, typeProvider.GetKnownTypes());
+                    this.persistedProcessSnapshot = GetProcessSnapshot();
+                }
+                finally
+                {
+                    foreach (var testFixtureEntity in testFixtureEntities)
+                    {
+                        if (testFixtureEntity.Parent == null)
+                        {
+                            parentEntity?.AddComponent(testFixtureEntity);
+                        }
+                    }
                 }
 
                 //when saving a published version, we need to recompile the data model assembly and save in references directory
@@ -321,6 +331,68 @@ namespace Pixel.Automation.Designer.ViewModels.AutomationBuilder
 
                 await this.projectDataManager.SaveProjectDataAsync(this.activeProject, this.loadedVersion);
             }            
+        }
+
+        public bool HasUnsavedProcessChanges => this.persistedProcessSnapshot != null &&
+            !string.Equals(this.persistedProcessSnapshot, GetProcessSnapshot(), StringComparison.Ordinal);
+
+        public Entity ReadPersistedProcess()
+        {
+            var fileContents = File.ReadAllText(this.projectFileSystem.ProcessFile);
+            var assemblyName = this.entityManager.Arguments.GetType().Assembly.GetName().Name;
+            var separator = assemblyName.LastIndexOf('_');
+            if (separator > 0)
+            {
+                var baseAssemblyName = assemblyName.Substring(0, separator);
+                fileContents = System.Text.RegularExpressions.Regex.Replace(fileContents,
+                    $"({System.Text.RegularExpressions.Regex.Escape(baseAssemblyName)})(_\\d+)", assemblyName);
+            }
+
+            var replacementRoot = this.serializer.DeserializeContent<Entity>(fileContents, this.typeProvider.GetKnownTypes());
+            RestoreParentChildRelation(replacementRoot);
+            return replacementRoot;
+        }
+
+        public void CommitReloadedProcess(Entity replacementRoot)
+        {
+            ArgumentNullException.ThrowIfNull(replacementRoot);
+            this.entityManager.RootEntity = replacementRoot;
+            this.persistedProcessSnapshot = GetProcessSnapshot();
+        }
+
+        public Task<ProjectReferences> ReadPersistedProjectReferencesAsync() =>
+            this.projectDataManager.ReadProjectReferencesAsync(this.activeProject, this.loadedVersion);
+
+        public void CommitPersistedProjectReferences(ProjectReferences references)
+        {
+            ArgumentNullException.ThrowIfNull(references);
+            this.fileSystem.SaveToFile(references, Path.GetDirectoryName(this.fileSystem.ReferencesFile),
+                Path.GetFileName(this.fileSystem.ReferencesFile));
+            this.referenceManager.SetProjectReferences(references);
+        }
+
+        private string GetProcessSnapshot()
+        {
+            var fixtures = this.RootEntity.GetComponentsOfType<TestFixtureEntity>(SearchScope.Descendants);
+            var parent = fixtures.FirstOrDefault()?.Parent;
+            try
+            {
+                foreach (var fixture in fixtures)
+                {
+                    fixture.Parent?.RemoveComponent(fixture, false);
+                }
+                return this.serializer.Serialize(this.RootEntity, this.typeProvider.GetKnownTypes());
+            }
+            finally
+            {
+                foreach (var fixture in fixtures)
+                {
+                    if (fixture.Parent == null)
+                    {
+                        parent?.AddComponent(fixture);
+                    }
+                }
+            }
         }
 
         #endregion overridden methods

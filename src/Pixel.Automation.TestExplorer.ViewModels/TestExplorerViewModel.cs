@@ -6,6 +6,7 @@ using Pixel.Automation.Core;
 using Pixel.Automation.Core.Components.TestCase;
 using Pixel.Automation.Core.Enums;
 using Pixel.Automation.Core.Interfaces;
+using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
@@ -16,6 +17,7 @@ using Pixel.Scripting.Editor.Core;
 using Pixel.Scripting.Editor.Core.Contracts;
 using Serilog;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -51,6 +53,8 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         private readonly ITestCaseManager testCaseManager;
         private readonly ITestFixtureManager testFixtureManager;
         private readonly ApplicationSettings applicationSettings;     
+        private string[] pendingReloadFixtureIds = Array.Empty<string>();
+        private string[] pendingReloadCaseIds = Array.Empty<string>();
 
         /// <summary>
         /// TestRunner allows execution of test cases and setup and tear down of environment
@@ -126,6 +130,87 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         {
             await LoadFixturesAsync();
             this.projectManager.ProjectLoaded -= OnProjectLoaded;
+        }
+
+        public async Task RefreshFromDiskAsync()
+        {
+            var snapshot = await StageReloadFromDiskAsync();
+            await CommitReloadFromDiskAsync(snapshot);
+        }
+
+        public async Task<TestExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null)
+        {
+            await DownloadFixturesAndTestsAsync();
+            var stagedFixtures = new List<TestFixture>();
+            var stagedCases = new List<TestCase>();
+            var fixtureIds = references?.Fixtures ?? this.projectManager.GetReferenceManager().GetAllFixtures();
+            foreach (var fixtureId in fixtureIds)
+            {
+                var fixtureDirectory = Path.Combine(this.fileSystem.TestCaseRepository, fixtureId);
+                var fixture = this.fileSystem.LoadFiles<TestFixture>(fixtureDirectory).Single();
+                if (fixture.IsDeleted)
+                {
+                    continue;
+                }
+
+                foreach (var testCaseDirectory in Directory.GetDirectories(Path.Combine(fixtureDirectory, Constants.TestCasesDirectory)))
+                {
+                    var testCase = this.fileSystem.LoadFiles<TestCase>(testCaseDirectory).Single();
+                    if (!testCase.IsDeleted && fixture.TestCases.Contains(testCase.TestCaseId))
+                    {
+                        stagedCases.Add(testCase);
+                    }
+                }
+                stagedFixtures.Add(fixture);
+            }
+
+            var openFixtureIds = this.TestFixtures.Where(fixture => fixture.IsOpenForEdit)
+                .Select(fixture => fixture.FixtureId).ToArray();
+            var openCaseIds = this.TestFixtures.Where(fixture => fixture.IsOpenForEdit)
+                .SelectMany(fixture => fixture.Tests.Where(test => test.IsOpenForEdit))
+                .Select(test => test.TestCaseId).ToArray();
+            return new TestExplorerReloadSnapshot(stagedFixtures, stagedCases, openFixtureIds, openCaseIds);
+        }
+
+        public async Task CommitReloadFromDiskAsync(TestExplorerReloadSnapshot snapshot)
+        {
+            foreach (var fixture in this.TestFixtures.Where(fixture => fixture.IsOpenForEdit).ToArray())
+            {
+                await CloseTestFixtureAsync(fixture, autoSave: false);
+            }
+
+            this.TestFixtures.Clear();
+            foreach (var fixture in snapshot.Fixtures)
+            {
+                var fixtureViewModel = new TestFixtureViewModel(fixture);
+                foreach (var testCase in snapshot.TestCases.Where(test => fixture.TestCases.Contains(test.TestCaseId)))
+                {
+                    fixtureViewModel.AddTestCase(new TestCaseViewModel(testCase), this.fileSystem);
+                }
+                this.TestFixtures.Add(fixtureViewModel);
+            }
+            this.pendingReloadFixtureIds = snapshot.OpenFixtureIds.ToArray();
+            this.pendingReloadCaseIds = snapshot.OpenCaseIds.ToArray();
+        }
+
+        public async Task ReopenAfterDiskRefreshAsync()
+        {
+            foreach (var fixtureId in this.pendingReloadFixtureIds)
+            {
+                if (this.TestFixtures.Any(fixture => fixture.FixtureId == fixtureId))
+                {
+                    await OpenTestFixtureAsync(fixtureId);
+                }
+            }
+            foreach (var testCaseId in this.pendingReloadCaseIds)
+            {
+                if (this.TestFixtures.Any(fixture => fixture.Tests.Any(test => test.TestCaseId == testCaseId)))
+                {
+                    await OpenTestCaseAsync(testCaseId);
+                }
+            }
+            this.pendingReloadFixtureIds = Array.Empty<string>();
+            this.pendingReloadCaseIds = Array.Empty<string>();
         }
 
         /// <summary>
@@ -628,18 +713,23 @@ namespace Pixel.Automation.TestExplorer.ViewModels
                 testEntity.Parent.RemoveComponent(testEntity, false);
             }
 
-            if(fixtureVM.IsDirty)
+            try
             {
-                await this.testFixtureManager.UpdateTestFixtureAsync(fixtureVM.TestFixture);
-                fixtureVM.IsDirty = false;               
+                if (fixtureVM.IsDirty)
+                {
+                    await this.testFixtureManager.UpdateTestFixtureAsync(fixtureVM.TestFixture);
+                }
+                await this.testFixtureManager.SaveFixtureDataAsync(fixtureVM.TestFixture);
             }
-            await this.testFixtureManager.SaveFixtureDataAsync(fixtureVM.TestFixture);
-
-            //Add back the test cases that were removed earlier
-            foreach (var testEntity in testCaseEntities)
+            finally
             {
-                fixtureVM.TestFixtureEntity.AddComponent(testEntity);
-            }           
+                //Restore test case entities even when persistence fails.
+                foreach (var testEntity in testCaseEntities)
+                {
+                    fixtureVM.TestFixtureEntity.AddComponent(testEntity);
+                }
+            }
+            fixtureVM.IsDirty = false;
         }
 
         #endregion Test Fixture
@@ -1035,12 +1125,12 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         /// <returns></returns>
         public async Task SaveTestCaseDataAsync(TestCaseViewModel testCaseVM)
         {
-            if(testCaseVM.IsDirty)
+            if (testCaseVM.IsDirty)
             {
                 await this.testCaseManager.UpdateTestCaseAsync(testCaseVM.TestCase);
-                testCaseVM.IsDirty = false;                
             }
-            await this.testCaseManager.SaveTestDataAsync(testCaseVM.TestCase);           
+            await this.testCaseManager.SaveTestDataAsync(testCaseVM.TestCase);
+            testCaseVM.IsDirty = false;
         }
 
         /// <summary>
@@ -1061,6 +1151,9 @@ namespace Pixel.Automation.TestExplorer.ViewModels
             get => this.TestFixtures.Any(a => a.IsOpenForEdit);
         }
 
+        public bool HasUnsavedChanges => this.TestFixtures.Any(fixture => fixture.IsDirty ||
+            fixture.Tests.Any(testCase => testCase.IsDirty));
+
         /// <summary>
         /// Save all open test fixtures and test cases locally.     
         /// </summary>
@@ -1070,25 +1163,16 @@ namespace Pixel.Automation.TestExplorer.ViewModels
             {
                 foreach (var fixture in this.TestFixtures)
                 {
-                    try
+                    if (fixture.IsOpenForEdit)
                     {
-                        if (fixture.IsOpenForEdit)
+                        await SaveTestFixtureDataAsync(fixture);
+                        foreach (var testCase in fixture.Tests)
                         {
-                            await SaveTestFixtureDataAsync(fixture);
-                            foreach (var testCase in fixture.Tests)
+                            if (testCase.IsOpenForEdit)
                             {
-                                if (testCase.IsOpenForEdit)
-                                {
-                                    await SaveTestCaseDataAsync(testCase);
-                                }
+                                await SaveTestCaseDataAsync(testCase);
                             }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.Error(ex, "Error while trying to save open fixtures and tests.");
-                        activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                        await notificationManager.ShowErrorNotificationAsync(ex);
                     }
                 }
             }            

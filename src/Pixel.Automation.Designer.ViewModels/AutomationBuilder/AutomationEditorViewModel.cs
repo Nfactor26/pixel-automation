@@ -11,6 +11,7 @@ using Pixel.Automation.Editor.Core;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.Editor.Core.ViewModels;
+using Pixel.Automation.Projects;
 using Pixel.Scripting.Editor.Core.Contracts;
 using Serilog;
 using System.Diagnostics;
@@ -34,13 +35,15 @@ namespace Pixel.Automation.Designer.ViewModels
         private readonly ITestExplorerHost testExplorerHost;        
         private readonly ITestDataRepository testDataRepository;
         private readonly ITestDataRepositoryHost testDataRepositoryHost;       
+        private readonly IAutomationProjectWriteCoordinator projectWriteCoordinator;
         #endregion data members
 
         #region constructor
         public AutomationEditorViewModel(IServiceResolver serviceResolver, IEventAggregator globalEventAggregator, IWindowManager windowManager, 
             INotificationManager notificationManager, ISerializer serializer, IEntityManager entityManager, ITestExplorer testExplorer, ITestDataRepository testDataRepository,
             IAutomationProjectManager projectManager, IComponentViewBuilder componentViewBuilder, IScriptExtactor scriptExtractor, IReadOnlyCollection<IAnchorable> anchorables, 
-            IVersionManagerFactory versionManagerFactory, IDropTarget dropTarget, ApplicationSettings applicationSettings)
+            IVersionManagerFactory versionManagerFactory, IDropTarget dropTarget, ApplicationSettings applicationSettings,
+            IAutomationProjectWriteCoordinator projectWriteCoordinator)
             : base(globalEventAggregator, windowManager, notificationManager, serializer, entityManager, projectManager, scriptExtractor, versionManagerFactory, dropTarget, applicationSettings)
         {
 
@@ -49,6 +52,7 @@ namespace Pixel.Automation.Designer.ViewModels
             this.componentViewBuilder = Guard.Argument(componentViewBuilder, nameof(componentViewBuilder)).NotNull().Value;
             this.testExplorer = Guard.Argument(testExplorer, nameof(testExplorer)).NotNull().Value;
             this.testDataRepository = Guard.Argument(testDataRepository, nameof(testDataRepository)).NotNull().Value;           
+            this.projectWriteCoordinator = Guard.Argument(projectWriteCoordinator, nameof(projectWriteCoordinator)).NotNull().Value;
             Guard.Argument(anchorables, nameof(anchorables)).NotNull().NotEmpty().DoesNotContainNull();
 
             foreach (var item in anchorables)
@@ -71,6 +75,8 @@ namespace Pixel.Automation.Designer.ViewModels
 
 
         public AutomationProject CurrentProject { get; private set; }
+        public VersionInfo CurrentVersion { get; private set; }
+        public bool HasUnsavedChanges => this.testExplorer.HasUnsavedChanges || this.projectManager.HasUnsavedProcessChanges;
 
         public async Task DoLoad(AutomationProject project, VersionInfo versionToLoad = null)
         {
@@ -90,6 +96,7 @@ namespace Pixel.Automation.Designer.ViewModels
                     logger.Information("Version : '{0}' of project : '{1}' will be loaded.", targetVersion, project.Name);
 
                     await this.projectManager.Load(project, targetVersion);
+                    this.CurrentVersion = targetVersion;
                     UpdateWorkFlowRoot();
                     return;
                 }
@@ -278,8 +285,8 @@ namespace Pixel.Automation.Designer.ViewModels
             {
                 try
                 {
-                    await this.testExplorer.SaveAll();
-                    await projectManager.Save();
+                    await this.projectWriteCoordinator.ExecuteAsync(this.CurrentProject.ProjectId,
+                        this.CurrentVersion.Version, SaveProjectAsync);
                     await notificationManager.ShowSuccessNotificationAsync("Project was saved.");
                 }
                 catch (Exception ex)
@@ -289,6 +296,38 @@ namespace Pixel.Automation.Designer.ViewModels
                     await notificationManager.ShowErrorNotificationAsync(ex);
                 }
             }               
+        }
+
+        public async Task SaveProjectAsync()
+        {
+            await this.testExplorer.SaveAll();
+            await this.projectManager.Save();
+        }
+
+        public async Task ReloadFromPersistedStateAsync()
+        {
+            if (this.HasUnsavedChanges)
+            {
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
+                    "The project version has unsaved process, fixture, or case edits.", this.CurrentProject.ProjectId);
+            }
+
+            var references = await this.projectManager.ReadPersistedProjectReferencesAsync();
+            var testDataSnapshot = await this.testDataRepository.StageReloadFromDiskAsync(references);
+            var testExplorerSnapshot = await this.testExplorer.StageReloadFromDiskAsync(references);
+            var replacementRoot = this.projectManager.ReadPersistedProcess();
+            if (this.HasUnsavedChanges)
+            {
+                throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
+                    "The project version became dirty while reload was staging persisted data.", this.CurrentProject.ProjectId);
+            }
+
+            this.projectManager.CommitPersistedProjectReferences(references);
+            await this.testExplorer.CommitReloadFromDiskAsync(testExplorerSnapshot);
+            this.testDataRepository.CommitReloadFromDisk(testDataSnapshot);
+            this.projectManager.CommitReloadedProcess(replacementRoot);
+            UpdateWorkFlowRoot();
+            await this.testExplorer.ReopenAfterDiskRefreshAsync();
         }
       
         /// <inheritdoc/>  

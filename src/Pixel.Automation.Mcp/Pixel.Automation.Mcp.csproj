@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Pixel.Automation.Applications\Pixel.Automation.Applications.csproj" />
+    <ProjectReference Include="..\Pixel.Automation.Projects\Pixel.Automation.Projects.csproj" />
   </ItemGroup>
 
 </Project>

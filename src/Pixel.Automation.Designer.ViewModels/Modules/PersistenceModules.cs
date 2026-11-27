@@ -1,6 +1,8 @@
 ﻿using Ninject.Modules;
+using Ninject;
 using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Interfaces;
+using Pixel.Automation.Projects;
 
 namespace Pixel.Automation.Designer.ViewModels.Modules;
 
@@ -25,6 +27,9 @@ public class PersistenceModules : NinjectModule
         Kernel.Bind<IDataManagerFactory>().To<DataManagerFactory>().InSingletonScope();
         Kernel.Bind<IApplicationDataManager>().To<ApplicationDataManager>().InSingletonScope();
         Kernel.Bind<IProjectDataManager>().To<ProjectDataManager>().InSingletonScope();
+        Kernel.Bind<AutomationProjectCatalog>().ToMethod(ctx =>
+            new AutomationProjectCatalog(ctx.Kernel.Get<IProjectDataManager>())).InSingletonScope();
+        Kernel.Bind<IAutomationProjectCatalog>().ToMethod(ctx => ctx.Kernel.Get<AutomationProjectCatalog>()).InSingletonScope();
         Kernel.Bind<IPrefabDataManager>().To<PrefabDataManager>().InSingletonScope();
     }
 }

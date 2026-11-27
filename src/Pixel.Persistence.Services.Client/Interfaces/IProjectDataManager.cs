@@ -1,6 +1,7 @@
 ﻿using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using System.Collections.Generic;
+using System;
 using System.Threading.Tasks;
 
 namespace Pixel.Persistence.Services.Client.Interfaces;
@@ -13,6 +14,16 @@ public interface IProjectDataManager
     /// </summary>
     /// <returns></returns>
     IEnumerable<AutomationProject> GetAllProjects();
+
+    /// <summary>Load one local automation project by its directory and metadata file ID.</summary>
+    /// <param name="projectId">Opaque project identifier.</param>
+    /// <returns>The local project, or null when its canonical metadata file is absent.</returns>
+    AutomationProject GetProjectById(string projectId);
+
+    /// <summary>Compute a stable revision token for the committed files of one project version.</summary>
+    string GetProjectVersionRevision(string projectId, VersionInfo projectVersion);
+
+    Task<ProjectReferences> ReadProjectReferencesAsync(AutomationProject project, VersionInfo projectVersion);
 
     /// <summary>
     /// Add a new project

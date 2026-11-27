@@ -38,6 +38,53 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `update_application`: applies an optional name and settings patch if `expectedRevision` still matches the saved application.
 - `add_screen`: validates a screen name, persists it on the application by ID, and refreshes the explorer without changing selection.
 - `add_control`: validates and registers a plugin identity on the requested screen, then refreshes the owning application's explorer projection when Designer is attached.
+- `list_automation_projects`: reads local project metadata and lists available versions, active and published flags, and each project's latest active version.
+- `get_automation_project`: takes an explicit `projectId` and numeric `version`, then reads that project's summary and exact version metadata.
+
+### Read automation project metadata
+
+Project catalog reads use `IProjectDataManager.GetAllProjects()` and do not depend on which project is open in Designer. They do not open an editor or initialize a project workspace. For example, first call `list_automation_projects`, then request one exact version:
+
+```json
+{
+  "projectId": "sample-project-id",
+  "version": "1.2"
+}
+```
+
+`get_automation_project` returns the project summary, its available versions, and the matching `requestedVersion`. A malformed version returns `InvalidAutomationProjectVersion`; a missing project and a missing version return `UnknownAutomationProject` and `UnknownAutomationProjectVersion` respectively.
+
+Example response for that read-only request:
+
+```json
+{
+  "project": {
+    "projectId": "sample-project-id",
+    "name": "Sample project",
+    "availableVersions": [
+      { "version": "1.2", "isActive": true, "isPublished": false }
+    ],
+    "latestActiveVersion": "1.2"
+  },
+  "requestedVersion": { "version": "1.2", "isActive": true, "isPublished": false },
+  "revision": "sha256-revision-token"
+}
+```
+
+### Create, save, and reload a project
+
+- `create_automation_project` takes a `name`, applies Designer's project-name validation, creates the standard active `1.0.0.0` version and initial scaffolding, and adds the project to the project list without opening it or changing the active editor. Initial process, model, and script assets use the same scaffold operation as UI creation. If remote asset persistence partially fails, a local pending marker preserves a retry path: the next `save_automation_project` replays those three initial uploads idempotently, including for a closed version, then removes the marker.
+- `save_automation_project` and `reload_automation_project` take `projectId`, exact numeric `version`, and `expectedRevision`. Get the revision from `get_automation_project` and use the revision returned by each successful write for the next operation. Stale revisions return `AutomationProjectRevisionConflict`.
+- Save flushes the matching editor's open fixtures, open cases, and process. Reload returns `AutomationProjectDirtyReloadConflict` if the matching editor has unsaved process, fixture, or case edits. For a closed version, both operations check and return its committed revision without opening a tab or changing the current selection. For a clean open version, reload stages the process, fixture/case, and data-source reads before updating the views. Clean open fixture/case editors are closed without saving and reopened by ID when those IDs still exist. Reload does not run setup, teardown, or test workflows and does not activate another tab. A failed staged read leaves the visible explorer state intact. Revisions include persisted project documents and exclude generated files under the version's `Temp` directory.
+- Writes to the same project version are serialized. Persistence errors are returned to the MCP caller.
+
+```json
+{
+  "projectId": "sample-project-id",
+  "version": "1.0.0.0",
+  "expectedRevision": "revision-from-get_automation_project"
+}
+```
 
 ## Installed application capability matrix
 
@@ -63,16 +110,21 @@ The MCP adapter uses typed C# records for known result structure such as summari
 
 ## Tool organization
 
-`Pixel.Automation.Mcp.McpEndpoint` owns Streamable HTTP hosting, loopback binding, bearer authentication, Host and Origin checks, and endpoint lifecycle. It does not know about application services or tools. The calling host registers `ApplicationMcpTools` and supplies the existing services through its registration callbacks:
+`Pixel.Automation.Mcp.McpEndpoint` owns Streamable HTTP hosting, loopback binding, bearer authentication, Host and Origin checks, and endpoint lifecycle. It does not know about application or project data managers. The calling host registers `ApplicationMcpTools` and `AutomationProjectMcpTools` and supplies their services through its registration callbacks:
 
 ```csharp
 await using var endpoint = await McpEndpoint.StartAsync(options,
-    configureServices: services => services.AddApplicationMcpServices(
-        applicationTypeRegistry, schemaService, queryService, creationService, updateService, screenCreationService),
+    configureServices: services =>
+    {
+        services.AddApplicationMcpServices(
+            applicationTypeRegistry, schemaService, queryService, creationService, updateService, screenCreationService);
+        services.AddAutomationProjectMcpServices(projectCatalog);
+    },
     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
         postCreateCallback: refreshCreatedApplication,
         postUpdateCallback: refreshUpdatedApplication,
-        postScreenCreateCallback: (applicationId, screenId) => refreshAddedScreen(applicationId, screenId)),
+        postScreenCreateCallback: (applicationId, screenId) => refreshAddedScreen(applicationId, screenId))
+        .AddAutomationProjectMcpTools(),
     configureHost: host => host.UseSerilog(logger, dispose: false));
 ```
 

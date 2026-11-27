@@ -1,0 +1,168 @@
+#nullable enable
+using Pixel.Automation.Core.Models;
+using Pixel.Persistence.Services.Client.Interfaces;
+using System.Collections.Concurrent;
+
+namespace Pixel.Automation.Projects;
+
+/// <summary>Reads local automation project metadata without opening or initializing a project workspace.</summary>
+public sealed class AutomationProjectCatalog : IAutomationProjectCatalog
+{
+    private readonly IProjectDataManager projectDataManager;
+
+    /// <summary>Creates a catalog backed by the local project metadata.</summary>
+    public AutomationProjectCatalog(IProjectDataManager projectDataManager)
+    {
+        this.projectDataManager = projectDataManager ?? throw new ArgumentNullException(nameof(projectDataManager));
+    }
+
+    /// <summary>Lists locally available projects and their version metadata in stable order.</summary>
+    public IReadOnlyList<AutomationProjectSummary> ListProjects() => projectDataManager.GetAllProjects()
+        .Select(CreateSummary)
+        .OrderBy(project => project.Name, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(project => project.ProjectId, StringComparer.Ordinal)
+        .ToArray();
+
+    /// <summary>Reads one project's metadata and an exact available version.</summary>
+    public AutomationProjectVersionDetail GetProjectVersion(string projectId, Version version)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentNullException.ThrowIfNull(version);
+
+        var project = projectDataManager.GetProjectById(projectId);
+        if (project == null)
+            throw new AutomationProjectCatalogException(AutomationProjectCatalogErrorCode.UnknownProject,
+                projectId, null, $"Automation project '{projectId}' is not present in the local project catalog.");
+
+        var versionInfo = project.AvailableVersions.SingleOrDefault(candidate => candidate.Version.Equals(version));
+        if (versionInfo == null)
+            throw new AutomationProjectCatalogException(AutomationProjectCatalogErrorCode.UnknownVersion,
+                projectId, version.ToString(), $"Version '{version}' is not available for automation project '{projectId}'.");
+
+        return new AutomationProjectVersionDetail(CreateSummary(project), CreateVersionSummary(versionInfo),
+            projectDataManager.GetProjectVersionRevision(projectId, versionInfo));
+    }
+
+    private static AutomationProjectSummary CreateSummary(AutomationProject project)
+    {
+        var versions = project.AvailableVersions
+            .OrderBy(version => version.Version)
+            .Select(CreateVersionSummary)
+            .ToArray();
+        return new AutomationProjectSummary(project.ProjectId, project.Name, versions,
+            project.LatestActiveVersion?.Version.ToString());
+    }
+
+    private static AutomationProjectVersionSummary CreateVersionSummary(VersionInfo version) =>
+        new(version.Version.ToString(), version.IsActive, version.IsPublished);
+}
+
+public interface IAutomationProjectCatalog
+{
+    IReadOnlyList<AutomationProjectSummary> ListProjects();
+    AutomationProjectVersionDetail GetProjectVersion(string projectId, Version version);
+}
+
+/// <summary>A stable project and version listing for MCP discovery.</summary>
+public sealed record AutomationProjectSummary(string ProjectId, string Name,
+    IReadOnlyList<AutomationProjectVersionSummary> AvailableVersions, string? LatestActiveVersion);
+
+/// <summary>One available project's version and publication state.</summary>
+public sealed record AutomationProjectVersionSummary(string Version, bool IsActive, bool IsPublished);
+
+/// <summary>A project summary paired with the exact requested version.</summary>
+public sealed record AutomationProjectVersionDetail(AutomationProjectSummary Project,
+    AutomationProjectVersionSummary RequestedVersion, string Revision);
+
+/// <summary>Creates and coordinates mutations for Designer automation projects.</summary>
+public interface IAutomationProjectManagementService
+{
+    Task<AutomationProjectVersionDetail> CreateProjectAsync(string name, CancellationToken cancellationToken = default);
+    Task<AutomationProjectVersionDetail> SaveProjectAsync(string projectId, Version version, string expectedRevision,
+        CancellationToken cancellationToken = default);
+    Task<AutomationProjectVersionDetail> ReloadProjectAsync(string projectId, Version version, string expectedRevision,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Serializes writes and reloads for an exact project version.</summary>
+public interface IAutomationProjectWriteCoordinator
+{
+    Task<T> ExecuteAsync<T>(string projectId, Version version, Func<Task<T>> action,
+        CancellationToken cancellationToken = default);
+    Task ExecuteAsync(string projectId, Version version, Func<Task> action,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed class AutomationProjectWriteCoordinator : IAutomationProjectWriteCoordinator
+{
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> versionLocks = new(StringComparer.Ordinal);
+
+    public async Task<T> ExecuteAsync<T>(string projectId, Version version, Func<Task<T>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentNullException.ThrowIfNull(version);
+        ArgumentNullException.ThrowIfNull(action);
+
+        var key = $"{projectId}\0{version}";
+        var versionLock = this.versionLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await versionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await action().ConfigureAwait(false);
+        }
+        finally
+        {
+            versionLock.Release();
+        }
+    }
+
+    public async Task ExecuteAsync(string projectId, Version version, Func<Task> action,
+        CancellationToken cancellationToken = default)
+    {
+        await ExecuteAsync<object>(projectId, version, async () =>
+        {
+            await action().ConfigureAwait(false);
+            return null!;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+}
+
+/// <summary>A conflict or validation failure from a project mutation.</summary>
+public sealed class AutomationProjectManagementException : Exception
+{
+    public AutomationProjectManagementErrorCode Code { get; }
+    public string? ProjectId { get; }
+
+    public AutomationProjectManagementException(AutomationProjectManagementErrorCode code, string message, string? projectId = null,
+        Exception? innerException = null) : base(message, innerException)
+    {
+        Code = code;
+        ProjectId = projectId;
+    }
+}
+
+/// <summary>The reason an automation project catalog lookup failed.</summary>
+public enum AutomationProjectCatalogErrorCode
+{
+    /// <summary>The project ID is not present in local metadata.</summary>
+    UnknownProject,
+    /// <summary>The project exists but does not expose the requested exact version.</summary>
+    UnknownVersion
+}
+
+/// <summary>Describes a missing project or exact version in the local catalog.</summary>
+public sealed class AutomationProjectCatalogException : Exception
+{
+    public AutomationProjectCatalogErrorCode Code { get; }
+    public string ProjectId { get; }
+    public string? Version { get; }
+
+    public AutomationProjectCatalogException(AutomationProjectCatalogErrorCode code, string projectId,
+        string? version, string message) : base(message)
+    {
+        Code = code;
+        ProjectId = projectId;
+        Version = version;
+    }
+}

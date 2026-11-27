@@ -10,6 +10,9 @@ namespace Pixel.Automation.Designer.ViewModels
             get;           
         }
 
+        string Name { get; set; }
+        bool CanCreateNewProject { get; }
+
         Task CreateNewProject();
     }
 }

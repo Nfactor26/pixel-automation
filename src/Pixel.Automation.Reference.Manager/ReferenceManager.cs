@@ -104,6 +104,8 @@ internal class ReferenceManager : IReferenceManager
     public void SetProjectReferences(ProjectReferences projectReferences)
     {
         this.projectReferences = Guard.Argument(projectReferences).NotNull();
+        this.controlReferences = new ControlReferences(this.projectReferences.ControlReferences);
+        this.prefabReferences = new PrefabReferences(this.projectReferences.PrefabReferences);
     }
 
     /// <inheritdoc/>

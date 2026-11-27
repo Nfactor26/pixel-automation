@@ -11,6 +11,18 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         /// </summary>
         AutomationProject CurrentProject { get; }
 
+        /// <summary>Version currently loaded in the editor.</summary>
+        VersionInfo CurrentVersion { get; }
+
+        /// <summary>Whether an open fixture or case has edits not yet persisted.</summary>
+        bool HasUnsavedChanges { get; }
+
+        /// <summary>Save open test definitions and the automation process.</summary>
+        Task SaveProjectAsync();
+
+        /// <summary>Reload persisted state for the current project version without switching editor tabs.</summary>
+        Task ReloadFromPersistedStateAsync();
+
         /// <summary>
         /// Load project from the current workspace
         /// </summary>

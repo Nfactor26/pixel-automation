@@ -1,125 +1,74 @@
-﻿using Dawn;
+using Dawn;
 using Pixel.Automation.Core;
-using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Editor.Core;
-using Pixel.Persistence.Services.Client.Interfaces;
+using Pixel.Automation.Projects;
 using Serilog;
 using System.Diagnostics;
-using System.IO;
 
 namespace Pixel.Automation.Designer.ViewModels
 {
     public class NewProjectViewModel : SmartScreen, INewProject
     {
         private readonly ILogger logger = Log.ForContext<NewProjectViewModel>();
-           
-        private readonly ISerializer serializer;
-        private readonly IProjectDataManager projectDataManager;
-        private readonly IApplicationFileSystem applicationFileSystem;
-        private List<AutomationProject> existingProjects = new List<AutomationProject>();
-
-        public AutomationProject NewProject { get; }
+        private readonly IAutomationProjectCreationService creationService;
+        public AutomationProject NewProject { get; private set; }
 
         public string Name
         {
             get => this.NewProject.Name;
             set
             {
-                value = value ?? string.Empty;
-                this.NewProject.Name = value;               
-                ValidateProjectName(value);
+                this.NewProject.Name = value ?? string.Empty;
+                ValidateProjectName(this.NewProject.Name);
                 NotifyOfPropertyChange(() => Name);
                 NotifyOfPropertyChange(() => CanCreateNewProject);
             }
         }
 
-        public NewProjectViewModel(ISerializer serializer, IProjectDataManager projectDataManager, IApplicationFileSystem applicationFileSystem)
-        {           
+        public NewProjectViewModel(IAutomationProjectCreationService creationService)
+        {
             this.DisplayName = "Create New Project";
-           
-            this.serializer = Guard.Argument(serializer, nameof(serializer)).NotNull().Value;
-            this.projectDataManager = Guard.Argument(projectDataManager, nameof(projectDataManager)).NotNull().Value;
-            this.applicationFileSystem = Guard.Argument(applicationFileSystem).NotNull().Value;
-
-            Version defaultVersion = new Version(1, 0, 0, 0);
+            this.creationService = Guard.Argument(creationService, nameof(creationService)).NotNull().Value;
             this.NewProject = new AutomationProject();
-            this.NewProject.AvailableVersions.Add(new VersionInfo(defaultVersion) { IsActive = true});
+            this.NewProject.AvailableVersions.Add(new VersionInfo(new Version(1, 0, 0, 0)) { IsActive = true });
+        }
 
-            this.existingProjects.AddRange(this.projectDataManager.GetAllProjects());
-        
-        }    
-
-        public  async Task CreateNewProject()
+        public async Task CreateNewProject()
         {
             using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(CreateNewProject), ActivityKind.Internal))
             {
+                activity?.SetTag("ProjectName", this.Name.Trim());
                 try
                 {
-                    this.NewProject.Name = this.NewProject.Name.Trim();
-                    this.NewProject.Namespace = $"{Constants.NamespacePrefix}.{this.NewProject.Name.Replace(' ', '.')}";
-
+                    if (!CanCreateNewProject)
+                        throw new InvalidOperationException(this.GetErrors(nameof(Name)).Cast<string>().FirstOrDefault()
+                            ?? "Project name is invalid or already in use.");
+                    this.NewProject = await creationService.CreateProjectAsync(this.Name);
                     activity?.SetTag("ProjectName", this.NewProject.Name);
                     activity?.SetTag("Namespace", this.NewProject.Namespace);
-
-                    //create a directory inside projects directory with name equal to newProject identifier
-                    string projectFolder = this.applicationFileSystem.GetAutomationProjectDirectory(this.NewProject);
-                    if (Directory.Exists(projectFolder))
-                    {
-                        throw new InvalidOperationException($"Project with name : {NewProject.Name} already exists");
-                    }
-                    Directory.CreateDirectory(projectFolder);
-
-                    await this.projectDataManager.AddProjectAsync(this.NewProject);
-
-                    //create and save the project file
-                    string projectFile = this.applicationFileSystem.GetAutomationProjectFile(this.NewProject);
-                    serializer.Serialize<AutomationProject>(projectFile, this.NewProject, null);
-
-                    logger.Information("Created new project : {0}", this.Name);
-
+                    activity?.SetTag("ProjectId", this.NewProject.ProjectId);
                     await this.TryCloseAsync(true);
                 }
-                catch (Exception ex)
+                catch (Exception exception)
                 {
-                    logger.Warning("There was an error while trying to create new project : {0}", this.NewProject.Name);
-                    logger.Error(ex.Message, ex);
-                    activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                    logger.Error(exception, "Could not create automation project {ProjectName}", this.NewProject.Name);
+                    activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
                     await this.TryCloseAsync(false);
                 }
-            }           
-        }
-
-        public bool CanCreateNewProject
-        {
-            get
-            {
-                return !this.HasErrors && !string.IsNullOrEmpty(this.Name) && !!IsNameAvailable(this.Name);
             }
-
         }
+
+        public bool CanCreateNewProject => !HasErrors && !string.IsNullOrEmpty(Name);
 
         public void ValidateProjectName(string projectName)
         {
             ClearErrors(nameof(Name));
             ValidateRequiredProperty(nameof(Name), projectName);
-            ValidatePattern("^([A-Za-z]|[_ ]){4,}$", nameof(Name), projectName, "Name must contain only alphabets or ' ' or '_' and should be atleast 4 characters in length.");
-            if(!IsNameAvailable(projectName))
-            {
-                this.AddOrAppendErrors(nameof(Name), "An application already exists with this name");
-            }
-            
+            var error = creationService.ValidateProjectName(projectName);
+            if (error != null) AddOrAppendErrors(nameof(Name), error);
         }
 
-        private bool IsNameAvailable(string projectName)
-        {
-            return !this.existingProjects.Any(a => a.Name.Equals(projectName));            
-        }
-
-        public async void Cancel()
-        {
-           await this.TryCloseAsync(false);
-        }
-
+        public async void Cancel() => await this.TryCloseAsync(false);
     }
 }

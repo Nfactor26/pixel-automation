@@ -125,6 +125,47 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels.Tests
             projectFileSystem.Received(1).GetTestDataSourceById(Arg.Is<string>("Code"));
         }
 
+        [Test]
+        public async Task RefreshFromDiskStagesChangesAndPreservesThePreviousViewWhenReadingFails()
+        {
+            var viewModel = new TestDataExplorerViewModel(serializer, projectManager, projectFileSystem, scriptEditorFactory,
+                windowManager, notificationManager, eventAggregator, typeBrowserFactory, dataManager);
+            await viewModel.OnProjectLoaded(projectManager, new ProjectLoadedEventArgs(string.Empty, string.Empty, null));
+            var previousSelection = viewModel.TestDataSourceCollection.Single();
+            viewModel.SelectedTestDataSource = previousSelection;
+
+            try
+            {
+                var updatedSource = new TestDataSource { DataSourceId = "Code2", Name = "Updated Code Source", DataSource = DataSource.Code };
+                projectFileSystem.GetTestDataSourceById("Code2").Returns(updatedSource);
+                var persistedReferences = new ProjectReferences();
+                persistedReferences.TestDataSources.Add(new KeyCollectionPair<string>("Group-New") { Collection = { "Code2" } });
+                var stagedSnapshot = await viewModel.StageReloadFromDiskAsync(persistedReferences);
+                viewModel.CommitReloadFromDisk(stagedSnapshot);
+                Assert.That(viewModel.SelectedGroup, Is.EqualTo("Group-New"));
+                Assert.That(viewModel.TestDataSourceCollection.Single().Name, Is.EqualTo("Updated Code Source"));
+                Assert.That(viewModel.SelectedTestDataSource, Is.Null);
+
+                var visibleSource = viewModel.TestDataSourceCollection.Single();
+                persistedReferences.TestDataSources.Clear();
+                persistedReferences.TestDataSources.Add(new KeyCollectionPair<string>("Group-New") { Collection = { "Broken" } });
+                var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await viewModel.StageReloadFromDiskAsync(persistedReferences));
+                Assert.That(failure!.Message, Does.Contain("Broken"));
+                Assert.That(viewModel.TestDataSourceCollection.Single(), Is.SameAs(visibleSource));
+                Assert.That(viewModel.SelectedGroup, Is.EqualTo("Group-New"));
+            }
+            finally
+            {
+                referenceManager.GetTestDataSources("Group-Code").Returns(new[] { "Code" });
+                projectFileSystem.GetTestDataSourceById("Code").Returns(new TestDataSource
+                {
+                    DataSourceId = "Code", DataSource = DataSource.Code, Name = "CodeDataSource",
+                    ScriptFile = "CodeDataSource.csx", MetaData = new DataSourceConfiguration { TargetTypeName = typeof(EmptyModel).Name }
+                });
+                projectFileSystem.GetTestDataSourceById("Code2").Returns((TestDataSource)null);
+            }
+        }
+
         [TestCase]
         public async Task ValidateThatCanCreateNewCodeDataSource()
         {
