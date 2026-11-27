@@ -1200,6 +1200,18 @@ namespace Pixel.Automation.TestExplorer.ViewModels
             NotifyOfPropertyChange(nameof(CanSaveAll));
         }
 
+        public async Task ApplyPersistedTestCaseChangesAsync(TestFixture fixture, IReadOnlyList<TestCase> testCases,
+            ProjectReferences references)
+        {
+            if (HasUnsavedChangesForFixture(fixture.FixtureId) || IsFixtureBeingEdited(fixture.FixtureId))
+                throw new InvalidOperationException($"Fixture '{fixture.FixtureId}' has an active or unsaved edit.");
+
+            await ApplyPersistedFixtureChangeAsync(fixture, deleted: false, references: references);
+            var fixtureViewModel = this.TestFixtures.First(candidate => candidate.FixtureId == fixture.FixtureId);
+            fixtureViewModel.ApplyPersistedCases(fixture, testCases);
+            CollectionViewSource.GetDefaultView(TestFixtures).Refresh();
+        }
+
         /// <summary>
         /// Save all open test fixtures and test cases locally.     
         /// </summary>

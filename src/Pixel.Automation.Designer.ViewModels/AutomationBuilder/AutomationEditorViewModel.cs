@@ -15,6 +15,7 @@ using Pixel.Automation.Projects;
 using Pixel.Scripting.Editor.Core.Contracts;
 using Serilog;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows;
 using IDropTarget = GongSolutions.Wpf.DragDrop.IDropTarget;
@@ -85,6 +86,11 @@ namespace Pixel.Automation.Designer.ViewModels
         public Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
             Pixel.Automation.Core.Models.ProjectReferences references) =>
             this.testExplorer.ApplyPersistedFixtureChangeAsync(fixture, deleted, references);
+
+        public Task ApplyPersistedTestCaseChangesAsync(Pixel.Automation.Core.TestData.TestFixture fixture,
+            IReadOnlyList<Pixel.Automation.Core.TestData.TestCase> testCases,
+            Pixel.Automation.Core.Models.ProjectReferences references) =>
+            this.testExplorer.ApplyPersistedTestCaseChangesAsync(fixture, testCases, references);
 
         public async Task DoLoad(AutomationProject project, VersionInfo versionToLoad = null)
         {

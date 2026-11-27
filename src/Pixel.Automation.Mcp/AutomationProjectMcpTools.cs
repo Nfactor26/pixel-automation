@@ -11,6 +11,8 @@ public sealed record AutomationProjectsResult(IReadOnlyList<AutomationProjectSum
 public sealed record AutomationControlReferencesResult(IReadOnlyList<AutomationProjectControlReference> Items);
 public sealed record AutomationTestFixturesResult(string ProjectId, string Version, string Revision,
     IReadOnlyList<AutomationProjectFixtureSummary> Items);
+public sealed record AutomationTestCasesResult(string ProjectId, string Version, string FixtureId, string Revision,
+    IReadOnlyList<AutomationProjectTestCaseSummary> Items);
 
 /// <summary>Read-only automation project discovery and exact-version tools.</summary>
 [McpServerToolType]
@@ -206,6 +208,52 @@ public sealed class AutomationProjectMcpTools
             RequireManagementService().DeleteTestFixtureAsync(projectId, ParseVersion(version, projectId), expectedRevision,
                 fixtureId, confirmDeleteOwnedTests, cancellationToken));
 
+    [McpServerTool(Name = "list_test_cases", UseStructuredContent = true),
+        Description("List test case definitions belonging to one fixture in an exact project version. Use the returned revision when creating a case.")]
+    public Task<CallToolResult> ListTestCases(string projectId, string version, string fixtureId,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_test_cases", projectId, async () =>
+        {
+            var result = await RequireManagementService().ListTestCasesAsync(projectId, ParseVersion(version, projectId), fixtureId, cancellationToken).ConfigureAwait(false);
+            return new AutomationTestCasesResult(result.ProjectId, result.Version, result.FixtureId, result.Revision, result.Items);
+        });
+
+    [McpServerTool(Name = "get_test_case", UseStructuredContent = true),
+        Description("Read one test case only when its ID belongs to the supplied fixture in the exact project version.")]
+    public Task<CallToolResult> GetTestCase(string projectId, string version, string fixtureId, string testCaseId,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("get_test_case", projectId, () => RequireManagementService().GetTestCaseAsync(projectId,
+            ParseVersion(version, projectId), fixtureId, testCaseId, cancellationToken));
+
+    [McpServerTool(Name = "create_test_case", UseStructuredContent = true),
+        Description("Create the standard empty case scaffold under one exact fixture. A data source is not required. Use the revision from list_test_cases or get_test_fixture; retry a partial create with its exact recoveryCaseId.")]
+    public Task<CallToolResult> CreateTestCase(string projectId, string version, string fixtureId, string expectedRevision,
+        string? displayName = null, string? description = null, int? order = null, bool? isMuted = null,
+        int? postDelay = null, int? delayFactor = null, Pixel.Automation.Core.Enums.Priority? priority = null,
+        Dictionary<string, string>? tags = null, string? recoveryCaseId = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("create_test_case", projectId, () => RequireManagementService().CreateTestCaseAsync(projectId,
+            ParseVersion(version, projectId), fixtureId, expectedRevision,
+            new AutomationProjectTestCaseCreateRequest(displayName, description, order, isMuted, postDelay, delayFactor, priority, tags, recoveryCaseId), cancellationToken));
+
+    [McpServerTool(Name = "update_test_case", UseStructuredContent = true),
+        Description("Update only supplied case metadata in one exact fixture. Use revision from get_test_case. Workflow, scripts, data-source assignment, usage records, identity, and parent are retained.")]
+    public Task<CallToolResult> UpdateTestCase(string projectId, string version, string fixtureId, string testCaseId,
+        [Description("Exact case revision returned by get_test_case.")] string expectedRevision,
+        string? displayName = null, string? description = null, int? order = null, bool? isMuted = null,
+        int? postDelay = null, int? delayFactor = null, Pixel.Automation.Core.Enums.Priority? priority = null,
+        Dictionary<string, string>? tags = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("update_test_case", projectId, () => RequireManagementService().UpdateTestCaseAsync(projectId,
+            ParseVersion(version, projectId), fixtureId, testCaseId, expectedRevision,
+            new AutomationProjectTestCaseUpdateRequest(displayName, description, order, isMuted, postDelay, delayFactor, priority, tags), cancellationToken));
+
+    [McpServerTool(Name = "delete_test_case", UseStructuredContent = true),
+        Description("Delete one case from its exact fixture. Use get_test_case revision. Retry a partial delete with recoveryCaseId set to the same testCaseId.")]
+    public Task<CallToolResult> DeleteTestCase(string projectId, string version, string fixtureId, string testCaseId,
+        [Description("Exact case revision returned by get_test_case, or currentRevision for a partial delete retry.")] string expectedRevision,
+        string? recoveryCaseId = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("delete_test_case", projectId, () => RequireManagementService().DeleteTestCaseAsync(projectId,
+            ParseVersion(version, projectId), fixtureId, testCaseId, expectedRevision, recoveryCaseId, cancellationToken));
+
     private async Task<CallToolResult> RunManagementAsync<T>(string toolName, string? targetId,
         Func<Task<T>> action) =>
         await toolRunner.RunAsync(toolName, targetId, async () =>
@@ -259,6 +307,14 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.FixturePartialFailure => "TestFixturePersistencePartialFailure",
         AutomationProjectManagementErrorCode.FixtureRecoveryNotFound => "TestFixtureRecoveryNotFound",
         AutomationProjectManagementErrorCode.FixtureRecoveryIdentityMismatch => "TestFixtureRecoveryIdentityMismatch",
+        AutomationProjectManagementErrorCode.UnknownTestCase => "UnknownTestCase",
+        AutomationProjectManagementErrorCode.InvalidTestCaseId => "InvalidTestCaseId",
+        AutomationProjectManagementErrorCode.InvalidTestCaseMetadata => "InvalidTestCaseMetadata",
+        AutomationProjectManagementErrorCode.DuplicateTestCaseName => "DuplicateTestCaseName",
+        AutomationProjectManagementErrorCode.UnsavedTestCaseConflict => "TestCaseUnsavedChangesConflict",
+        AutomationProjectManagementErrorCode.TestCasePartialFailure => "TestCasePersistencePartialFailure",
+        AutomationProjectManagementErrorCode.TestCaseRecoveryNotFound => "TestCaseRecoveryNotFound",
+        AutomationProjectManagementErrorCode.TestCaseRecoveryIdentityMismatch => "TestCaseRecoveryIdentityMismatch",
         _ => "InternalError"
     };
 

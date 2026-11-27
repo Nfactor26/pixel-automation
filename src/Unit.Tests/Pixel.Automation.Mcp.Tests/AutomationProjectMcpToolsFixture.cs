@@ -78,6 +78,19 @@ public sealed class AutomationProjectMcpToolsFixture
             Arg.Any<AutomationProjectFixtureUpdateRequest>(), Arg.Any<CancellationToken>()).Returns(fixtureDetail);
         managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-1",
             false, Arg.Any<CancellationToken>()).Returns(createdDetail);
+        var caseSummary = new AutomationProjectTestCaseSummary("case-1", "fixture-1", "Smoke case", null,
+            1, false, 19, 7, "Default", null, new Dictionary<string, string>());
+        var caseDetail = new AutomationProjectTestCaseDetail("open-project", "1.0", "fixture-1", "case-1",
+            "case-revision", "Smoke case", null, 1, false, 19, 7, "Default", null, new Dictionary<string, string>());
+        managementService.ListTestCasesAsync("open-project", new Version(1, 0), "fixture-1", Arg.Any<CancellationToken>())
+            .Returns(new AutomationProjectTestCaseList("open-project", "1.0", "fixture-1", "cases-revision", new[] { caseSummary }));
+        managementService.GetTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", Arg.Any<CancellationToken>()).Returns(caseDetail);
+        managementService.CreateTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "cases-revision",
+            Arg.Any<AutomationProjectTestCaseCreateRequest>(), Arg.Any<CancellationToken>()).Returns(caseDetail);
+        managementService.UpdateTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", "case-revision",
+            Arg.Any<AutomationProjectTestCaseUpdateRequest>(), Arg.Any<CancellationToken>()).Returns(caseDetail);
+        managementService.DeleteTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", "case-revision",
+            null, Arg.Any<CancellationToken>()).Returns(createdDetail);
         managementService.DeleteTestFixtureAsync("open-project", new Version(1, 0), "revision-open-1.0", "fixture-populated",
             false, Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
                 throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.FixtureDeletionConfirmationRequired,
@@ -115,6 +128,27 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_fixture"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_fixture"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_fixture"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_test_cases"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_test_case"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_case"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_case"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_case"));
+
+        var cases = await client.CallToolAsync("list_test_cases", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1" });
+        Assert.That(GetStructuredJson(cases).GetProperty("items")[0].GetProperty("testCaseId").GetString(), Is.EqualTo("case-1"));
+        var readCase = await client.CallToolAsync("get_test_case", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["testCaseId"] = "case-1" });
+        Assert.That(GetStructuredJson(readCase).GetProperty("revision").GetString(), Is.EqualTo("case-revision"));
+        var createdCase = await client.CallToolAsync("create_test_case", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["expectedRevision"] = "cases-revision", ["displayName"] = "Smoke case" });
+        Assert.That(GetStructuredJson(createdCase).GetProperty("testCaseId").GetString(), Is.EqualTo("case-1"));
+        var updatedCase = await client.CallToolAsync("update_test_case", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["testCaseId"] = "case-1", ["expectedRevision"] = "case-revision", ["isMuted"] = true });
+        Assert.That(GetStructuredJson(updatedCase).GetProperty("testCaseId").GetString(), Is.EqualTo("case-1"));
+        var deletedCase = await client.CallToolAsync("delete_test_case", new Dictionary<string, object?>
+        { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["testCaseId"] = "case-1", ["expectedRevision"] = "case-revision" });
+        Assert.That(deletedCase.IsError, Is.Not.True);
 
         var fixtures = await client.CallToolAsync("list_test_fixtures", new Dictionary<string, object?>
         {

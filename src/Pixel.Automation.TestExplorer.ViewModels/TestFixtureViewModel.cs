@@ -3,6 +3,7 @@ using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.TestData;
 using System.Collections.ObjectModel;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -244,6 +245,37 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         public bool HasTestCase(string testCaseId)
         {
             return this.TestFixture.TestCases.Contains(testCaseId);
+        }
+
+        /// <summary>Adopt one already-persisted fixture and its exact case membership.</summary>
+        public void ApplyPersistedCases(TestFixture fixture, IReadOnlyList<TestCase> testCases)
+        {
+            Guard.Argument(fixture, nameof(fixture)).NotNull();
+            Guard.Argument(testCases, nameof(testCases)).NotNull();
+            if (!string.Equals(fixture.FixtureId, this.FixtureId, System.StringComparison.Ordinal))
+                throw new System.ArgumentException("The persisted fixture ID does not match this view model.", nameof(fixture));
+
+            var persistedMembership = fixture.TestCases.ToArray();
+            this.TestFixture.TestCases.Clear();
+            this.TestFixture.TestCases.AddRange(persistedMembership);
+            var casesById = testCases.ToDictionary(testCase => testCase.TestCaseId, System.StringComparer.Ordinal);
+
+            foreach (var existing in this.Tests.ToArray())
+            {
+                if (!this.TestFixture.TestCases.Contains(existing.TestCaseId) || !casesById.TryGetValue(existing.TestCaseId, out var persisted))
+                {
+                    this.tests.Remove(existing);
+                    continue;
+                }
+                existing.WithTestCase(persisted);
+            }
+
+            foreach (var testCase in testCases)
+            {
+                if (this.TestFixture.TestCases.Contains(testCase.TestCaseId) &&
+                    !this.Tests.Any(existing => existing.TestCaseId == testCase.TestCaseId))
+                    this.tests.Add(new TestCaseViewModel(testCase));
+            }
         }
 
         /// <summary>

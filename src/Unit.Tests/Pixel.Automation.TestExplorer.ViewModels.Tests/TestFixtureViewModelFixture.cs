@@ -3,6 +3,7 @@ using NUnit.Framework;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.TestData;
+using System.Linq;
 
 namespace Pixel.Automation.TestExplorer.ViewModels.Tests
 {
@@ -76,6 +77,35 @@ namespace Pixel.Automation.TestExplorer.ViewModels.Tests
             Assert.That(testFixtureViewModel.Tags.Contains("priority"));
             Assert.That(testFixture.ScriptFile, Is.EqualTo("Script.csx"));
             Assert.That(testFixture.IsMuted);
+        }
+
+        [Test]
+        public void PersistedCaseRefreshAddsUpdatesAndRemovesOnlyFixtureMembers()
+        {
+            var fixture = new TestFixture { DisplayName = "Parent" };
+            var original = new TestCase { FixtureId = fixture.FixtureId, TestCaseId = "case-1", DisplayName = "Before" };
+            fixture.TestCases.Add(original.TestCaseId);
+            var viewModel = new TestFixtureViewModel(fixture);
+            viewModel.ApplyPersistedCases(fixture, new[] { original });
+            var originalViewModel = viewModel.Tests.Single();
+            originalViewModel.IsSelected = true;
+
+            var newCase = new TestCase { FixtureId = fixture.FixtureId, TestCaseId = "case-2", DisplayName = "New" };
+            var update = new TestCase { FixtureId = fixture.FixtureId, TestCaseId = "case-1", DisplayName = "After" };
+            var withNewCase = new TestFixture { FixtureId = fixture.FixtureId, DisplayName = "Parent" };
+            withNewCase.TestCases.AddRange(new[] { "case-1", "case-2" });
+            viewModel.ApplyPersistedCases(withNewCase, new[] { update, newCase });
+
+            Assert.That(viewModel.Tests, Has.Count.EqualTo(2));
+            Assert.That(viewModel.Tests.Single(test => test.TestCaseId == "case-1"), Is.SameAs(originalViewModel));
+            Assert.That(originalViewModel.DisplayName, Is.EqualTo("After"));
+            Assert.That(originalViewModel.IsSelected, Is.True);
+
+            var afterDelete = new TestFixture { FixtureId = fixture.FixtureId, DisplayName = "Parent" };
+            afterDelete.TestCases.Add("case-2");
+            viewModel.ApplyPersistedCases(afterDelete, new[] { newCase });
+            Assert.That(viewModel.TestFixture.TestCases, Is.EqualTo(new[] { "case-2" }));
+            Assert.That(viewModel.Tests.Select(test => test.TestCaseId), Is.EqualTo(new[] { "case-2" }));
         }
 
         /// <summary>

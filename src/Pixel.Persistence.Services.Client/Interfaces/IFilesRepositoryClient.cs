@@ -33,6 +33,9 @@ public interface IFilesRepositoryClient
     /// <returns></returns>
     Task<ProjectDataFile> DownProjectDataFile(string projectId, string projectVersion, string fileName);
 
+    /// <summary>Read one file, returning null only when that exact file is absent (HTTP 404).</summary>
+    Task<ProjectDataFile> DownProjectDataFileIfExists(string projectId, string projectVersion, string fileName);
+
     /// <summary>
     /// Download data files matching any of the specified tags for a given version of project
     /// </summary>

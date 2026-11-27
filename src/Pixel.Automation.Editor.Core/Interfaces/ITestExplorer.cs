@@ -15,6 +15,7 @@ namespace Pixel.Automation.Editor.Core.Interfaces
         bool IsFixtureBeingEdited(string fixtureId);
 
         Task ApplyPersistedFixtureChangeAsync(TestFixture fixture, bool deleted, ProjectReferences references);
+        Task ApplyPersistedTestCaseChangesAsync(TestFixture fixture, IReadOnlyList<TestCase> testCases, ProjectReferences references);
 
         Task RefreshFromDiskAsync();
 

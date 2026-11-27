@@ -50,6 +50,21 @@ public class TestsRepositoryClient : ITestsRepositoryClient
     }
 
     /// <inheritdoc/>
+    public async Task<TestCase> GetByIdIfExistsAsync(string projectId, string projectVersion, string testId)
+    {
+        Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();
+        Guard.Argument(projectVersion, nameof(projectVersion)).NotNull().NotEmpty();
+        Guard.Argument(testId, nameof(testId)).NotNull().NotEmpty();
+
+        var request = new RestRequest($"tests/{projectId}/{projectVersion}/id/{testId}");
+        var client = this.clientFactory.GetOrCreateClient();
+        var response = await client.ExecuteGetAsync(request).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccess();
+        return serializer.DeserializeContent<TestCase>(response.Content);
+    }
+
+    /// <inheritdoc/>
     public async Task<TestCase> GetByNameAsync(string projectId, string projectVersion, string displayName)
     {
         Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();

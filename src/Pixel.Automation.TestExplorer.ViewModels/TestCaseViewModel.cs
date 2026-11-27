@@ -278,6 +278,17 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         {
             Guard.Argument(testCase, nameof(TestCase)).NotNull();
             this.TestCase = testCase;
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(Description));
+            OnPropertyChanged(nameof(Order));
+            OnPropertyChanged(nameof(IsMuted));
+            OnPropertyChanged(nameof(PostDelay));
+            OnPropertyChanged(nameof(DelayFactor));
+            OnPropertyChanged(nameof(Priority));
+            OnPropertyChanged(nameof(TestDataId));
+            OnPropertyChanged(nameof(ScriptFile));
+            OnPropertyChanged(nameof(Tags));
+            OnPropertyChanged(nameof(TestCaseEntity));
         }
 
         /// <summary>

@@ -103,6 +103,11 @@ public interface IAutomationProjectManagementService
     Task<AutomationProjectVersionDetail> DeleteTestFixtureAsync(string projectId, Version version,
         string expectedRevision, string fixtureId, bool confirmDeleteOwnedTests,
         CancellationToken cancellationToken = default);
+    Task<AutomationProjectTestCaseList> ListTestCasesAsync(string projectId, Version version, string fixtureId, CancellationToken cancellationToken = default);
+    Task<AutomationProjectTestCaseDetail> GetTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, CancellationToken cancellationToken = default);
+    Task<AutomationProjectTestCaseDetail> CreateTestCaseAsync(string projectId, Version version, string fixtureId, string expectedRevision, AutomationProjectTestCaseCreateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectTestCaseDetail> UpdateTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, AutomationProjectTestCaseUpdateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectVersionDetail> DeleteTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, string? recoveryCaseId = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Optional editor reference collections; null retains the persisted collection.</summary>

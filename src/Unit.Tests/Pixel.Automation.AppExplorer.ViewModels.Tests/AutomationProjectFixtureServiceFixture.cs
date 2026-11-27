@@ -109,6 +109,244 @@ public sealed class AutomationProjectFixtureServiceFixture
     }
 
     [Test]
+    public async Task TestCaseCreationUpdateAndDeletePreserveIdentityWorkflowSourceAndEnforceParentRevision()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-case-service-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var harness = await CreateHarnessAsync(root);
+            var project = harness.Projects[0]; var version = project.LatestActiveVersion.Version;
+            var fixture = await harness.Service.CreateFixtureAsync(project.ProjectId, version,
+                await GetRevisionAsync(harness, project, version), new AutomationProjectFixtureCreateRequest("Case parent"));
+            var list = await harness.TestCaseService.ListCasesAsync(project.ProjectId, version, fixture.FixtureId);
+            var fixtureSnapshot = await harness.Service.GetFixtureAsync(project.ProjectId, version, fixture.FixtureId);
+            Assert.That(list.Revision, Is.EqualTo(fixtureSnapshot.Revision),
+                "The fixture revision is a valid create token for cases under that fixture.");
+            var created = await harness.TestCaseService.CreateCaseAsync(project.ProjectId, version, fixture.FixtureId,
+                list.Revision, new AutomationProjectTestCaseCreateRequest(DisplayName: "Smoke case"));
+            Assert.That(created.TestDataId, Is.Null, "A case can be created before a data source is assigned.");
+            var currentList = await harness.TestCaseService.ListCasesAsync(project.ProjectId, version, fixture.FixtureId);
+            var duplicate = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.CreateCaseAsync(project.ProjectId, version, fixture.FixtureId,
+                    currentList.Revision, new AutomationProjectTestCaseCreateRequest(DisplayName: "Smoke case")));
+            Assert.That(duplicate!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.DuplicateTestCaseName));
+
+            var secondFixture = await harness.Service.CreateFixtureAsync(project.ProjectId, version,
+                await GetRevisionAsync(harness, project, version), new AutomationProjectFixtureCreateRequest("Other parent"));
+            var wrongParent = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.GetCaseAsync(project.ProjectId, version, secondFixture.FixtureId, created.TestCaseId));
+            Assert.That(wrongParent!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.UnknownTestCase));
+            var otherVersion = new VersionInfo(new Version(2, 0)) { IsActive = false };
+            project.AvailableVersions.Add(otherVersion);
+            harness.Serializer.Serialize(Path.Combine(harness.Settings.AutomationDirectory, project.ProjectId, $"{project.ProjectId}.atm"), project);
+            var otherVersionDirectory = harness.FileSystem.GetAutomationProjectWorkingDirectory(project, otherVersion);
+            Directory.CreateDirectory(otherVersionDirectory);
+            harness.Serializer.Serialize(Path.Combine(otherVersionDirectory, Constants.ReferencesFileName), new ProjectReferences());
+            var crossVersion = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.GetCaseAsync(project.ProjectId, otherVersion.Version, fixture.FixtureId, created.TestCaseId));
+            Assert.That(crossVersion!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.UnknownFixture));
+
+            var directory = Path.Combine(harness.FileSystem.GetAutomationProjectWorkingDirectory(project, project.LatestActiveVersion),
+                Constants.TestCasesDirectory, fixture.FixtureId, created.TestCaseId);
+            Assert.That(File.Exists(Path.Combine(directory, $"{created.TestCaseId}.test")), Is.True);
+            Assert.That(File.Exists(Path.Combine(directory, $"{created.TestCaseId}.proc")), Is.True);
+            Assert.That(File.Exists(Path.Combine(directory, $"{created.TestCaseId}.csx")), Is.True);
+            var metadataPath = Path.Combine(directory, $"{created.TestCaseId}.test");
+            var saved = harness.Serializer.Deserialize<TestCase>(metadataPath);
+            saved.TestDataId = "retained-source";
+            saved.ControlsUsed.Add(new ControlUsage { ControlId = "case-control", Count = 3 });
+            saved.PrefabsUsed.Add(new PrefabUsage { PrefabId = "case-prefab", Count = 2 });
+            harness.Serializer.Serialize(metadataPath, saved);
+            var processPath = Path.Combine(directory, $"{created.TestCaseId}.proc");
+            var process = new Entity("workflow marker", "case-process");
+            harness.Serializer.Serialize(processPath, process);
+            var processBytes = await File.ReadAllBytesAsync(processPath);
+            await File.WriteAllTextAsync(Path.Combine(directory, $"{created.TestCaseId}.csx"), "// preserve script");
+
+            var readback = await harness.TestCaseService.GetCaseAsync(project.ProjectId, version, fixture.FixtureId, created.TestCaseId);
+            var updated = await harness.TestCaseService.UpdateCaseAsync(project.ProjectId, version, fixture.FixtureId,
+                created.TestCaseId, readback.Revision, new AutomationProjectTestCaseUpdateRequest(Description: "edited metadata"));
+            Assert.That(updated.Description, Is.EqualTo("edited metadata"));
+            var persistedCase = harness.Serializer.Deserialize<TestCase>(metadataPath);
+            Assert.That(persistedCase.TestDataId, Is.EqualTo("retained-source"));
+            Assert.That(persistedCase.ControlsUsed.Single().ControlId, Is.EqualTo("case-control"));
+            Assert.That(persistedCase.PrefabsUsed.Single().PrefabId, Is.EqualTo("case-prefab"));
+            Assert.That(await File.ReadAllBytesAsync(processPath), Is.EqualTo(processBytes));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(directory, $"{created.TestCaseId}.csx")), Is.EqualTo("// preserve script"));
+
+            var stale = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.DeleteCaseAsync(project.ProjectId, version, fixture.FixtureId,
+                    created.TestCaseId, readback.Revision));
+            Assert.That(stale!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.RevisionConflict));
+            var current = await harness.TestCaseService.GetCaseAsync(project.ProjectId, version, fixture.FixtureId, created.TestCaseId);
+            await harness.TestCaseService.DeleteCaseAsync(project.ProjectId, version, fixture.FixtureId,
+                created.TestCaseId, current.Revision);
+            var casesAfterDelete = await harness.TestCaseService.ListCasesAsync(project.ProjectId, version, fixture.FixtureId);
+            Assert.That(casesAfterDelete.Items, Is.Empty);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Test]
+    public async Task ClosedProjectCaseWriteDoesNotTouchAnotherDirtyEditor()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-case-closed-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var harness = await CreateHarnessAsync(root, projectCount: 2);
+            var target = harness.Projects[0]; var unrelated = harness.Projects[1];
+            var version = target.LatestActiveVersion.Version;
+            var fixture = await harness.Service.CreateFixtureAsync(target.ProjectId, version,
+                await GetRevisionAsync(harness, target, version), new AutomationProjectFixtureCreateRequest("Closed target"));
+            var caseList = await harness.TestCaseService.ListCasesAsync(target.ProjectId, version, fixture.FixtureId);
+            var dirtyEditor = Substitute.For<IAutomationEditor>();
+            dirtyEditor.CurrentProject.Returns(unrelated);
+            dirtyEditor.CurrentVersion.Returns(unrelated.LatestActiveVersion);
+            dirtyEditor.HasUnsavedChanges.Returns(true);
+            var management = CreateManagementService(harness, dirtyEditor);
+
+            var created = await management.CreateTestCaseAsync(target.ProjectId, version, fixture.FixtureId,
+                caseList.Revision, new AutomationProjectTestCaseCreateRequest("Background case"));
+
+            Assert.That(created.DisplayName, Is.EqualTo("Background case"));
+            Assert.That(dirtyEditor.HasUnsavedChanges, Is.True);
+            await dirtyEditor.DidNotReceive().SaveProjectAsync();
+            Assert.That((await harness.TestCaseService.ListCasesAsync(target.ProjectId, version, fixture.FixtureId)).Items,
+                Has.Count.EqualTo(1));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Test]
+    public async Task PartialCaseCreateRecoversByExactCaseIdAndRepairsFixtureMembership()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-case-recovery-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var harness = await CreateHarnessAsync(root);
+            var project = harness.Projects[0]; var version = project.LatestActiveVersion.Version;
+            var fixture = await harness.Service.CreateFixtureAsync(project.ProjectId, version,
+                await GetRevisionAsync(harness, project, version), new AutomationProjectFixtureCreateRequest("Recovery parent"));
+            var fixturePath = Path.Combine(harness.FileSystem.GetAutomationProjectWorkingDirectory(project, project.LatestActiveVersion),
+                Constants.TestCasesDirectory, fixture.FixtureId, $"{fixture.FixtureId}.fixture");
+            var assets = Substitute.For<IProjectAssetsDataManager>();
+            var factory = Substitute.For<IDataManagerFactory>();
+            factory.CreateProjectAssetsDataManager(Arg.Any<AutomationProject>(), Arg.Any<VersionInfo>(), Arg.Any<IProjectFileSystem>()).Returns(assets);
+            var remoteCases = new List<TestCase>();
+            assets.GetTestFixtureAsync(fixture.FixtureId).Returns(_ => Task.FromResult(harness.Serializer.Deserialize<TestFixture>(fixturePath)));
+            assets.GetTestCaseIfExistsAsync(Arg.Any<string>()).Returns(Task.FromResult<TestCase>(null!));
+            assets.EnsureTestCaseCreatedAsync(Arg.Any<TestCase>()).Returns(call =>
+            {
+                var testCase = call.Arg<TestCase>();
+                var directory = Path.Combine(Path.GetDirectoryName(fixturePath)!, testCase.TestCaseId);
+                Directory.CreateDirectory(directory);
+                testCase.ScriptFile = Path.GetRelativePath(harness.FileSystem.GetAutomationProjectWorkingDirectory(project,
+                    project.LatestActiveVersion), Path.Combine(directory, $"{testCase.TestCaseId}.csx")).Replace('\\', '/');
+                harness.Serializer.Serialize(Path.Combine(directory, $"{testCase.TestCaseId}.test"), testCase);
+                harness.Serializer.Serialize(Path.Combine(directory, $"{testCase.TestCaseId}.proc"),
+                    testCase.TestCaseEntity ?? new TestCaseEntity { Name = testCase.DisplayName, Tag = testCase.TestCaseId });
+                File.WriteAllText(Path.Combine(directory, $"{testCase.TestCaseId}.csx"), string.Empty);
+                if (!remoteCases.Any(existing => existing.TestCaseId == testCase.TestCaseId)) remoteCases.Add(testCase);
+                return Task.FromResult(testCase);
+            });
+            assets.AddTestCaseAsync(Arg.Any<TestCase>()).Returns(call =>
+            {
+                var testCase = call.Arg<TestCase>(); remoteCases.Add(testCase); return Task.FromResult(testCase);
+            });
+            var fixtureUpdateCount = 0;
+            assets.UpdateTestFixtureAsync(Arg.Any<TestFixture>()).Returns(call =>
+            {
+                fixtureUpdateCount++;
+                if (fixtureUpdateCount == 1) throw new IOException("simulated parent membership failure");
+                var updatedFixture = call.Arg<TestFixture>(); harness.Serializer.Serialize(fixturePath, updatedFixture);
+                return Task.FromResult(updatedFixture);
+            });
+            assets.UpdateTestCaseAsync(Arg.Any<TestCase>()).Returns(call => Task.FromResult(call.Arg<TestCase>()));
+            assets.SaveTestDataAsync(Arg.Any<TestCase>()).Returns(Task.CompletedTask);
+            var service = new AutomationProjectTestCaseService(harness.Catalog, harness.Persistence, factory,
+                harness.Serializer, harness.FileSystem, harness.Settings, harness.Coordinator);
+            var cases = await service.ListCasesAsync(project.ProjectId, version, fixture.FixtureId);
+            var partial = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await service.CreateCaseAsync(project.ProjectId, version, fixture.FixtureId, cases.Revision,
+                    new AutomationProjectTestCaseCreateRequest("Recover this case")));
+            Assert.That(partial!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.TestCasePartialFailure));
+            var caseId = remoteCases.Single().TestCaseId;
+            var recoveryRevision = (await service.ListCasesAsync(project.ProjectId, version, fixture.FixtureId)).Revision;
+
+            var recovered = await service.CreateCaseAsync(project.ProjectId, version, fixture.FixtureId, recoveryRevision,
+                new AutomationProjectTestCaseCreateRequest("Recover this case", RecoveryCaseId: caseId));
+
+            Assert.That(recovered.TestCaseId, Is.EqualTo(caseId));
+            Assert.That(fixtureUpdateCount, Is.EqualTo(2));
+            Assert.That(harness.Serializer.Deserialize<TestFixture>(fixturePath).TestCases, Is.EqualTo(new[] { caseId }));
+            var caseDirectory = Path.Combine(Path.GetDirectoryName(fixturePath)!, caseId);
+            Assert.That(File.Exists(Path.Combine(caseDirectory, $"{caseId}.test")), Is.True);
+            Assert.That(File.Exists(Path.Combine(caseDirectory, $"{caseId}.proc")), Is.True);
+            Assert.That(File.Exists(Path.Combine(caseDirectory, $"{caseId}.csx")), Is.True);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Test]
+    public async Task OnlineMissingAuthoritativeFixtureOrCaseDoesNotFallBackToStaleLocalMetadata()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-case-online-missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var harness = await CreateHarnessAsync(root);
+            var project = harness.Projects[0]; var versionInfo = project.LatestActiveVersion;
+            var version = versionInfo.Version;
+            var fixture = await harness.Service.CreateFixtureAsync(project.ProjectId, version,
+                await GetRevisionAsync(harness, project, version), new AutomationProjectFixtureCreateRequest("Cached fixture"));
+            var versionDirectory = harness.FileSystem.GetAutomationProjectWorkingDirectory(project, versionInfo);
+            var referencesPath = Path.Combine(versionDirectory, Constants.ReferencesFileName);
+            var references = harness.Serializer.Deserialize<ProjectReferences>(referencesPath);
+            harness.Settings.IsOfflineMode = false;
+            harness.ReferencesClient.GetProjectReferencesAsync(project.ProjectId, version.ToString()).Returns(references);
+
+            var missingFixture = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.ListCasesAsync(project.ProjectId, version, fixture.FixtureId));
+            Assert.That(missingFixture!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.UnknownFixture));
+
+            var remoteFixture = harness.Serializer.Deserialize<TestFixture>(Path.Combine(versionDirectory,
+                Constants.TestCasesDirectory, fixture.FixtureId, $"{fixture.FixtureId}.fixture"));
+            remoteFixture.TestCases.Add("deleted-case");
+            harness.FixturesClient.GetByIdIfExistsAsync(project.ProjectId, version.ToString(), fixture.FixtureId)
+                .Returns(Task.FromResult(remoteFixture));
+            var staleCasePath = Path.Combine(versionDirectory, Constants.TestCasesDirectory, fixture.FixtureId,
+                "deleted-case", "deleted-case.test");
+            Directory.CreateDirectory(Path.GetDirectoryName(staleCasePath)!);
+            harness.Serializer.Serialize(staleCasePath, new TestCase
+            {
+                FixtureId = fixture.FixtureId, TestCaseId = "deleted-case", DisplayName = "Stale local case"
+            });
+            harness.TestsClient.GetByIdIfExistsAsync(project.ProjectId, version.ToString(), "deleted-case")
+                .Returns(Task.FromResult<TestCase>(null!));
+
+            var missingCase = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+                await harness.TestCaseService.GetCaseAsync(project.ProjectId, version, fixture.FixtureId, "deleted-case"));
+            Assert.That(missingCase!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.UnknownTestCase));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Test]
     public async Task FixtureIdsAreScopedToProjectMembershipAndDeletionRequiresOwnedTestConfirmation()
     {
         var root = Path.Combine(Path.GetTempPath(), "pixel-fixture-delete-" + Guid.NewGuid().ToString("N"));
@@ -691,20 +929,27 @@ public sealed class AutomationProjectFixtureServiceFixture
         {
             projects.Add(await creationService.CreateProjectAsync(index == 0 ? "Fixture Project" : "Other Fixture Project"));
         }
+        var testsClient = Substitute.For<ITestsRepositoryClient>();
+        var assetsFactory = new DataManagerFactory(settings, fileSystem, serializer, projectFilesClient, fixturesClient,
+            testsClient, Substitute.For<ITestDataRepositoryClient>());
         var harness = new Harness(settings, fileSystem, serializer, persistence, referencesClient, projectFilesClient,
-            fixturesClient, referenceManagerFactory, new AutomationProjectCatalog(persistence),
+            fixturesClient, testsClient, assetsFactory, referenceManagerFactory, new AutomationProjectCatalog(persistence),
             new AutomationProjectWriteCoordinator(), projects);
         harness.Service = CreateFixtureService(harness);
+        harness.TestCaseService = CreateTestCaseService(harness);
         return harness;
     }
 
     private static IAutomationProjectFixtureService CreateFixtureService(Harness harness)
     {
-        var assetsFactory = new DataManagerFactory(harness.Settings, harness.FileSystem, harness.Serializer,
-            harness.ProjectFilesClient, harness.FixturesClient, Substitute.For<ITestsRepositoryClient>(),
-            Substitute.For<ITestDataRepositoryClient>());
-        return new AutomationProjectFixtureService(harness.Catalog, harness.Persistence, assetsFactory,
+        return new AutomationProjectFixtureService(harness.Catalog, harness.Persistence, harness.AssetsFactory,
             harness.ReferenceManagerFactory, harness.Serializer, harness.FileSystem, harness.Settings, harness.Coordinator);
+    }
+
+    private static IAutomationProjectTestCaseService CreateTestCaseService(Harness harness)
+    {
+        return new AutomationProjectTestCaseService(harness.Catalog, harness.Persistence, harness.AssetsFactory,
+            harness.Serializer, harness.FileSystem, harness.Settings, harness.Coordinator);
     }
 
     private static async Task<string> GetRevisionAsync(Harness harness, AutomationProject project, Version version) =>
@@ -719,7 +964,7 @@ public sealed class AutomationProjectFixtureServiceFixture
         platform.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
         return new DesignerAutomationProjectManagementService(harness.Catalog, registry,
             Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platform,
-            harness.Coordinator, Substitute.For<IAutomationProjectReferenceService>(), harness.Service);
+            harness.Coordinator, Substitute.For<IAutomationProjectReferenceService>(), harness.Service, harness.TestCaseService);
     }
 
     private sealed class Harness
@@ -727,6 +972,7 @@ public sealed class AutomationProjectFixtureServiceFixture
         public Harness(ApplicationSettings settings, ApplicationFileSystem fileSystem, JsonSerializer serializer,
             ProjectDataManager persistence, IReferencesRepositoryClient referencesClient,
             IProjectFilesRepositoryClient projectFilesClient, IFixturesRepositoryClient fixturesClient,
+            ITestsRepositoryClient testsClient, IDataManagerFactory assetsFactory,
             IReferenceManagerFactory referenceManagerFactory, AutomationProjectCatalog catalog,
             AutomationProjectWriteCoordinator coordinator, IReadOnlyList<AutomationProject> projects)
         {
@@ -737,6 +983,8 @@ public sealed class AutomationProjectFixtureServiceFixture
             ReferencesClient = referencesClient;
             ProjectFilesClient = projectFilesClient;
             FixturesClient = fixturesClient;
+            TestsClient = testsClient;
+            AssetsFactory = assetsFactory;
             ReferenceManagerFactory = referenceManagerFactory;
             Catalog = catalog;
             Coordinator = coordinator;
@@ -750,10 +998,13 @@ public sealed class AutomationProjectFixtureServiceFixture
         public IReferencesRepositoryClient ReferencesClient { get; }
         public IProjectFilesRepositoryClient ProjectFilesClient { get; }
         public IFixturesRepositoryClient FixturesClient { get; }
+        public ITestsRepositoryClient TestsClient { get; }
+        public IDataManagerFactory AssetsFactory { get; }
         public IReferenceManagerFactory ReferenceManagerFactory { get; }
         public AutomationProjectCatalog Catalog { get; }
         public AutomationProjectWriteCoordinator Coordinator { get; }
         public IReadOnlyList<AutomationProject> Projects { get; }
         public IAutomationProjectFixtureService Service { get; set; } = null!;
+        public IAutomationProjectTestCaseService TestCaseService { get; set; } = null!;
     }
 }

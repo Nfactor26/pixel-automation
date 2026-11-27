@@ -104,6 +104,21 @@ public abstract class FilesRepositoryClient : IFilesRepositoryClient
         return await client.GetAsync<ProjectDataFile>(restRequest);     
     }
 
+    /// <inheritdoc/>
+    public async Task<ProjectDataFile> DownProjectDataFileIfExists(string projectId, string projectVersion, string fileName)
+    {
+        Guard.Argument(projectId, nameof(projectId)).NotNull().NotEmpty();
+        Guard.Argument(projectVersion, nameof(projectVersion)).NotNull().NotEmpty();
+        Guard.Argument(fileName, nameof(fileName)).NotNull().NotEmpty();
+
+        var request = new RestRequest($"{baseUrl}/{projectId}/{projectVersion}/name/{fileName}");
+        var client = this.clientFactory.GetOrCreateClient();
+        var response = await client.ExecuteGetAsync<ProjectDataFile>(request).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccess();
+        return response.Data;
+    }
+
     /// <inheritdoc/>  
     public async Task AddProjectDataFile(ProjectDataFile file, string filePath)
     {

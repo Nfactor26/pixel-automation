@@ -16,6 +16,9 @@ public interface ITestsRepositoryClient
     /// <returns></returns>
     Task<TestCase> GetByIdAsync(string projectId, string projectVersion, string testId);
 
+    /// <summary>Read one case, returning null only when the exact ID is absent (HTTP 404).</summary>
+    Task<TestCase> GetByIdIfExistsAsync(string projectId, string projectVersion, string testId);
+
     /// <summary>
     /// Get TestCase by name for a given version of project
     /// </summary>

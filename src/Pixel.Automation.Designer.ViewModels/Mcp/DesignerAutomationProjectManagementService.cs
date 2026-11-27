@@ -23,11 +23,13 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IAutomationProjectWriteCoordinator writeCoordinator;
     private readonly IAutomationProjectReferenceService referenceService;
     private readonly IAutomationProjectFixtureService fixtureService;
+    private readonly IAutomationProjectTestCaseService? testCaseService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
         IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator,
-        IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService)
+        IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService,
+        IAutomationProjectTestCaseService? testCaseService = null)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -37,6 +39,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.writeCoordinator = writeCoordinator;
         this.referenceService = referenceService;
         this.fixtureService = fixtureService;
+        this.testCaseService = testCaseService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -136,6 +139,74 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         var warning = await RefreshFixtureInEditorAsync(projectId, version,
             new Pixel.Automation.Core.TestData.TestFixture { FixtureId = fixtureId }, deleted: true).ConfigureAwait(false);
         return deleted with { Warning = CombineWarnings(deleted.Warning, warning) };
+    }
+
+    public Task<AutomationProjectTestCaseList> ListTestCasesAsync(string projectId, Version version, string fixtureId,
+        CancellationToken cancellationToken = default) => (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.")).ListCasesAsync(projectId, version, fixtureId, cancellationToken);
+
+    public Task<AutomationProjectTestCaseDetail> GetTestCaseAsync(string projectId, Version version, string fixtureId,
+        string testCaseId, CancellationToken cancellationToken = default) => (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.")).GetCaseAsync(projectId, version,
+            fixtureId, testCaseId, cancellationToken);
+
+    public async Task<AutomationProjectTestCaseDetail> CreateTestCaseAsync(string projectId, Version version,
+        string fixtureId, string expectedRevision, AutomationProjectTestCaseCreateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var created = await (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.")).CreateCaseAsync(projectId, version, fixtureId, expectedRevision, request,
+            cancellationToken, () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureAfterCaseWriteAsync(projectId, version, fixtureId).ConfigureAwait(false);
+        return created with { Warning = CombineWarnings(created.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectTestCaseDetail> UpdateTestCaseAsync(string projectId, Version version,
+        string fixtureId, string testCaseId, string expectedRevision, AutomationProjectTestCaseUpdateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var updated = await (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.")).UpdateCaseAsync(projectId, version, fixtureId, testCaseId, expectedRevision,
+            request, cancellationToken, () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureAfterCaseWriteAsync(projectId, version, fixtureId).ConfigureAwait(false);
+        return updated with { Warning = CombineWarnings(updated.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectVersionDetail> DeleteTestCaseAsync(string projectId, Version version,
+        string fixtureId, string testCaseId, string expectedRevision, string? recoveryCaseId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var deleted = await (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.")).DeleteCaseAsync(projectId, version, fixtureId, testCaseId, expectedRevision,
+            recoveryCaseId, cancellationToken, () => EnsureFixtureCanChangeAsync(projectId, version, fixtureId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureAfterCaseWriteAsync(projectId, version, fixtureId).ConfigureAwait(false);
+        return deleted with { Warning = CombineWarnings(deleted.Warning, warning) };
+    }
+
+    private async Task<string?> RefreshFixtureAfterCaseWriteAsync(string projectId, Version version, string fixtureId)
+    {
+        try
+        {
+            var detail = await fixtureService.GetFixtureAsync(projectId, version, fixtureId).ConfigureAwait(false);
+            var fixture = ToTestFixture(detail);
+            var cases = await (testCaseService ?? throw new InvalidOperationException("Test case service is unavailable."))
+                .ListCaseModelsAsync(projectId, version, fixtureId).ConfigureAwait(false);
+            var references = await fixtureService.GetFixtureReferencesAsync(projectId, version).ConfigureAwait(false);
+            string? warning = null;
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (editor.HasUnsavedFixtureChanges(fixtureId) || editor.IsFixtureBeingEdited(fixtureId))
+                {
+                    warning = $"Case changes for fixture '{fixtureId}' were committed, but its open Designer view has an active or unsaved edit. Refresh was deferred.";
+                    logger.Warning("Test case change committed for {ProjectId} version {ProjectVersion} fixture {FixtureId}, but refresh was deferred due to an edit.", projectId, version, fixtureId);
+                    return;
+                }
+                await editor.ApplyPersistedTestCaseChangesAsync(fixture, cases, references);
+            });
+            return warning;
+        }
+        catch (Exception exception)
+        {
+            logger.Warning(exception, "Test case change committed for fixture {FixtureId} in {ProjectId} version {ProjectVersion}; fixture readback failed.", fixtureId, projectId, version);
+            return $"The case change was committed, but the fixture could not be read back for Designer refresh: {exception.Message}";
+        }
     }
 
     private async Task EnsureFixtureCanChangeAsync(string projectId, Version version, string fixtureId)

@@ -417,6 +417,19 @@ The revision in a successful create result is the project-reference token used b
 
 Online fixture writes compare the revision against the authoritative references snapshot read for the operation, then seed local membership updates from that same snapshot so unrelated references are retained. The persistence service does not expose conditional reference writes, so independent remote writers racing after the snapshot check cannot be excluded.
 
+## Test case definitions
+
+`list_test_cases` and `get_test_case` require `projectId`, exact `version`, and parent `fixtureId`; case-specific operations also require `testCaseId`. A case is readable or writable only when its ID is in that fixture's saved membership for that project version. Use the revision returned by `list_test_cases` or `get_test_fixture` with `create_test_case`, and the per-case revision returned by `get_test_case` with update or delete. Omitted metadata fields retain their values. New cases use Designer's defaults and empty workflow/script scaffold and do not require an assigned data source. Metadata updates preserve the case ID, parent, workflow, script, usage records, and data-source assignment. A partial create can be resumed with its exact `recoveryCaseId`; a partial delete can be resumed with the exact `recoveryCaseId` and `currentRevision` from the error. An open target fixture with pending edits rejects the write; only the exact matching open project version is refreshed, and a post-commit refresh failure is returned as a warning.
+
+For example, list a fixture's cases, then create a case using the returned `revision`:
+
+```json
+{"tool":"list_test_cases","arguments":{"projectId":"project-id","version":"1.0.0.0","fixtureId":"fixture-id"}}
+{"tool":"create_test_case","arguments":{"projectId":"project-id","version":"1.0.0.0","fixtureId":"fixture-id","expectedRevision":"<revision-from-list>","displayName":"Smoke case"}}
+```
+
+The server coordinates writes per project version and checks authoritative fixture membership plus the exact case metadata snapshot. The persistence service has no remote conditional-write API, so independent remote writers can still race after the check.
+
 ## Task 10 end-to-end verification (2026-11-25)
 
 The live pass used Designer in offline mode with a disposable inventory under `.builds/task10-offline-inventory` and an SDK MCP client over loopback. No fixture URL was requested. MCP discovery found the Playwright and Windows application types; creation returned Storefront `c4eb04d3-7299-4159-a273-5a0b6deff3b4` / Home `d995ef14-b2c8-4359-92d4-3ca35f10fb0e` and DesktopDemo `9bab2aea-1cfd-45e1-b0d8-50d5d2d45fc4` / Home `e8c2af4d-5d25-4b26-9a85-b58862a80ff4`. DesktopDemo was selected in Designer immediately before MCP created Storefront's Checkout screen and Submit control. MCP readback showed Checkout `7ce76e53-cfe0-4dc3-9faf-4c1054f8f6aa` owns Submit `acbb2526-cc0e-4f4a-91b5-f4a5681bd660` at version `1.0`; DesktopDemo Home owns Save `fd212e5a-5f40-4ad9-a41a-ce7c2343f502` at version `1.0`.

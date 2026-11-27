@@ -132,12 +132,20 @@ public interface ITestCaseManager
     /// <returns></returns>
     Task<TestCase> GetTestCaseAsync(string testCaseId);       
 
+    /// <summary>Read an exact case, returning null only when it is absent online or locally.</summary>
+    Task<TestCase> GetTestCaseIfExistsAsync(string testCaseId);
+
+    /// <summary>Read test cases currently owned by one fixture without modifying the local project cache.</summary>
+
     /// <summary>
     /// Add a new TestCase
     /// </summary>
     /// <param name="testCase"></param>
     /// <returns></returns>
     Task<TestCase> AddTestCaseAsync(TestCase testCase);
+
+    /// <summary>Ensure a case's initial metadata and process/script assets exist without overwriting committed content.</summary>
+    Task<TestCase> EnsureTestCaseCreatedAsync(TestCase testCase);
 
     /// <summary>
     /// Update an existing TestCase
@@ -190,6 +198,9 @@ public interface ITestFixtureManager
     /// <param name="fixtureId">Identifier of test fixture</param>
     /// <returns></returns>
     Task<TestFixture> GetTestFixtureAsync(string fixtureId);
+
+    /// <summary>Read an exact fixture, returning null only when it is absent.</summary>
+    Task<TestFixture> GetTestFixtureIfExistsAsync(string fixtureId);
 
     /// <summary>
     /// Add a new TestFixture

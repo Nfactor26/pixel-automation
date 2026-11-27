@@ -140,6 +140,15 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         return null;
     }
 
+    /// <inheritdoc/>
+    public async Task<TestFixture> GetTestFixtureIfExistsAsync(string fixtureId)
+    {
+        if (IsOnlineMode)
+            return await this.fixturesClient.GetByIdIfExistsAsync(automationProject.ProjectId, projectVersion.ToString(), fixtureId).ConfigureAwait(false);
+        var fixtureFile = Path.Combine(this.projectFileSystem.TestCaseRepository, fixtureId, $"{fixtureId}.fixture");
+        return File.Exists(fixtureFile) ? serializer.Deserialize<TestFixture>(fixtureFile) : null;
+    }
+
     /// <inheritdoc/>  
     public async Task<TestFixture> AddTestFixtureAsync(TestFixture testFixture)
     {
@@ -317,6 +326,18 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         return null;
     }
 
+    /// <inheritdoc/>
+    public async Task<TestCase> GetTestCaseIfExistsAsync(string testCaseId)
+    {
+        if (IsOnlineMode)
+            return await this.testsClient.GetByIdIfExistsAsync(automationProject.ProjectId, projectVersion.ToString(), testCaseId).ConfigureAwait(false);
+
+        var matching = Directory.Exists(this.projectFileSystem.TestCaseRepository)
+            ? Directory.EnumerateFiles(this.projectFileSystem.TestCaseRepository, $"{testCaseId}.test", SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+        return matching == null ? null : serializer.Deserialize<TestCase>(matching);
+    }
+
     /// <inheritdoc/>  
     public async Task<TestCase> AddTestCaseAsync(TestCase testCase)
     {
@@ -339,6 +360,76 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         return testCase;
     }
 
+    /// <inheritdoc/>
+    public async Task<TestCase> EnsureTestCaseCreatedAsync(TestCase testCase)
+    {
+        var files = this.projectFileSystem.GetTestCaseFiles(testCase);
+        TestCase remoteCase = null;
+        if (IsOnlineMode)
+        {
+            remoteCase = await this.testsClient.GetByIdIfExistsAsync(automationProject.ProjectId,
+                projectVersion.ToString(), testCase.TestCaseId).ConfigureAwait(false);
+            if (remoteCase != null)
+                EnsureCaseIdentity(remoteCase, testCase.TestCaseId, testCase.FixtureId);
+        }
+
+        var persistedCase = remoteCase;
+        if (persistedCase == null && File.Exists(files.TestFile))
+        {
+            persistedCase = serializer.Deserialize<TestCase>(files.TestFile);
+            EnsureCaseIdentity(persistedCase, testCase.TestCaseId, testCase.FixtureId);
+        }
+        if (persistedCase != null)
+        {
+            // Preserve any metadata that was committed before the interrupted create.
+            testCase = persistedCase;
+        }
+
+        if (string.IsNullOrWhiteSpace(testCase.ScriptFile))
+            testCase.ScriptFile = this.projectFileSystem.GetRelativePath(files.ScriptFile).Replace("\\", "/");
+        if (!File.Exists(files.ScriptFile))
+            this.projectFileSystem.CreateOrReplaceFile(files.TestDirectory, Path.GetFileName(files.ScriptFile), string.Empty);
+        if (!File.Exists(files.ProcessFile))
+        {
+            testCase.TestCaseEntity ??= new Pixel.Automation.Core.Components.TestCase.TestCaseEntity
+            {
+                Name = testCase.DisplayName,
+                Tag = testCase.TestCaseId
+            };
+            this.projectFileSystem.SaveToFile<Entity>(testCase.TestCaseEntity, files.TestDirectory, files.ProcessFile);
+        }
+        if (!File.Exists(files.TestFile))
+            this.projectFileSystem.SaveToFile<TestCase>(testCase, files.TestDirectory, files.TestFile);
+
+        if (IsOnlineMode)
+        {
+            // A local scaffold can survive a failed registration POST. The remote lookup
+            // is tracked separately so that local recovery metadata cannot suppress it.
+            if (remoteCase == null)
+                await this.testsClient.AddTestCaseAsync(automationProject.ProjectId, projectVersion.ToString(), testCase).ConfigureAwait(false);
+
+            if (await this.filesClient.DownProjectDataFileIfExists(automationProject.ProjectId, projectVersion.ToString(),
+                    Path.GetFileName(files.ProcessFile)).ConfigureAwait(false) == null)
+                await AddDataFileAsync(files.ProcessFile, testCase.TestCaseId).ConfigureAwait(false);
+            if (await this.filesClient.DownProjectDataFileIfExists(automationProject.ProjectId, projectVersion.ToString(),
+                    Path.GetFileName(files.ScriptFile)).ConfigureAwait(false) == null)
+                await AddDataFileAsync(files.ScriptFile, testCase.TestCaseId).ConfigureAwait(false);
+        }
+
+        return testCase;
+    }
+
+    private static void EnsureCaseIdentity(TestCase testCase, string expectedCaseId, string expectedFixtureId)
+    {
+        if (!string.Equals(testCase.TestCaseId, expectedCaseId, StringComparison.Ordinal) ||
+            !string.Equals(testCase.FixtureId, expectedFixtureId, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(
+                $"Recovered test case '{testCase.TestCaseId}' does not match expected case '{expectedCaseId}' " +
+                $"and fixture '{expectedFixtureId}'.");
+        }
+    }
+
     /// <inheritdoc/>  
     public async Task<TestCase> UpdateTestCaseAsync(TestCase testCase)
     {
@@ -357,10 +448,13 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
     {
         if (IsOnlineMode)
         {
-            await this.testsClient.DeleteTestCaseAsync(this.automationProject.ProjectId, this.projectVersion.ToString(), testCase.TestCaseId);
+            var existing = await this.testsClient.GetByIdIfExistsAsync(this.automationProject.ProjectId,
+                this.projectVersion.ToString(), testCase.TestCaseId).ConfigureAwait(false);
+            if (existing != null)
+                await this.testsClient.DeleteTestCaseAsync(this.automationProject.ProjectId, this.projectVersion.ToString(), testCase.TestCaseId);
         }
         var testCaseFiles = this.projectFileSystem.GetTestCaseFiles(testCase);
-        Directory.Delete(testCaseFiles.TestDirectory, true);
+        if (Directory.Exists(testCaseFiles.TestDirectory)) Directory.Delete(testCaseFiles.TestDirectory, true);
         logger.Information("Deleted test case : '{0}' from version : '{1}' of automation project : '{2}'.", testCase.DisplayName, projectVersion, automationProject.Name);
     }
 

@@ -19,6 +19,52 @@ namespace Pixel.Automation.TestExplorer.ViewModels.Tests;
 public sealed class TestExplorerReloadFixture
 {
     [Test]
+    public async Task PersistedCaseChangesRefreshTheLiveExplorerWithoutReopening()
+    {
+        var eventAggregator = Substitute.For<IEventAggregator>();
+        var windowManager = Substitute.For<IWindowManager>();
+        var notifications = Substitute.For<Notifications.Wpf.Core.INotificationManager>();
+        var platformProvider = Substitute.For<IPlatformProvider>();
+        var projectManager = Substitute.For<IAutomationProjectManager>();
+        var fileSystem = Substitute.For<IProjectFileSystem>();
+        var componentViewBuilder = Substitute.For<IComponentViewBuilder>();
+        var runner = Substitute.For<ITestRunner>();
+        var referenceManager = Substitute.For<Pixel.Automation.Reference.Manager.Contracts.IReferenceManager>();
+        projectManager.GetReferenceManager().Returns(referenceManager);
+
+        var viewModel = new TestExplorerViewModel(eventAggregator, projectManager, fileSystem, runner,
+            Substitute.For<IProjectAssetsDataManager>(), componentViewBuilder, windowManager, notifications,
+            platformProvider, new ApplicationSettings());
+        var fixture = new TestFixture { FixtureId = "fixture-live", DisplayName = "Parent" };
+        var existingCase = new TestCase { TestCaseId = "case-live", FixtureId = fixture.FixtureId, DisplayName = "Before" };
+        fixture.TestCases.Add(existingCase.TestCaseId);
+        var fixtureViewModel = new TestFixtureViewModel(fixture);
+        fixtureViewModel.ApplyPersistedCases(fixture, new[] { existingCase });
+        viewModel.TestFixtures.Add(fixtureViewModel);
+        var selectedCase = fixtureViewModel.Tests.Single();
+        selectedCase.IsSelected = true;
+
+        var updatedCase = new TestCase { TestCaseId = existingCase.TestCaseId, FixtureId = fixture.FixtureId, DisplayName = "After" };
+        var createdCase = new TestCase { TestCaseId = "case-new", FixtureId = fixture.FixtureId, DisplayName = "Created" };
+        var updatedFixture = new TestFixture { FixtureId = fixture.FixtureId, DisplayName = "Parent" };
+        updatedFixture.TestCases.AddRange(new[] { existingCase.TestCaseId, createdCase.TestCaseId });
+        var references = new ProjectReferences();
+        references.Fixtures.Add(fixture.FixtureId);
+
+        await viewModel.ApplyPersistedTestCaseChangesAsync(updatedFixture, new[] { updatedCase, createdCase }, references);
+        Assert.That(fixtureViewModel.Tests.Select(testCase => testCase.TestCaseId),
+            Is.EqualTo(new[] { "case-live", "case-new" }));
+        Assert.That(selectedCase.DisplayName, Is.EqualTo("After"));
+        Assert.That(selectedCase.IsSelected, Is.True);
+
+        var finalFixture = new TestFixture { FixtureId = fixture.FixtureId, DisplayName = "Parent" };
+        finalFixture.TestCases.Add(createdCase.TestCaseId);
+        await viewModel.ApplyPersistedTestCaseChangesAsync(finalFixture, new[] { createdCase }, references);
+        Assert.That(fixtureViewModel.Tests.Select(testCase => testCase.TestCaseId), Is.EqualTo(new[] { "case-new" }));
+        Assert.That(fixtureViewModel.TestFixture.TestCases, Is.EqualTo(new[] { "case-new" }));
+    }
+
+    [Test]
     public async Task RefreshStagesFixtureAndCaseReadsBeforeReplacingVisibleState()
     {
         var root = Path.Combine(Path.GetTempPath(), "pixel-test-explorer-reload-" + Guid.NewGuid().ToString("N"));

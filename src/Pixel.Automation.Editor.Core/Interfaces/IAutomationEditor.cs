@@ -1,5 +1,6 @@
 ﻿using Pixel.Automation.Core.Models;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace Pixel.Automation.Editor.Core.Interfaces
@@ -22,6 +23,10 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
             ProjectReferences references);
+
+        /// <summary>Refresh case membership and exact case view models for one persisted fixture.</summary>
+        Task ApplyPersistedTestCaseChangesAsync(Pixel.Automation.Core.TestData.TestFixture fixture,
+            IReadOnlyList<Pixel.Automation.Core.TestData.TestCase> testCases, ProjectReferences references);
 
         /// <summary>Save open test definitions and the automation process.</summary>
         Task SaveProjectAsync();

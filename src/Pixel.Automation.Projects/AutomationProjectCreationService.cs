@@ -261,5 +261,13 @@ public enum AutomationProjectManagementErrorCode
     UnsavedFixtureConflict,
     FixturePartialFailure,
     FixtureRecoveryNotFound,
-    FixtureRecoveryIdentityMismatch
+    FixtureRecoveryIdentityMismatch,
+    UnknownTestCase,
+    InvalidTestCaseId,
+    InvalidTestCaseMetadata,
+    DuplicateTestCaseName,
+    UnsavedTestCaseConflict,
+    TestCasePartialFailure,
+    TestCaseRecoveryNotFound,
+    TestCaseRecoveryIdentityMismatch
 }
