@@ -22,6 +22,7 @@ using Pixel.Automation.Reference.Manager.Contracts;
 using Pixel.Automation.Reference.Manager;
 using Pixel.Automation.Core.Controls;
 using Pixel.Automation.Core.Interfaces;
+using Pixel.Automation.Core.TestData;
 
 namespace Pixel.Automation.AppExplorer.ViewModels.Tests;
 
@@ -141,6 +142,42 @@ public sealed class AutomationProjectMcpManagementServiceFixture
         Assert.That(result.Warning, Does.Contain("reopen the project version"));
         await editor.DidNotReceive().ReloadFromPersistedStateAsync();
         await editor.DidNotReceive().SaveProjectAsync();
+    }
+
+    [Test]
+    public async Task ClosedDataSourceWriteLeavesAnotherDirtyEditorUntouched()
+    {
+        var project = CreateProject("closed-data-source-project");
+        var unrelatedProject = CreateProject("dirty-unrelated-project");
+        var dirtyEditor = CreateEditor(unrelatedProject, hasUnsavedChanges: true);
+        var registry = new DesignerAutomationProjectSessionRegistry();
+        registry.Attach(() => new[] { dirtyEditor });
+        var projectDataManager = Substitute.For<IProjectDataManager>();
+        projectDataManager.GetProjectById(project.ProjectId).Returns(project);
+        projectDataManager.GetProjectVersionRevision(project.ProjectId, project.LatestActiveVersion).Returns("revision");
+        var dataSourceService = Substitute.For<IAutomationProjectDataSourceService>();
+        var created = new AutomationProjectDataSourceDetail(project.ProjectId, "1.0.0.0", "next-revision",
+            "source-1", "Orders", "Group-1", DataSource.CsvFile, "Example.OrderRow", "TestData/source-1.csx",
+            "return Enumerable.Empty<Example.OrderRow>();", "orders.csv", "Id\n42", true, ',', false);
+        dataSourceService.CreateDataSourceAsync(project.ProjectId, project.LatestActiveVersion.Version, "revision",
+            Arg.Any<AutomationProjectDataSourceCreateRequest>(), Arg.Any<CancellationToken>()).Returns(created);
+        dataSourceService.GetProjectReferencesAsync(project.ProjectId, project.LatestActiveVersion.Version,
+            Arg.Any<CancellationToken>()).Returns(Task.FromResult(new ProjectReferences()));
+        var platformProvider = Substitute.For<IPlatformProvider>();
+        platformProvider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+        var service = new DesignerAutomationProjectManagementService(new AutomationProjectCatalog(projectDataManager),
+            registry, Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platformProvider,
+            new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>(), dataSourceService: dataSourceService);
+
+        var result = await service.CreateDataSourceAsync(project.ProjectId, project.LatestActiveVersion.Version,
+            "revision", new AutomationProjectDataSourceCreateRequest("Orders", DataSource.CsvFile, "Example.OrderRow"));
+
+        Assert.That(result.DataSourceId, Is.EqualTo("source-1"));
+        Assert.That(dirtyEditor.HasUnsavedChanges, Is.True);
+        await dirtyEditor.DidNotReceive().SaveProjectAsync();
+        await dirtyEditor.DidNotReceive().ReloadFromPersistedStateAsync();
+        Assert.That(registry.Find(unrelatedProject.ProjectId, unrelatedProject.LatestActiveVersion.Version), Is.SameAs(dirtyEditor));
     }
 
     [Test]

@@ -4,6 +4,7 @@ using NSubstitute;
 using NUnit.Framework;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core;
+using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Mcp;
 using Pixel.Automation.Projects;
 using Pixel.Persistence.Services.Client;
@@ -34,6 +35,12 @@ public sealed class AutomationProjectMcpToolsFixture
         projectDataManager.GetProjectVersionRevision("open-project", Arg.Any<VersionInfo>()).Returns("revision-open-1.0");
         var catalog = new AutomationProjectCatalog(projectDataManager);
         var managementService = Substitute.For<IAutomationProjectManagementService>();
+        var emptyDataSourceDetail = new AutomationProjectDataSourceDetail("open-project", "1.0", "empty-revision",
+            "empty-source", "Empty Data Source", "Default", DataSource.Code, "EmptyModel",
+            "TestData/empty-source.csx", "IEnumerable<EmptyModel> GetDataRows() { yield return new EmptyModel(); }",
+            null, null, false, null, true);
+        managementService.EnsureEmptyDataSourceAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>())
+            .Returns(emptyDataSourceDetail);
         var createdDetail = new AutomationProjectVersionDetail(
             new AutomationProjectSummary("created-project", "Created project",
                 new[] { new AutomationProjectVersionSummary("1.0.0.0", true, false) }, "1.0.0.0"),
@@ -151,6 +158,26 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_data_model_file"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("add_automation_data_model_files"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_automation_data_model_files"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_test_data_sources"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("ensure_test_data_source_empty"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_test_data_source"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_data_source"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_data_source"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("rename_test_data_source"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_data_source"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_test_data_source_groups"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_data_source_group"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("rename_test_data_source_group"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("move_test_data_source"));
+
+        var ensureEmpty = await client.CallToolAsync("ensure_test_data_source_empty", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "1.0"
+        });
+        Assert.That(ensureEmpty.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(ensureEmpty).GetProperty("dataSourceId").GetString(), Is.EqualTo("empty-source"));
+        await managementService.Received(1).EnsureEmptyDataSourceAsync("open-project", new Version(1, 0), Arg.Any<CancellationToken>());
 
         var modelList = await client.CallToolAsync("list_automation_data_model_files", new Dictionary<string, object?>
         { ["projectId"] = "open-project", ["version"] = "1.0" });

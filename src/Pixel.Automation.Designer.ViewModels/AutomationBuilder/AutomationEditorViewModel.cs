@@ -88,6 +88,18 @@ namespace Pixel.Automation.Designer.ViewModels
 
         public bool IsFixtureBeingEdited(string fixtureId) => this.testExplorer.IsFixtureBeingEdited(fixtureId);
 
+        public bool HasUnsavedDataSourceChanges(string dataSourceId) => this.testDataRepository.HasUnsavedChangesForSource(dataSourceId);
+
+        public bool IsDataSourceBeingEdited(string dataSourceId) => this.testDataRepository.IsSourceBeingEdited(dataSourceId);
+
+        public bool HasAnyUnsavedDataSourceChanges => this.testDataRepository.HasAnyUnsavedChanges;
+
+        public async Task RefreshDataSourcesAfterPersistedWriteAsync(ProjectReferences references)
+        {
+            this.projectManager.CommitPersistedProjectReferences(references);
+            await this.testDataRepository.RefreshFromDiskAsync(references);
+        }
+
         public Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
             Pixel.Automation.Core.Models.ProjectReferences references) =>
             this.testExplorer.ApplyPersistedFixtureChangeAsync(fixture, deleted, references);

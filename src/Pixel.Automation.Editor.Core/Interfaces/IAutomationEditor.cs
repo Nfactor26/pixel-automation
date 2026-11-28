@@ -22,6 +22,10 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         bool HasUnsavedFixtureChanges(string fixtureId);
         bool IsFixtureBeingEdited(string fixtureId);
+        bool HasUnsavedDataSourceChanges(string dataSourceId);
+        bool IsDataSourceBeingEdited(string dataSourceId);
+        bool HasAnyUnsavedDataSourceChanges { get; }
+        Task RefreshDataSourcesAfterPersistedWriteAsync(ProjectReferences references);
 
         Task ApplyPersistedFixtureChangeAsync(Pixel.Automation.Core.TestData.TestFixture fixture, bool deleted,
             ProjectReferences references);

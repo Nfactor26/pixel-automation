@@ -81,6 +81,9 @@ public interface IAutomationProjectDataModelService
         string recoveryId, CancellationToken cancellationToken = default, Func<Task>? validateBeforeWrite = null);
     Task<Type?> ResolveTypeAsync(string projectId, Version version, string typeName,
         CancellationToken cancellationToken = default);
+    /// <summary>Resolves against committed source and reference files while the caller holds the shared version coordinator.</summary>
+    Task<Type?> ResolveTypeWithinWriteAsync(string projectId, Version version, string typeName,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Stages, compiles, and persists C# data-model source for exact project versions.</summary>
@@ -272,7 +275,11 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
         }, cancellationToken);
 
     public Task<Type?> ResolveTypeAsync(string projectId, Version version, string typeName,
-        CancellationToken cancellationToken = default) => coordinator.ExecuteAsync(projectId, version, async () =>
+        CancellationToken cancellationToken = default) => coordinator.ExecuteAsync(projectId, version,
+            () => ResolveTypeWithinWriteAsync(projectId, version, typeName, cancellationToken), cancellationToken);
+
+    public async Task<Type?> ResolveTypeWithinWriteAsync(string projectId, Version version, string typeName,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
         var (project, versionInfo, fileSystem) = Resolve(projectId, version);
@@ -286,7 +293,7 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
         var assembly = GetOrCompile(project, versionInfo, sources, references.EditorReferences.GetCodeEditorReferences(), fingerprint, projectId).Assembly;
         return assembly.GetType(typeName, throwOnError: false, ignoreCase: false) ??
             assembly.GetTypes().FirstOrDefault(candidate => candidate.Name == typeName);
-    }, cancellationToken);
+    }
 
     private async Task<AutomationProjectDataModelWriteResult> WriteFilesAsync(string projectId, Version version,
         string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool add,

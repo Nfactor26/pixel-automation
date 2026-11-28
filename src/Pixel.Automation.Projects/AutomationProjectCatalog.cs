@@ -113,6 +113,17 @@ public interface IAutomationProjectManagementService
     Task<AutomationProjectDataModelWriteResult> AddDataModelFilesAsync(string projectId, Version version, string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataModelWriteResult> UpdateDataModelFilesAsync(string projectId, Version version, string expectedRevision, IReadOnlyList<AutomationProjectDataModelFile> files, bool allowBreakingChanges = false, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataModelWriteResult> ReconcileDataModelFilesAsync(string projectId, Version version, string recoveryId, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceList> ListDataSourcesAsync(string projectId, Version version, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> EnsureEmptyDataSourceAsync(string projectId, Version version, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> GetDataSourceAsync(string projectId, Version version, string dataSourceId, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> CreateDataSourceAsync(string projectId, Version version, string expectedRevision, AutomationProjectDataSourceCreateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> UpdateDataSourceAsync(string projectId, Version version, string dataSourceId, string expectedRevision, AutomationProjectDataSourceUpdateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> RenameDataSourceAsync(string projectId, Version version, string dataSourceId, string expectedRevision, string name, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDeleteResult> DeleteDataSourceAsync(string projectId, Version version, string dataSourceId, string expectedRevision, string? recoverySourceId = null, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceGroups> ListDataSourceGroupsAsync(string projectId, Version version, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceGroups> CreateDataSourceGroupAsync(string projectId, Version version, string expectedRevision, string groupName, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceGroups> RenameDataSourceGroupAsync(string projectId, Version version, string expectedRevision, string groupName, string newGroupName, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceGroups> MoveDataSourceAsync(string projectId, Version version, string expectedRevision, string dataSourceId, string targetGroup, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Optional editor reference collections; null retains the persisted collection.</summary>

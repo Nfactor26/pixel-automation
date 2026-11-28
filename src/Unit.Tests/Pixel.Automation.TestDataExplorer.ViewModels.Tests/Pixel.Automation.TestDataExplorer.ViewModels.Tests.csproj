@@ -20,6 +20,7 @@
 
 	<ItemGroup>
 	  <ProjectReference Include="..\..\Pixel.Automation.TestDataExplorer.ViewModels\Pixel.Automation.TestDataExplorer.ViewModels.csproj" />
+	  <ProjectReference Include="..\..\Pixel.Automation.Projects\Pixel.Automation.Projects.csproj" />
 	</ItemGroup>
 
 </Project>

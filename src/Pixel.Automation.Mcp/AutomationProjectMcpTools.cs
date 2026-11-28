@@ -1,6 +1,7 @@
 #nullable enable
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Projects;
 using System.ComponentModel;
 
@@ -256,6 +257,91 @@ public sealed class AutomationProjectMcpTools
         RunManagementAsync("delete_test_case", projectId, () => RequireManagementService().DeleteTestCaseAsync(projectId,
             ParseVersion(version, projectId), fixtureId, testCaseId, expectedRevision, recoveryCaseId, cancellationToken));
 
+    [McpServerTool(Name = "list_test_data_sources", UseStructuredContent = true),
+        Description("List coded and CSV data sources in one exact project version and return the revision required for writes. Reads never create the standard Empty Data Source.")]
+    public Task<CallToolResult> ListTestDataSources(string projectId, string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_test_data_sources", projectId, () => RequireManagementService().ListDataSourcesAsync(
+            projectId, ParseVersion(version, projectId), cancellationToken));
+
+    [McpServerTool(Name = "ensure_test_data_source_empty", UseStructuredContent = true),
+        Description("Ensure the exact project version has its standard one-row EmptyModel data source and return that source. This explicit action may create the source; it never returns an unrelated custom source and does not execute scripts or workflows.")]
+    public Task<CallToolResult> EnsureTestDataSourceEmpty(string projectId, string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("ensure_test_data_source_empty", projectId, () =>
+            RequireManagementService().EnsureEmptyDataSourceAsync(projectId, ParseVersion(version, projectId), cancellationToken));
+
+    [McpServerTool(Name = "get_test_data_source", UseStructuredContent = true),
+        Description("Read one coded or CSV data source only when its ID belongs to the exact project ID and version.")]
+    public Task<CallToolResult> GetTestDataSource(string projectId, string version, string dataSourceId,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("get_test_data_source", projectId, () => RequireManagementService().GetDataSourceAsync(
+            projectId, ParseVersion(version, projectId), dataSourceId, cancellationToken));
+
+    [McpServerTool(Name = "create_test_data_source", UseStructuredContent = true),
+        Description("Create a coded or CSV data source using a concrete type from this project's saved data model. CSV assets are project-scoped file names. Use the revision from list_test_data_sources; retry a reported partial create with its exact recoverySourceId and currentRevision. This operation does not execute source code.")]
+    public Task<CallToolResult> CreateTestDataSource(string projectId, string version, string expectedRevision,
+        string name, DataSource dataSource, string targetTypeName, string? groupName = null,
+        string? csvFileName = null, string? csvContent = null, bool? hasHeader = null, char? delimiter = null,
+        string? scriptContent = null, string? recoverySourceId = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("create_test_data_source", projectId, () => RequireManagementService().CreateDataSourceAsync(
+            projectId, ParseVersion(version, projectId), expectedRevision,
+            new AutomationProjectDataSourceCreateRequest(name, dataSource, targetTypeName, groupName, csvFileName,
+                csvContent, hasHeader, delimiter, scriptContent, recoverySourceId), cancellationToken));
+
+    [McpServerTool(Name = "update_test_data_source", UseStructuredContent = true),
+        Description("Update supplied target-type, script, or CSV settings/assets for one exact data source. Source ID, kind, group membership, and case assignments are preserved. Use the latest source-list revision. This operation does not execute source code.")]
+    public Task<CallToolResult> UpdateTestDataSource(string projectId, string version, string dataSourceId,
+        string expectedRevision, string? targetTypeName = null, string? csvFileName = null,
+        string? csvContent = null, bool? hasHeader = null, char? delimiter = null, string? scriptContent = null,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("update_test_data_source", projectId, () => RequireManagementService().UpdateDataSourceAsync(
+            projectId, ParseVersion(version, projectId), dataSourceId, expectedRevision,
+            new AutomationProjectDataSourceUpdateRequest(targetTypeName, csvFileName, csvContent, hasHeader,
+                delimiter, scriptContent), cancellationToken));
+
+    [McpServerTool(Name = "rename_test_data_source", UseStructuredContent = true),
+        Description("Rename one exact project-version data source while preserving its ID, configuration, files, group, and assignments.")]
+    public Task<CallToolResult> RenameTestDataSource(string projectId, string version, string dataSourceId,
+        string expectedRevision, string name, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("rename_test_data_source", projectId, () => RequireManagementService().RenameDataSourceAsync(
+            projectId, ParseVersion(version, projectId), dataSourceId, expectedRevision, name, cancellationToken));
+
+    [McpServerTool(Name = "delete_test_data_source", UseStructuredContent = true),
+        Description("Delete an unassigned data source in one exact project version. The operation rejects deletion when saved test cases still reference the source and reports those case IDs. If a partial delete is reported, retry the same dataSourceId with recoverySourceId set to that exact ID and the returned currentRevision.")]
+    public Task<CallToolResult> DeleteTestDataSource(string projectId, string version, string dataSourceId,
+        string expectedRevision, string? recoverySourceId = null, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("delete_test_data_source", projectId, () => RequireManagementService().DeleteDataSourceAsync(
+            projectId, ParseVersion(version, projectId), dataSourceId, expectedRevision, recoverySourceId, cancellationToken));
+
+    [McpServerTool(Name = "list_test_data_source_groups", UseStructuredContent = true),
+        Description("List data-source groups and their member sources in one exact project version.")]
+    public Task<CallToolResult> ListTestDataSourceGroups(string projectId, string version,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("list_test_data_source_groups", projectId, () => RequireManagementService().ListDataSourceGroupsAsync(
+            projectId, ParseVersion(version, projectId), cancellationToken));
+
+    [McpServerTool(Name = "create_test_data_source_group", UseStructuredContent = true),
+        Description("Create a group in one exact project version. Use the revision from list_test_data_source_groups.")]
+    public Task<CallToolResult> CreateTestDataSourceGroup(string projectId, string version, string expectedRevision,
+        string groupName, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("create_test_data_source_group", projectId, () => RequireManagementService().CreateDataSourceGroupAsync(
+            projectId, ParseVersion(version, projectId), expectedRevision, groupName, cancellationToken));
+
+    [McpServerTool(Name = "rename_test_data_source_group", UseStructuredContent = true),
+        Description("Rename a group in one exact project version without changing its source memberships.")]
+    public Task<CallToolResult> RenameTestDataSourceGroup(string projectId, string version, string expectedRevision,
+        string groupName, string newGroupName, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("rename_test_data_source_group", projectId, () => RequireManagementService().RenameDataSourceGroupAsync(
+            projectId, ParseVersion(version, projectId), expectedRevision, groupName, newGroupName, cancellationToken));
+
+    [McpServerTool(Name = "move_test_data_source", UseStructuredContent = true),
+        Description("Move a data source between existing groups in one exact project version without changing its ID, files, settings, or case assignments.")]
+    public Task<CallToolResult> MoveTestDataSource(string projectId, string version, string expectedRevision,
+        string dataSourceId, string targetGroup, CancellationToken cancellationToken = default) =>
+        RunManagementAsync("move_test_data_source", projectId, () => RequireManagementService().MoveDataSourceAsync(
+            projectId, ParseVersion(version, projectId), expectedRevision, dataSourceId, targetGroup, cancellationToken));
+
     [McpServerTool(Name = "list_automation_data_model_files", UseStructuredContent = true),
         Description("List top-level C# data-model files for one exact project version and return their write revision.")]
     public Task<CallToolResult> ListAutomationDataModelFiles(string projectId, string version,
@@ -376,6 +462,20 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.DataModelReconciliationRequired => "DataModelReconciliationRequired",
         AutomationProjectManagementErrorCode.DataModelRecoveryStateInvalid => "DataModelRecoveryStateInvalid",
         AutomationProjectManagementErrorCode.DataModelRecoveryNotFound => "DataModelRecoveryNotFound",
+        AutomationProjectManagementErrorCode.UnknownDataSource => "UnknownTestDataSource",
+        AutomationProjectManagementErrorCode.InvalidDataSource => "InvalidTestDataSource",
+        AutomationProjectManagementErrorCode.DuplicateDataSourceName => "DuplicateTestDataSourceName",
+        AutomationProjectManagementErrorCode.DataSourceAssigned => "TestDataSourceAssigned",
+        AutomationProjectManagementErrorCode.UnknownDataSourceGroup => "UnknownTestDataSourceGroup",
+        AutomationProjectManagementErrorCode.DuplicateDataSourceGroup => "DuplicateTestDataSourceGroup",
+        AutomationProjectManagementErrorCode.InvalidDataSourceGroup => "InvalidTestDataSourceGroup",
+        AutomationProjectManagementErrorCode.DataSourcePartialFailure => "TestDataSourcePersistencePartialFailure",
+        AutomationProjectManagementErrorCode.DataSourceRecoveryNotFound => "TestDataSourceRecoveryNotFound",
+        AutomationProjectManagementErrorCode.DataSourceRecoveryRequired => "TestDataSourceRecoveryRequired",
+        AutomationProjectManagementErrorCode.DataSourceRecoveryIdentityMismatch => "TestDataSourceRecoveryIdentityMismatch",
+        AutomationProjectManagementErrorCode.UnknownDataSourceTargetType => "UnknownTestDataSourceTargetType",
+        AutomationProjectManagementErrorCode.InvalidDataSourceTargetType => "InvalidTestDataSourceTargetType",
+        AutomationProjectManagementErrorCode.UnsavedDataSourceConflict => "TestDataSourceUnsavedChangesConflict",
         _ => "InternalError"
     };
 

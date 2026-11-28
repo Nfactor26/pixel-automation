@@ -12,8 +12,12 @@ namespace Pixel.Automation.Editor.Core.Interfaces
     public interface ITestDataRepository
     {
         Task RefreshFromDiskAsync();
+        Task RefreshFromDiskAsync(ProjectReferences references);
         Task<TestDataExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null);
         void CommitReloadFromDisk(TestDataExplorerReloadSnapshot snapshot);
+        bool HasUnsavedChangesForSource(string dataSourceId);
+        bool IsSourceBeingEdited(string dataSourceId);
+        bool HasAnyUnsavedChanges { get; }
         /// <summary>
         /// Show the wizard for creating a coded test data source
         /// </summary>

@@ -8,6 +8,7 @@ using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.Editor.Notifications;
+using Pixel.Automation.Projects;
 using Pixel.Automation.Reference.Manager.Contracts;
 using Pixel.Persistence.Services.Client.Interfaces;
 using Pixel.Scripting.Editor.Core.Contracts;
@@ -123,6 +124,55 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels.Tests
             Assert.That(testDataRepositoryViewModel.TestDataSourceCollection.Count, Is.EqualTo(1));        
             referenceManager.Received(2).GetTestDataSources(Arg.Is<string>("Group-Code"));
             projectFileSystem.Received(1).GetTestDataSourceById(Arg.Is<string>("Code"));
+        }
+
+        [Test]
+        public async Task OpeningAnEmptyProjectUsesTheSharedIdempotentScaffoldAndDoesNotCreateADuplicate()
+        {
+            var openedReferences = new ProjectReferences();
+            openedReferences.TestDataSources.Add(new KeyCollectionPair<string>("Default"));
+            var openedReferenceManager = Substitute.For<IReferenceManager>();
+            openedReferenceManager.GetTestDataSourceGroups().Returns(_ => openedReferences.TestDataSources.Select(group => group.GroupName).ToArray());
+            openedReferenceManager.GetTestDataSources(Arg.Any<string>()).Returns(call =>
+                openedReferences.TestDataSources[call.ArgAt<string>(0)].Collection);
+            openedReferenceManager.When(manager => manager.SetProjectReferences(Arg.Any<ProjectReferences>()))
+                .Do(call => openedReferences = call.Arg<ProjectReferences>());
+            projectManager.GetReferenceManager().Returns(openedReferenceManager);
+
+            var emptySource = new TestDataSource
+            {
+                DataSourceId = "shared-empty-source",
+                Name = "Empty Data Source",
+                ScriptFile = "TestData/shared-empty-source.csx",
+                DataSource = DataSource.Code,
+                MetaData = new DataSourceConfiguration { TargetTypeName = "EmptyModel" }
+            };
+            projectFileSystem.GetTestDataSourceById(emptySource.DataSourceId).Returns(emptySource);
+            var version = new VersionInfo(new Version(1, 0));
+            var committedReferences = new ProjectReferences();
+            committedReferences.TestDataSources.Add(new KeyCollectionPair<string>("Default")
+            {
+                Collection = { emptySource.DataSourceId }
+            });
+            var service = Substitute.For<IAutomationProjectDataSourceService>();
+            service.EnsureEmptyDataSourceAsync("empty-project", version.Version, Arg.Any<CancellationToken>())
+                .Returns(new AutomationProjectDataSourceDetail("empty-project", "1.0", "revision",
+                    emptySource.DataSourceId, emptySource.Name, "Default", DataSource.Code, "EmptyModel",
+                    emptySource.ScriptFile, "yield return new EmptyModel();", null, null, false, null, true));
+            service.GetProjectReferencesAsync("empty-project", version.Version, Arg.Any<CancellationToken>())
+                .Returns(committedReferences);
+
+            var viewModel = new TestDataExplorerViewModel(serializer, projectManager, projectFileSystem,
+                scriptEditorFactory, windowManager, notificationManager, eventAggregator, typeBrowserFactory,
+                dataManager, service);
+            await viewModel.OnProjectLoaded(projectManager,
+                new ProjectLoadedEventArgs("Empty project", "empty-project", version));
+
+            await service.Received(1).EnsureEmptyDataSourceAsync("empty-project", version.Version, Arg.Any<CancellationToken>());
+            await service.Received(1).GetProjectReferencesAsync("empty-project", version.Version, Arg.Any<CancellationToken>());
+            await dataManager.DidNotReceive().AddTestDataSourceAsync(Arg.Any<string>(), Arg.Any<TestDataSource>());
+            Assert.That(viewModel.TestDataSourceCollection.Single().DataSourceId, Is.EqualTo(emptySource.DataSourceId));
+            projectManager.GetReferenceManager().Returns(referenceManager);
         }
 
         [Test]

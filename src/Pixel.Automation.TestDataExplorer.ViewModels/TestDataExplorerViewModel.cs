@@ -9,6 +9,7 @@ using Pixel.Automation.Editor.Core;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.Editor.Notifications;
+using Pixel.Automation.Projects;
 using Pixel.Persistence.Services.Client.Interfaces;
 using Pixel.Scripting.Editor.Core.Contracts;
 using Serilog;
@@ -43,8 +44,10 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
         private readonly INotificationManager notificationManager;
         private readonly IEventAggregator eventAggregator;
         private readonly ITestDataManager testDataManager;
+        private readonly IAutomationProjectDataSourceService projectDataSourceService;
 
         private Dictionary<string, List<TestDataSource>> CachedCollection = new Dictionary<string, List<TestDataSource>>();
+        private readonly HashSet<string> editingDataSourceIds = new(StringComparer.Ordinal);
 
         /// <summary>
         /// Collection of TestDataSource available for the associated automation project
@@ -78,7 +81,7 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
         /// <param name="typeBrowserFactory"></param>
         public TestDataExplorerViewModel(ISerializer serializer, IAutomationProjectManager projectManager, IProjectFileSystem projectFileSystem, IScriptEditorFactory scriptEditorFactory,
             IWindowManager windowManager, INotificationManager notificationManager, IEventAggregator eventAggregator, IArgumentTypeBrowserFactory typeBrowserFactory,
-            IProjectAssetsDataManager projectAssetsDataManager)
+            IProjectAssetsDataManager projectAssetsDataManager, IAutomationProjectDataSourceService projectDataSourceService = null)
         {
             this.serializer = Guard.Argument(serializer, nameof(serializer)).NotNull().Value;
             this.projectManager = Guard.Argument(projectManager, nameof(projectManager)).NotNull().Value;
@@ -89,6 +92,7 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
             this.typeBrowserFactory = Guard.Argument(typeBrowserFactory, nameof(typeBrowserFactory)).NotNull().Value;
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value;
             this.testDataManager = Guard.Argument(projectAssetsDataManager, nameof(projectAssetsDataManager)).NotNull().Value;           
+            this.projectDataSourceService = projectDataSourceService;
             this.eventAggregator.SubscribeOnPublishedThread(this);
             CreateCollectionView();
             this.projectManager.ProjectLoaded += OnProjectLoaded;
@@ -98,6 +102,14 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
         {
             await DownloadDataSourcesAsync();
             var referenceManager = this.projectManager.GetReferenceManager();
+            if (this.projectDataSourceService != null &&
+                !referenceManager.GetTestDataSourceGroups().Any(group => referenceManager.GetTestDataSources(group).Any()))
+            {
+                await this.projectDataSourceService.EnsureEmptyDataSourceAsync(e.ProjectId, e.ProjectVersion.Version);
+                var references = await this.projectDataSourceService.GetProjectReferencesAsync(e.ProjectId, e.ProjectVersion.Version);
+                referenceManager.SetProjectReferences(references);
+                await DownloadDataSourcesAsync();
+            }
             this.Groups.AddRange(referenceManager.GetTestDataSourceGroups());
             //Create an empty data source if no data source exist in any of the groups
             if (!referenceManager.GetTestDataSourceGroups().Any(t => referenceManager.GetTestDataSources(t).Count() > 0))
@@ -113,6 +125,19 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
             var snapshot = await StageReloadFromDiskAsync();
             CommitReloadFromDisk(snapshot);
         }
+
+        public async Task RefreshFromDiskAsync(ProjectReferences references)
+        {
+            var snapshot = await StageReloadFromDiskAsync(references);
+            CommitReloadFromDisk(snapshot);
+        }
+
+        public bool HasUnsavedChangesForSource(string dataSourceId) => IsSourceBeingEdited(dataSourceId) ||
+            (CanEdit && string.Equals(SelectedTestDataSource?.DataSourceId, dataSourceId, StringComparison.Ordinal));
+
+        public bool IsSourceBeingEdited(string dataSourceId) => editingDataSourceIds.Contains(dataSourceId);
+
+        public bool HasAnyUnsavedChanges => editingDataSourceIds.Count > 0 || CanEdit;
 
         public async Task<TestDataExplorerReloadSnapshot> StageReloadFromDiskAsync(ProjectReferences references = null)
         {
@@ -532,11 +557,12 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
         ///<inheritdoc/>
         public async Task EditDataSource(TestDataSource testDataSource)
         {
+            Guard.Argument(testDataSource, nameof(testDataSource)).NotNull();
+            editingDataSourceIds.Add(testDataSource.DataSourceId);
             using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(EditDataSource), ActivityKind.Internal))
             {
                 try
                 {
-                    Guard.Argument(testDataSource, nameof(testDataSource)).NotNull();
                     switch (testDataSource.DataSource)
                     {
                         case DataSource.Code:
@@ -553,6 +579,10 @@ namespace Pixel.Automation.TestDataExplorer.ViewModels
                     logger.Error(ex, "There was an error while trying to edit data source :'{0}'", testDataSource?.Name);
                     activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
                     await notificationManager.ShowErrorNotificationAsync(ex);
+                }
+                finally
+                {
+                    editingDataSourceIds.Remove(testDataSource.DataSourceId);
                 }
             }
         }

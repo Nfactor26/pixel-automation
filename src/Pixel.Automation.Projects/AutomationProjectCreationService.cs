@@ -282,5 +282,19 @@ public enum AutomationProjectManagementErrorCode
     PublishedVersionNotEditable,
     DataModelReconciliationRequired,
     DataModelRecoveryStateInvalid,
-    DataModelRecoveryNotFound
+    DataModelRecoveryNotFound,
+    UnknownDataSource,
+    InvalidDataSource,
+    DuplicateDataSourceName,
+    DataSourceAssigned,
+    UnknownDataSourceGroup,
+    DuplicateDataSourceGroup,
+    InvalidDataSourceGroup,
+    DataSourcePartialFailure,
+    DataSourceRecoveryNotFound,
+    DataSourceRecoveryRequired,
+    DataSourceRecoveryIdentityMismatch,
+    UnknownDataSourceTargetType,
+    InvalidDataSourceTargetType,
+    UnsavedDataSourceConflict
 }

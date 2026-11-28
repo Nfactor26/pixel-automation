@@ -25,13 +25,15 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IAutomationProjectFixtureService fixtureService;
     private readonly IAutomationProjectTestCaseService? testCaseService;
     private readonly IAutomationProjectDataModelService? dataModelService;
+    private readonly IAutomationProjectDataSourceService? dataSourceService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
         IHome home, IPlatformProvider platformProvider, IAutomationProjectWriteCoordinator writeCoordinator,
         IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService,
         IAutomationProjectTestCaseService? testCaseService = null,
-        IAutomationProjectDataModelService? dataModelService = null)
+        IAutomationProjectDataModelService? dataModelService = null,
+        IAutomationProjectDataSourceService? dataSourceService = null)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -43,6 +45,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.fixtureService = fixtureService;
         this.testCaseService = testCaseService;
         this.dataModelService = dataModelService;
+        this.dataSourceService = dataSourceService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -217,6 +220,159 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
             cancellationToken, () => EnsureDataModelCanChangeAsync(projectId, version)).ConfigureAwait(false);
         var warning = await RefreshDataModelAfterWriteAsync(projectId, version).ConfigureAwait(false);
         return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public Task<AutomationProjectDataSourceList> ListDataSourcesAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default) => RequireDataSourceService().ListDataSourcesAsync(projectId, version, cancellationToken);
+
+    public async Task<AutomationProjectDataSourceDetail> EnsureEmptyDataSourceAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await RequireDataSourceService().EnsureEmptyDataSourceAsync(projectId, version, cancellationToken)
+            .ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, result.DataSourceId, cancellationToken)
+            .ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public Task<AutomationProjectDataSourceDetail> GetDataSourceAsync(string projectId, Version version,
+        string dataSourceId, CancellationToken cancellationToken = default) =>
+        RequireDataSourceService().GetDataSourceAsync(projectId, version, dataSourceId, cancellationToken);
+
+    public async Task<AutomationProjectDataSourceDetail> CreateDataSourceAsync(string projectId, Version version,
+        string expectedRevision, AutomationProjectDataSourceCreateRequest request, CancellationToken cancellationToken = default)
+    {
+        var result = await RequireDataSourceService().CreateDataSourceAsync(projectId, version, expectedRevision, request,
+            cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, result.DataSourceId, cancellationToken).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectDataSourceDetail> UpdateDataSourceAsync(string projectId, Version version,
+        string dataSourceId, string expectedRevision, AutomationProjectDataSourceUpdateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureDataSourceCanChangeAsync(projectId, version, dataSourceId).ConfigureAwait(false);
+        var result = await RequireDataSourceService().UpdateDataSourceAsync(projectId, version, dataSourceId,
+            expectedRevision, request, cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, dataSourceId, cancellationToken).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectDataSourceDetail> RenameDataSourceAsync(string projectId, Version version,
+        string dataSourceId, string expectedRevision, string name, CancellationToken cancellationToken = default)
+    {
+        await EnsureDataSourceCanChangeAsync(projectId, version, dataSourceId).ConfigureAwait(false);
+        var result = await RequireDataSourceService().RenameDataSourceAsync(projectId, version, dataSourceId,
+            expectedRevision, name, cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, dataSourceId, cancellationToken).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public async Task<AutomationProjectDataSourceDeleteResult> DeleteDataSourceAsync(string projectId, Version version,
+        string dataSourceId, string expectedRevision, string? recoverySourceId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureDataSourceCanChangeAsync(projectId, version, dataSourceId).ConfigureAwait(false);
+        var result = await RequireDataSourceService().DeleteDataSourceAsync(projectId, version, dataSourceId,
+            expectedRevision, recoverySourceId, cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, dataSourceId, cancellationToken).ConfigureAwait(false);
+        return result with { Warning = CombineWarnings(result.Warning, warning) };
+    }
+
+    public Task<AutomationProjectDataSourceGroups> ListDataSourceGroupsAsync(string projectId, Version version,
+        CancellationToken cancellationToken = default) => RequireDataSourceService().ListGroupsAsync(projectId, version, cancellationToken);
+
+    public Task<AutomationProjectDataSourceGroups> CreateDataSourceGroupAsync(string projectId, Version version,
+        string expectedRevision, string groupName, CancellationToken cancellationToken = default) =>
+        MutateDataSourceGroupsAsync(projectId, version, () => RequireDataSourceService().CreateGroupAsync(projectId,
+            version, expectedRevision, groupName, cancellationToken), cancellationToken);
+
+    public Task<AutomationProjectDataSourceGroups> RenameDataSourceGroupAsync(string projectId, Version version,
+        string expectedRevision, string groupName, string newGroupName, CancellationToken cancellationToken = default) =>
+        MutateDataSourceGroupsAsync(projectId, version, () => RequireDataSourceService().RenameGroupAsync(projectId,
+            version, expectedRevision, groupName, newGroupName, cancellationToken), cancellationToken);
+
+    public async Task<AutomationProjectDataSourceGroups> MoveDataSourceAsync(string projectId, Version version,
+        string expectedRevision, string dataSourceId, string targetGroup, CancellationToken cancellationToken = default)
+    {
+        await EnsureDataSourceCanChangeAsync(projectId, version, dataSourceId).ConfigureAwait(false);
+        var result = await RequireDataSourceService().MoveDataSourceAsync(projectId, version, expectedRevision,
+            dataSourceId, targetGroup, cancellationToken).ConfigureAwait(false);
+        var warning = await RefreshDataSourcesAfterWriteAsync(projectId, version, dataSourceId, cancellationToken).ConfigureAwait(false);
+        return warning == null ? result : result with { Warning = warning };
+    }
+
+    private IAutomationProjectDataSourceService RequireDataSourceService() => dataSourceService ??
+        throw new InvalidOperationException("Data-source service is unavailable.");
+
+    private async Task EnsureDataSourceCanChangeAsync(string projectId, Version version, string dataSourceId)
+    {
+        AutomationProjectManagementException? conflict = null;
+        await platformProvider.OnUIThreadAsync(() =>
+        {
+            var editor = sessionLookup.Find(projectId, version);
+            if (editor != null && (editor.HasUnsavedDataSourceChanges(dataSourceId) || editor.IsDataSourceBeingEdited(dataSourceId)))
+                conflict = new AutomationProjectManagementException(AutomationProjectManagementErrorCode.UnsavedDataSourceConflict,
+                    $"Data source '{dataSourceId}' is open for editing or has unsaved changes.", projectId, entityId: dataSourceId);
+            return Task.CompletedTask;
+        });
+        if (conflict != null) throw conflict;
+    }
+
+    private async Task<string?> RefreshDataSourcesAfterWriteAsync(string projectId, Version version, string dataSourceId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var references = await RequireDataSourceService().GetProjectReferencesAsync(projectId, version, cancellationToken).ConfigureAwait(false);
+            string? warning = null;
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (editor.HasUnsavedChanges || editor.HasAnyUnsavedDataSourceChanges)
+                {
+                    warning = $"The data-source change was committed, but project version '{version}' has pending edits. Designer refresh was deferred; save those edits and reopen or refresh the version.";
+                    return;
+                }
+                await editor.RefreshDataSourcesAfterPersistedWriteAsync(references);
+            });
+            return warning;
+        }
+        catch (Exception exception)
+        {
+            logger.Warning(exception, "Data-source write committed for {ProjectId} version {ProjectVersion} source {DataSourceId}, but Designer refresh failed",
+                projectId, version, dataSourceId);
+            return $"The data-source change was committed, but Designer refresh failed: {exception.Message}";
+        }
+    }
+
+    private async Task<AutomationProjectDataSourceGroups> MutateDataSourceGroupsAsync(string projectId, Version version,
+        Func<Task<AutomationProjectDataSourceGroups>> mutation, CancellationToken cancellationToken)
+    {
+        var result = await mutation().ConfigureAwait(false);
+        try
+        {
+            var references = await RequireDataSourceService().GetProjectReferencesAsync(projectId, version, cancellationToken).ConfigureAwait(false);
+            string? warning = null;
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (editor.HasUnsavedChanges || editor.HasAnyUnsavedDataSourceChanges)
+                {
+                    warning = "The group change was committed, but Designer refresh was deferred because the exact open version has pending edits.";
+                    return;
+                }
+                await editor.RefreshDataSourcesAfterPersistedWriteAsync(references);
+            });
+            return warning == null ? result : result with { Warning = warning };
+        }
+        catch (Exception exception)
+        {
+            return result with { Warning = $"The group change was committed, but Designer refresh failed: {exception.Message}" };
+        }
     }
 
     private IAutomationProjectDataModelService RequireDataModelService() => dataModelService ??
