@@ -45,6 +45,8 @@ public interface IAutomationProjectDataSourceService
 {
     Task<AutomationProjectDataSourceList> ListDataSourcesAsync(string projectId, Version version, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataSourceDetail> GetDataSourceAsync(string projectId, Version version, string dataSourceId, CancellationToken cancellationToken = default);
+    Task<AutomationProjectDataSourceDetail> GetAssignableDataSourceAsync(string projectId, Version version,
+        string dataSourceId, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataSourceDetail> CreateDataSourceAsync(string projectId, Version version, string expectedRevision, AutomationProjectDataSourceCreateRequest request, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataSourceDetail> UpdateDataSourceAsync(string projectId, Version version, string dataSourceId, string expectedRevision, AutomationProjectDataSourceUpdateRequest request, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataSourceDetail> RenameDataSourceAsync(string projectId, Version version, string dataSourceId, string expectedRevision, string name, CancellationToken cancellationToken = default);
@@ -114,6 +116,24 @@ public sealed class AutomationProjectDataSourceService : IAutomationProjectDataS
     {
         ValidateId(dataSourceId, projectId);
         var (project, versionInfo) = Resolve(projectId, version);
+        var snapshot = await ReadSnapshotAsync(project, versionInfo, cancellationToken).ConfigureAwait(false);
+        if (!snapshot.Sources.TryGetValue(dataSourceId, out var source))
+            throw Failure(AutomationProjectManagementErrorCode.UnknownDataSource,
+                $"Data source '{dataSourceId}' is not a member of project '{projectId}' version '{version}'.", projectId, dataSourceId);
+        return ToDetail(project, versionInfo, snapshot, source, null);
+    }
+
+    public async Task<AutomationProjectDataSourceDetail> GetAssignableDataSourceAsync(string projectId, Version version,
+        string dataSourceId, CancellationToken cancellationToken = default)
+    {
+        ValidateId(dataSourceId, projectId);
+        var (project, versionInfo) = Resolve(projectId, version);
+        if (File.Exists(CreateMarkerPath(project, versionInfo, dataSourceId)))
+            throw Failure(AutomationProjectManagementErrorCode.DataSourceRecoveryRequired,
+                $"Data source '{dataSourceId}' has a pending create and must be recovered before assignment.", projectId, dataSourceId);
+        if (File.Exists(DeleteMarkerPath(project, versionInfo, dataSourceId)))
+            throw Failure(AutomationProjectManagementErrorCode.DataSourceRecoveryRequired,
+                $"Data source '{dataSourceId}' has a pending delete and cannot be assigned.", projectId, dataSourceId);
         var snapshot = await ReadSnapshotAsync(project, versionInfo, cancellationToken).ConfigureAwait(false);
         if (!snapshot.Sources.TryGetValue(dataSourceId, out var source))
             throw Failure(AutomationProjectManagementErrorCode.UnknownDataSource,

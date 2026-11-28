@@ -3,18 +3,89 @@ using NUnit.Framework;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Models;
+using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.RunTime.Serialization;
 using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Interfaces;
 using Pixel.Persistence.Services.Client.Models;
 using RestSharp;
 using System.Net;
+using System.Net.Http;
 
 namespace Pixel.Persistence.Services.Client.Tests;
 
 [TestFixture]
 public sealed class TestCaseOptionalLookupFixture
 {
+    [Test]
+    public async Task RejectedOnlineDataSourceAssignmentPreservesCanonicalCaseBytes()
+    {
+        var setup = CreateAssignmentPersistenceFixture("rejected-assignment");
+        try
+        {
+            var original = new TestCase
+            {
+                TestCaseId = "case-assignment",
+                FixtureId = "fixture-parent",
+                DisplayName = "Case",
+                TestDataId = "old-source"
+            };
+            setup.Serializer.Serialize(setup.CaseFile, original);
+            var originalBytes = await File.ReadAllBytesAsync(setup.CaseFile);
+            setup.TestsRepository.UpdateTestCaseAsync(setup.Project.ProjectId, setup.Version.ToString(), Arg.Any<TestCase>())
+                .Returns<Task<TestCase>>(_ => throw new HttpRequestException("remote rejected assignment", null, HttpStatusCode.Conflict));
+            setup.Manager.Initialize(setup.Project, setup.Version);
+            original.TestDataId = "new-source";
+
+            var failure = await Assert.ThrowsAsync<TestCaseDataSourceAssignmentException>(async () =>
+                await setup.Manager.AssignTestCaseDataSourceAsync(original));
+
+            Assert.That(failure!.RemoteCommitUncertain, Is.False);
+            Assert.That(await File.ReadAllBytesAsync(setup.CaseFile), Is.EqualTo(originalBytes));
+            Assert.That(setup.Serializer.Deserialize<TestCase>(setup.CaseFile).TestDataId, Is.EqualTo("old-source"));
+            await setup.TestsRepository.Received(1).UpdateTestCaseAsync(setup.Project.ProjectId,
+                setup.Version.ToString(), Arg.Is<TestCase>(testCase => testCase.TestDataId == "new-source"));
+        }
+        finally
+        {
+            if (Directory.Exists(setup.Root)) Directory.Delete(setup.Root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task SuccessfulRemoteAssignmentReportsLocalCachePublicationFailureAsCommitted()
+    {
+        var setup = CreateAssignmentPersistenceFixture("postcommit-assignment");
+        try
+        {
+            var original = new TestCase
+            {
+                TestCaseId = "case-assignment",
+                FixtureId = "fixture-parent",
+                DisplayName = "Case",
+                TestDataId = "old-source"
+            };
+            setup.Serializer.Serialize(setup.CaseFile, original);
+            var originalBytes = await File.ReadAllBytesAsync(setup.CaseFile);
+            setup.TestsRepository.UpdateTestCaseAsync(setup.Project.ProjectId, setup.Version.ToString(), Arg.Any<TestCase>())
+                .Returns(call => Task.FromResult(call.Arg<TestCase>()));
+            setup.Manager.Initialize(setup.Project, setup.Version);
+            File.SetAttributes(setup.CaseFile, FileAttributes.ReadOnly);
+            original.TestDataId = "new-source";
+
+            var result = await setup.Manager.AssignTestCaseDataSourceAsync(original);
+
+            Assert.That(result.RemoteCommitted, Is.True);
+            Assert.That(result.Warning, Does.Contain("remote assignment committed"));
+            Assert.That(await File.ReadAllBytesAsync(setup.CaseFile), Is.EqualTo(originalBytes));
+        }
+        finally
+        {
+            if (File.Exists(setup.CaseFile)) File.SetAttributes(setup.CaseFile, FileAttributes.Normal);
+            if (Directory.Exists(setup.Root)) Directory.Delete(setup.Root, recursive: true);
+        }
+    }
+
     [Test]
     public async Task ScaffoldRecoveryRegistersLocallySavedCaseWhenFirstOnlineRegistrationFails()
     {
@@ -114,6 +185,28 @@ public sealed class TestCaseOptionalLookupFixture
         var factory = Substitute.For<IRestClientFactory>();
         factory.GetOrCreateClient().Returns(restClient);
         return new TestsRepositoryClient(factory, new JsonSerializer());
+    }
+
+    private static (string Root, JsonSerializer Serializer, AutomationProject Project, VersionInfo Version,
+        string CaseFile, TestAndFixtureAndTestDataManager Manager, ITestsRepositoryClient TestsRepository)
+        CreateAssignmentPersistenceFixture(string name)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pixel-" + name + "-" + Guid.NewGuid().ToString("N"));
+        var settings = new ApplicationSettings { AutomationDirectory = root, IsOfflineMode = false };
+        var serializer = new JsonSerializer();
+        var project = new AutomationProject { ProjectId = "project-assignment", Name = "Assignment project" };
+        var version = new VersionInfo(new Version(1, 0));
+        project.AvailableVersions.Add(version);
+        var projectFileSystem = new ProjectFileSystem(serializer, settings);
+        projectFileSystem.Initialize(project, version);
+        var testsRepository = Substitute.For<ITestsRepositoryClient>();
+        var manager = new TestAndFixtureAndTestDataManager(serializer,
+            Substitute.For<IProjectFilesRepositoryClient>(), Substitute.For<IFixturesRepositoryClient>(),
+            testsRepository, Substitute.For<IApplicationFileSystem>(), projectFileSystem, settings,
+            Substitute.For<ITestDataRepositoryClient>());
+        var testCase = new TestCase { TestCaseId = "case-assignment", FixtureId = "fixture-parent" };
+        var caseFile = projectFileSystem.GetTestCaseFiles(testCase).TestFile;
+        return (root, serializer, project, version, caseFile, manager, testsRepository);
     }
 
     private sealed class ResponseHandler(HttpStatusCode status, string content) : HttpMessageHandler

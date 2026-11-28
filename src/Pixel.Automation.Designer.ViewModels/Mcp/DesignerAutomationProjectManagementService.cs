@@ -174,6 +174,18 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         return updated with { Warning = CombineWarnings(updated.Warning, warning) };
     }
 
+    public async Task<AutomationProjectTestCaseDetail> AssignTestCaseDataSourceAsync(string projectId, Version version,
+        string fixtureId, string testCaseId, string dataSourceId, string expectedRevision,
+        CancellationToken cancellationToken = default)
+    {
+        var cases = testCaseService ?? throw new InvalidOperationException("Test case service is unavailable.");
+        var assigned = await cases.AssignDataSourceAsync(projectId, version, fixtureId, testCaseId,
+            expectedRevision, dataSourceId, cancellationToken,
+            () => EnsureTestCaseCanChangeAsync(projectId, version, fixtureId, testCaseId)).ConfigureAwait(false);
+        var warning = await RefreshFixtureAfterCaseWriteAsync(projectId, version, fixtureId).ConfigureAwait(false);
+        return assigned with { Warning = CombineWarnings(assigned.Warning, warning) };
+    }
+
     public async Task<AutomationProjectVersionDetail> DeleteTestCaseAsync(string projectId, Version version,
         string fixtureId, string testCaseId, string expectedRevision, string? recoveryCaseId = null,
         CancellationToken cancellationToken = default)
@@ -458,6 +470,22 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
                     $"Fixture '{fixtureId}' or one of its cases is open for editing or has unsaved edits.", projectId, entityId: fixtureId);
             await Task.CompletedTask;
         });
+    }
+
+    private async Task EnsureTestCaseCanChangeAsync(string projectId, Version version, string fixtureId, string testCaseId)
+    {
+        AutomationProjectManagementException? conflict = null;
+        await platformProvider.OnUIThreadAsync(() =>
+        {
+            var editor = sessionLookup.Find(projectId, version);
+            if (editor != null && (editor.HasUnsavedTestCaseChanges(fixtureId, testCaseId) ||
+                editor.IsTestCaseBeingEdited(fixtureId, testCaseId)))
+                conflict = new AutomationProjectManagementException(AutomationProjectManagementErrorCode.UnsavedTestCaseConflict,
+                    $"Test case '{testCaseId}' in fixture '{fixtureId}' is open for editing or has unsaved edits.",
+                    projectId, entityId: testCaseId);
+            return Task.CompletedTask;
+        });
+        if (conflict != null) throw conflict;
     }
 
     private async Task<string?> RefreshFixtureInEditorAsync(string projectId, Version version,

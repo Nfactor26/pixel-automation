@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net.Http;
 using System.Threading.Tasks;
 
 namespace Pixel.Persistence.Services.Client;
@@ -441,6 +442,72 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         }
         logger.Information("Updated test case : '{0}' for version : '{1}' of automation project : '{2}'.", testCase.DisplayName, projectVersion, automationProject.Name);
         return testCase;
+    }
+
+    public async Task<TestCaseDataSourceAssignmentResult> AssignTestCaseDataSourceAsync(TestCase testCase)
+    {
+        var caseFiles = this.projectFileSystem.GetTestCaseFiles(testCase);
+        var remoteCommitted = false;
+        if (IsOnlineMode)
+        {
+            try
+            {
+                var saved = await this.testsClient.UpdateTestCaseAsync(this.automationProject.ProjectId,
+                    this.projectVersion.ToString(), testCase).ConfigureAwait(false);
+                if (saved != null) testCase = saved;
+                remoteCommitted = true;
+            }
+            catch (Exception exception)
+            {
+                var commitUncertain = exception is not HttpRequestException requestException ||
+                    !requestException.StatusCode.HasValue || (int)requestException.StatusCode.Value >= 500;
+                throw new TestCaseDataSourceAssignmentException(
+                    commitUncertain
+                        ? "The remote case update acknowledgement was uncertain; the previous local case file was preserved."
+                        : "The remote case update was rejected; the previous local case file was preserved.",
+                    commitUncertain, exception);
+            }
+        }
+
+        try
+        {
+            PublishCaseMetadataAtomically(caseFiles.TestFile, testCase);
+            logger.Information("Persisted data-source assignment for case {TestCaseId} in project {ProjectId} version {ProjectVersion}",
+                testCase.TestCaseId, automationProject.ProjectId, projectVersion);
+            return new TestCaseDataSourceAssignmentResult(testCase, remoteCommitted);
+        }
+        catch (Exception exception) when (remoteCommitted)
+        {
+            logger.Warning(exception,
+                "Remote case assignment committed for {TestCaseId} in project {ProjectId} version {ProjectVersion}, but local cache publication failed",
+                testCase.TestCaseId, automationProject.ProjectId, projectVersion);
+            return new TestCaseDataSourceAssignmentResult(testCase, true,
+                $"The remote assignment committed, but the local case cache could not be updated: {exception.Message}. Reopen or refresh this project version before relying on local data.");
+        }
+    }
+
+    private void PublishCaseMetadataAtomically(string destinationFile, TestCase testCase)
+    {
+        var destinationDirectory = Path.GetDirectoryName(destinationFile)!;
+        Directory.CreateDirectory(destinationDirectory);
+        var temporaryFile = Path.Combine(destinationDirectory,
+            $"{Path.GetFileName(destinationFile)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            this.serializer.Serialize(temporaryFile, testCase);
+            if (File.Exists(destinationFile))
+            {
+                File.Replace(temporaryFile, destinationFile, null);
+            }
+            else
+            {
+                File.Move(temporaryFile, destinationFile);
+            }
+        }
+        finally
+        {
+            if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
+        }
     }
 
     /// <inheritdoc/>  

@@ -3,10 +3,10 @@ using GongSolutions.Wpf.DragDrop;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.TestExplorer.ViewModels;
-using Pixel.Persistence.Services.Client.Interfaces;
 using Serilog;
 using System;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Windows;
 
 namespace Pixel.Automation.TestExplorer.Views
@@ -14,11 +14,11 @@ namespace Pixel.Automation.TestExplorer.Views
     public class TestDataSourceDropHandler : IDropTarget
     {
         private readonly ILogger logger = Log.ForContext<TestDataSourceDropHandler>();
-        private readonly ITestCaseManager testCaseManager;
+        private readonly Func<TestCase, string, Task> assignDataSource;
 
-        public TestDataSourceDropHandler(ITestCaseManager testCaseManager)
+        public TestDataSourceDropHandler(Func<TestCase, string, Task> assignDataSource)
         {
-            this.testCaseManager = Guard.Argument(testCaseManager, nameof(testCaseManager)).NotNull().Value;
+            this.assignDataSource = Guard.Argument(assignDataSource, nameof(assignDataSource)).NotNull().Value;
         }
 
         public void DragOver(IDropInfo dropInfo)
@@ -38,7 +38,7 @@ namespace Pixel.Automation.TestExplorer.Views
             }
         }
 
-        public void Drop(IDropInfo dropInfo)
+        public async void Drop(IDropInfo dropInfo)
         {
             using (var activity = Telemetry.DefaultSource?.StartActivity(nameof(Drop), ActivityKind.Internal))
             {
@@ -47,8 +47,7 @@ namespace Pixel.Automation.TestExplorer.Views
                     if (dropInfo.Data is TestDataSource testDataSource)
                     {
                         var testCase = (dropInfo.VisualTarget as FrameworkElement).DataContext as TestCaseViewModel;
-                        testCase.SetTestDataSource(testDataSource.DataSourceId);
-                        _ = this.testCaseManager.UpdateTestCaseAsync(testCase.TestCase);
+                        await this.assignDataSource(testCase.TestCase, testDataSource.DataSourceId);
                         activity?.SetTag("TestCase", testCase.DisplayName);
                         activity?.SetTag("TestDataSource", testDataSource.Name);
                         logger.Information("Assigned test data source : {0} to test case : {1}", testDataSource.Name, testCase.DisplayName);

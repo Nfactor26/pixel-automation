@@ -7,6 +7,7 @@ using Pixel.Automation.Core.Components.TestCase;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
+using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Interfaces;
 using Serilog;
 
@@ -19,6 +20,9 @@ public interface IAutomationProjectTestCaseService
     Task<IReadOnlyList<TestCase>> ListCaseModelsAsync(string projectId, Version version, string fixtureId, CancellationToken cancellationToken = default);
     Task<AutomationProjectTestCaseDetail> CreateCaseAsync(string projectId, Version version, string fixtureId, string expectedRevision, AutomationProjectTestCaseCreateRequest request, CancellationToken cancellationToken = default, Func<Task>? validateBeforeWrite = null);
     Task<AutomationProjectTestCaseDetail> UpdateCaseAsync(string projectId, Version version, string fixtureId, string caseId, string expectedRevision, AutomationProjectTestCaseUpdateRequest request, CancellationToken cancellationToken = default, Func<Task>? validateBeforeWrite = null);
+    Task<AutomationProjectTestCaseDetail> AssignDataSourceAsync(string projectId, Version version, string fixtureId,
+        string caseId, string expectedRevision, string dataSourceId, CancellationToken cancellationToken = default,
+        Func<Task>? validateBeforeWrite = null);
     Task<AutomationProjectVersionDetail> DeleteCaseAsync(string projectId, Version version, string fixtureId, string caseId, string expectedRevision, string? recoveryCaseId = null, CancellationToken cancellationToken = default, Func<Task>? validateBeforeWrite = null);
 }
 
@@ -48,6 +52,7 @@ public sealed class AutomationProjectTestCaseService : IAutomationProjectTestCas
     private readonly IProjectDataManager projectDataManager;
     private readonly IDataManagerFactory assetsFactory;
     private readonly ISerializer serializer;
+    private readonly ITestDataRepositoryClient testDataRepository;
     private readonly IApplicationFileSystem applicationFileSystem;
     private readonly ApplicationSettings settings;
     private readonly IAutomationProjectWriteCoordinator coordinator;
@@ -55,12 +60,13 @@ public sealed class AutomationProjectTestCaseService : IAutomationProjectTestCas
 
     public AutomationProjectTestCaseService(IAutomationProjectCatalog catalog, IProjectDataManager projectDataManager,
         IDataManagerFactory assetsFactory, ISerializer serializer, IApplicationFileSystem applicationFileSystem, ApplicationSettings settings,
-        IAutomationProjectWriteCoordinator coordinator)
+        IAutomationProjectWriteCoordinator coordinator, ITestDataRepositoryClient testDataRepository)
     {
         this.catalog = catalog;
         this.projectDataManager = projectDataManager;
         this.assetsFactory = assetsFactory;
         this.serializer = serializer;
+        this.testDataRepository = testDataRepository;
         this.applicationFileSystem = applicationFileSystem;
         this.settings = settings;
         this.coordinator = coordinator;
@@ -253,6 +259,57 @@ public sealed class AutomationProjectTestCaseService : IAutomationProjectTestCas
         }
     }, cancellationToken, validateBeforeWrite, checkCaseRevision: true, requestedCaseId: caseId, fixtureId: fixtureId);
 
+    public Task<AutomationProjectTestCaseDetail> AssignDataSourceAsync(string projectId, Version version,
+        string fixtureId, string caseId, string expectedRevision, string dataSourceId,
+        CancellationToken cancellationToken = default, Func<Task>? validateBeforeWrite = null) =>
+        ExecuteAsync(projectId, version, expectedRevision, async (project, info, refs, fixture, assets) =>
+        {
+            ValidateId(caseId, projectId, "case");
+            ValidateId(dataSourceId, projectId, "data source");
+            if (catalog.GetProjectVersion(projectId, version).RequestedVersion.IsPublished)
+                throw Failure(AutomationProjectManagementErrorCode.PublishedVersionNotEditable,
+                    $"Published project version '{version}' cannot be changed.", projectId, caseId);
+            if (!fixture.TestCases.Contains(caseId, StringComparer.Ordinal))
+                throw UnknownCase(projectId, fixtureId, caseId);
+            var testCase = await ReadCaseAsync(assets, project, info, fixture, caseId).ConfigureAwait(false);
+            EnsureParent(testCase, fixtureId, projectId);
+            EnsureRevision(expectedRevision, GetCaseRevision(projectId, info, refs, fixture, testCase), projectId, caseId);
+            await ValidateAssignableDataSourceAsync(project, info, refs, dataSourceId, cancellationToken).ConfigureAwait(false);
+            if (validateBeforeWrite != null) await validateBeforeWrite().ConfigureAwait(false);
+
+            var previousDataSourceId = testCase.TestDataId;
+            testCase.TestDataId = dataSourceId;
+            using var activity = StartActivity("AssignAutomationProjectTestCaseDataSource", projectId, version, fixtureId, caseId);
+            activity?.SetTag("DataSourceId", dataSourceId);
+            try
+            {
+                var writeResult = await assets.AssignTestCaseDataSourceAsync(testCase).ConfigureAwait(false);
+                testCase = writeResult.TestCase;
+                var committedWarning = writeResult.Warning;
+                return await ReadAssignmentResultAsync(project, info, refs, fixture, assets, testCase,
+                    committedWarning, projectId, version, fixtureId, caseId, dataSourceId, activity).ConfigureAwait(false);
+            }
+            catch (TestCaseDataSourceAssignmentException exception)
+            {
+                testCase.TestDataId = previousDataSourceId;
+                activity?.SetStatus(ActivityStatusCode.Error, exception.RemoteCommitUncertain ? "Remote acknowledgement uncertain" : "Remote write rejected");
+                var code = exception.RemoteCommitUncertain
+                    ? AutomationProjectManagementErrorCode.TestCaseAssignmentUncertain
+                    : AutomationProjectManagementErrorCode.PersistenceFailure;
+                throw CaseFailure(code, exception.Message, projectId, fixtureId, caseId, exception);
+            }
+            catch (Exception exception)
+            {
+                testCase.TestDataId = previousDataSourceId;
+                activity?.SetStatus(ActivityStatusCode.Error, exception.GetType().Name);
+                logger.Error(exception, "Data source assignment failed for case {TestCaseId} in {ProjectId} version {ProjectVersion} fixture {FixtureId} source {DataSourceId}",
+                    caseId, projectId, version, fixtureId, dataSourceId);
+                throw CaseFailure(AutomationProjectManagementErrorCode.PersistenceFailure,
+                    $"Data source assignment for case '{caseId}' failed before commit: {exception.Message}",
+                    projectId, fixtureId, caseId, exception);
+            }
+        }, cancellationToken, validateBeforeWrite, checkCaseRevision: true, requestedCaseId: caseId, fixtureId: fixtureId);
+
     public Task<AutomationProjectVersionDetail> DeleteCaseAsync(string projectId, Version version, string fixtureId,
         string caseId, string expectedRevision, string? recoveryCaseId = null, CancellationToken cancellationToken = default,
         Func<Task>? validateBeforeWrite = null) => ExecuteAsync(projectId, version, expectedRevision, async (project, info, refs, fixture, assets) =>
@@ -406,6 +463,79 @@ public sealed class AutomationProjectTestCaseService : IAutomationProjectTestCas
         var path = CaseFile(project, info, fixture.FixtureId, caseId);
         if (!File.Exists(path)) throw CaseFailure(AutomationProjectManagementErrorCode.UnknownTestCase, $"Test case '{caseId}' was not found in fixture '{fixture.FixtureId}'.", project.ProjectId, fixture.FixtureId, caseId);
         return serializer.Deserialize<TestCase>(path);
+    }
+
+    private async Task ValidateAssignableDataSourceAsync(AutomationProject project, VersionInfo info,
+        ProjectReferences references, string dataSourceId, CancellationToken cancellationToken)
+    {
+        if (!references.TestDataSources.Any(group => group.Collection.Contains(dataSourceId, StringComparer.Ordinal)))
+            throw CaseFailure(AutomationProjectManagementErrorCode.UnknownDataSource,
+                $"Data source '{dataSourceId}' does not belong to this project version.", project.ProjectId, dataSourceId);
+
+        var versionDirectory = applicationFileSystem.GetAutomationProjectWorkingDirectory(project, info);
+        if (File.Exists(Path.Combine(versionDirectory, $".datasource-create-{dataSourceId}.pending")) ||
+            File.Exists(Path.Combine(versionDirectory, $".datasource-delete-{dataSourceId}.pending")))
+            throw CaseFailure(AutomationProjectManagementErrorCode.DataSourceRecoveryRequired,
+                $"Data source '{dataSourceId}' has a pending create or delete and cannot be assigned.", project.ProjectId, dataSourceId);
+
+        TestDataSource? source;
+        if (settings.IsOfflineMode)
+        {
+            var sourcePath = Path.Combine(versionDirectory, Constants.TestDataDirectory, $"{dataSourceId}.dat");
+            if (!File.Exists(sourcePath)) source = null;
+            else source = serializer.Deserialize<TestDataSource>(sourcePath);
+        }
+        else
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var candidates = await testDataRepository.GetAllForProjectAsync(project.ProjectId, info.ToString(),
+                DateTime.MinValue.ToUniversalTime()).ConfigureAwait(false);
+            source = candidates.Where(item => string.Equals(item.DataSourceId, dataSourceId, StringComparison.Ordinal))
+                .LastOrDefault();
+        }
+
+        if (source == null || source.IsDeleted)
+            throw CaseFailure(AutomationProjectManagementErrorCode.UnknownDataSource,
+                $"Data source '{dataSourceId}' is not an active saved source in this project version.", project.ProjectId, dataSourceId);
+        if (!string.Equals(source.DataSourceId, dataSourceId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(source.Name) || string.IsNullOrWhiteSpace(source.ScriptFile) ||
+            source.MetaData == null || string.IsNullOrWhiteSpace(source.MetaData.TargetTypeName) ||
+            !Enum.IsDefined(source.DataSource))
+            throw CaseFailure(AutomationProjectManagementErrorCode.InvalidDataSource,
+                $"Data source '{dataSourceId}' has invalid saved metadata and cannot be assigned.", project.ProjectId, dataSourceId);
+    }
+
+    private async Task<AutomationProjectTestCaseDetail> ReadAssignmentResultAsync(AutomationProject project,
+        VersionInfo info, ProjectReferences references, TestFixture fixture, IProjectAssetsDataManager assets,
+        TestCase testCase, string? persistenceWarning, string projectId, Version version, string fixtureId,
+        string caseId, string dataSourceId, Activity? activity)
+    {
+        try
+        {
+            var latestReferences = await projectDataManager.ReadProjectReferencesAsync(project, info).ConfigureAwait(false);
+            var latestFixture = await ReadFixtureAsync(assets, project, info, fixtureId).ConfigureAwait(false);
+            var latestCase = await ReadCaseAsync(assets, project, info, latestFixture, caseId).ConfigureAwait(false);
+            logger.Information("Assigned data source {DataSourceId} to case {TestCaseId} in {ProjectId} version {ProjectVersion} fixture {FixtureId}",
+                dataSourceId, caseId, projectId, version, fixtureId);
+            return ToDetail(projectId, version, latestReferences, info, latestFixture, latestCase) with
+            { Warning = JoinWarnings(persistenceWarning, null) };
+        }
+        catch (Exception exception)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "Readback failed after commit");
+            logger.Warning(exception, "Data source assignment committed for {TestCaseId} in {ProjectId} version {ProjectVersion} fixture {FixtureId} source {DataSourceId}, but readback failed",
+                caseId, projectId, version, fixtureId, dataSourceId);
+            var warning = JoinWarnings(persistenceWarning,
+                $"Post-commit case readback failed: {exception.Message}. Call get_test_case before the next write.");
+            return ToDetail(projectId, version, references, info, fixture, testCase) with
+            { Revision = string.Empty, Warning = warning };
+        }
+    }
+
+    private static string? JoinWarnings(string? first, string? second)
+    {
+        var warnings = new[] { first, second }.Where(value => !string.IsNullOrWhiteSpace(value));
+        return warnings.Any() ? string.Join(" ", warnings) : null;
     }
     private async Task<List<TestCase>> ReadCasesAsync(IProjectAssetsDataManager assets, AutomationProject project, VersionInfo info, TestFixture fixture)
     {

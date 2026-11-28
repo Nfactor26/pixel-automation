@@ -249,6 +249,16 @@ public sealed class AutomationProjectMcpTools
             ParseVersion(version, projectId), fixtureId, testCaseId, expectedRevision,
             new AutomationProjectTestCaseUpdateRequest(displayName, description, order, isMuted, postDelay, delayFactor, priority, tags), cancellationToken));
 
+    [McpServerTool(Name = "assign_test_case_data_source", UseStructuredContent = true),
+        Description("Assign or reassign a saved data source to a case in the exact project version and fixture. Use the revision from get_test_case. Cases currently open for editing cannot be changed.")]
+    public Task<CallToolResult> AssignTestCaseDataSource(string projectId, string version, string fixtureId,
+        string testCaseId, string dataSourceId,
+        [Description("Exact case revision returned by get_test_case.")] string expectedRevision,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("assign_test_case_data_source", projectId, () =>
+            RequireManagementService().AssignTestCaseDataSourceAsync(projectId, ParseVersion(version, projectId),
+                fixtureId, testCaseId, dataSourceId, expectedRevision, cancellationToken));
+
     [McpServerTool(Name = "delete_test_case", UseStructuredContent = true),
         Description("Delete one case from its exact fixture. Use get_test_case revision. Retry a partial delete with recoveryCaseId set to the same testCaseId.")]
     public Task<CallToolResult> DeleteTestCase(string projectId, string version, string fixtureId, string testCaseId,
@@ -449,6 +459,7 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.TestCasePartialFailure => "TestCasePersistencePartialFailure",
         AutomationProjectManagementErrorCode.TestCaseRecoveryNotFound => "TestCaseRecoveryNotFound",
         AutomationProjectManagementErrorCode.TestCaseRecoveryIdentityMismatch => "TestCaseRecoveryIdentityMismatch",
+        AutomationProjectManagementErrorCode.TestCaseAssignmentUncertain => "TestCaseAssignmentUncertain",
         AutomationProjectManagementErrorCode.InvalidDataModelFileName => "InvalidDataModelFileName",
         AutomationProjectManagementErrorCode.InvalidDataModelFiles => "InvalidDataModelFiles",
         AutomationProjectManagementErrorCode.DuplicateDataModelFile => "DuplicateDataModelFile",

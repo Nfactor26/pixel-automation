@@ -1,7 +1,14 @@
 using NUnit.Framework;
+using NSubstitute;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.TestData;
+using Pixel.Automation.TestExplorer.ViewModels;
+using Pixel.Automation.TestExplorer.Views;
+using GongSolutions.Wpf.DragDrop;
+using System.Threading.Tasks;
+using System.Windows;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using TestCase = Pixel.Automation.Core.TestData.TestCase;
 
 namespace Pixel.Automation.TestExplorer.ViewModels.Tests
@@ -12,6 +19,37 @@ namespace Pixel.Automation.TestExplorer.ViewModels.Tests
     [TestFixture]
     public class TestCaseViewModelFixture
     { 
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public async Task DataSourceDropAwaitsTheSharedAssignmentBeforeTheViewCallbackCompletes()
+        {
+            var testCase = new TestCase { TestCaseId = "case-1", FixtureId = "fixture-1", DisplayName = "Case", TestDataId = "old-source" };
+            var viewModel = new TestCaseViewModel(testCase);
+            var target = new FrameworkElement { DataContext = viewModel };
+            var source = new TestDataSource { DataSourceId = "new-source", Name = "New source" };
+            var dropInfo = Substitute.For<IDropInfo>();
+            dropInfo.Data.Returns(source);
+            dropInfo.VisualTarget.Returns(target);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handler = new TestDataSourceDropHandler(async (savedCase, sourceId) =>
+            {
+                started.SetResult();
+                await release.Task;
+                savedCase.TestDataId = sourceId;
+                completed.SetResult();
+            });
+
+            handler.Drop(dropInfo);
+            await started.Task;
+            Assert.That(viewModel.TestDataId, Is.EqualTo("old-source"));
+            release.SetResult();
+            await completed.Task;
+
+            Assert.That(viewModel.TestDataId, Is.EqualTo("new-source"));
+        }
+
         /// <summary>
         /// Initialize a TestCaseViewModel from a TestCase object and verify the initial state 
         /// </summary>

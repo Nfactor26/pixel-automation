@@ -10,6 +10,7 @@ using Pixel.Automation.Core.Models;
 using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
+using Pixel.Automation.Projects;
 using Pixel.Automation.Editor.Notifications;
 using Pixel.Automation.TestExplorer.Views;
 using Pixel.Persistence.Services.Client.Interfaces;
@@ -53,6 +54,9 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         private readonly ITestCaseManager testCaseManager;
         private readonly ITestFixtureManager testFixtureManager;
         private readonly ApplicationSettings applicationSettings;     
+        private readonly IAutomationProjectManagementService projectManagementService;
+        private string loadedProjectId;
+        private Version loadedProjectVersion;
         private string[] pendingReloadFixtureIds = Array.Empty<string>();
         private string[] pendingReloadCaseIds = Array.Empty<string>();
 
@@ -106,7 +110,8 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         public TestExplorerViewModel(IEventAggregator eventAggregator, IAutomationProjectManager projectManager, 
             IProjectFileSystem fileSystem, ITestRunner testRunner, IProjectAssetsDataManager projectAssetsDataManager,
             IComponentViewBuilder componentViewBuilder, IWindowManager windowManager, INotificationManager notificationManager,
-            IPlatformProvider platformProvider, ApplicationSettings applicationSettings)
+            IPlatformProvider platformProvider, ApplicationSettings applicationSettings,
+            IAutomationProjectManagementService projectManagementService = null)
         {
             this.projectManager = Guard.Argument(projectManager, nameof(projectManager)).NotNull().Value;
             this.componentViewBuilder = Guard.Argument(componentViewBuilder, nameof(componentViewBuilder)).NotNull().Value;
@@ -119,8 +124,9 @@ namespace Pixel.Automation.TestExplorer.ViewModels
             this.notificationManager = Guard.Argument(notificationManager, nameof(notificationManager)).NotNull().Value;
             this.platformProvider = Guard.Argument(platformProvider, nameof(platformProvider)).NotNull().Value;
             this.applicationSettings = Guard.Argument(applicationSettings, nameof(applicationSettings)).NotNull();
+            this.projectManagementService = projectManagementService;
             this.eventAggregator.SubscribeOnPublishedThread(this);
-            this.TestDataSourceDropHandler = new TestDataSourceDropHandler(this.testCaseManager);
+            this.TestDataSourceDropHandler = new TestDataSourceDropHandler(AssignDroppedDataSourceAsync);
             this.projectManager.ProjectLoaded += OnProjectLoaded;
 
             CreateDefaultView();
@@ -128,8 +134,26 @@ namespace Pixel.Automation.TestExplorer.ViewModels
 
         internal async Task OnProjectLoaded(object sender, ProjectLoadedEventArgs e)
         {
+            loadedProjectId = e.ProjectId;
+            loadedProjectVersion = e.ProjectVersion.Version;
             await LoadFixturesAsync();
             this.projectManager.ProjectLoaded -= OnProjectLoaded;
+        }
+
+        private async Task AssignDroppedDataSourceAsync(TestCase testCase, string dataSourceId)
+        {
+            if (projectManagementService == null || loadedProjectId == null || loadedProjectVersion == null)
+                throw new InvalidOperationException("The exact project version is not available for data-source assignment.");
+            var detail = await projectManagementService.GetTestCaseAsync(loadedProjectId, loadedProjectVersion,
+                testCase.FixtureId, testCase.TestCaseId);
+            var assigned = await projectManagementService.AssignTestCaseDataSourceAsync(loadedProjectId, loadedProjectVersion,
+                testCase.FixtureId, testCase.TestCaseId, dataSourceId, detail.Revision);
+            if (!string.IsNullOrWhiteSpace(assigned.Warning))
+            {
+                logger.Warning("Data source assignment committed for {TestCaseId} in {ProjectId} version {ProjectVersion} fixture {FixtureId} source {DataSourceId}, but Designer refresh reported: {Warning}",
+                    testCase.TestCaseId, loadedProjectId, loadedProjectVersion, testCase.FixtureId, dataSourceId, assigned.Warning);
+                await notificationManager.ShowWarningNotificationAsync(assigned.Warning);
+            }
         }
 
         public async Task RefreshFromDiskAsync()
@@ -1161,6 +1185,18 @@ namespace Pixel.Automation.TestExplorer.ViewModels
         public bool IsFixtureBeingEdited(string fixtureId) => this.TestFixtures
             .Where(fixture => fixture.FixtureId == fixtureId)
             .Any(fixture => fixture.IsOpenForEdit || fixture.Tests.Any(testCase => testCase.IsOpenForEdit));
+
+        public bool HasUnsavedChangesForTestCase(string fixtureId, string testCaseId) => this.TestFixtures
+            .Where(fixture => fixture.FixtureId == fixtureId)
+            .SelectMany(fixture => fixture.Tests)
+            .Where(testCase => testCase.TestCaseId == testCaseId)
+            .Any(testCase => testCase.IsDirty);
+
+        public bool IsTestCaseBeingEdited(string fixtureId, string testCaseId) => this.TestFixtures
+            .Where(fixture => fixture.FixtureId == fixtureId)
+            .SelectMany(fixture => fixture.Tests)
+            .Where(testCase => testCase.TestCaseId == testCaseId)
+            .Any(testCase => testCase.IsOpenForEdit);
 
         public async Task ApplyPersistedFixtureChangeAsync(TestFixture fixture, bool deleted, ProjectReferences references)
         {

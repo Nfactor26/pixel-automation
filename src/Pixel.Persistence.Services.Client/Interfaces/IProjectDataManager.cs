@@ -154,6 +154,9 @@ public interface ITestCaseManager
     /// <returns></returns>
     Task<TestCase> UpdateTestCaseAsync(TestCase testCase);
 
+    /// <summary>Persist a case data-source assignment without publishing a rejected online update to the local cache.</summary>
+    Task<TestCaseDataSourceAssignmentResult> AssignTestCaseDataSourceAsync(TestCase testCase);
+
     /// <summary>
     /// (soft) Delete an existing TestCase
     /// </summary>
@@ -188,6 +191,21 @@ public interface ITestCaseManager
     /// <returns></returns>
     Task DownloadTestCasesForFixtureAsync(string fixtureId);
 
+}
+
+/// <summary>Outcome of a data-source assignment persistence operation.</summary>
+public sealed record TestCaseDataSourceAssignmentResult(TestCase TestCase, bool RemoteCommitted, string Warning = null);
+
+/// <summary>Assignment persistence failed before or during remote acknowledgement.</summary>
+public sealed class TestCaseDataSourceAssignmentException : Exception
+{
+    public bool RemoteCommitUncertain { get; }
+
+    public TestCaseDataSourceAssignmentException(string message, bool remoteCommitUncertain, Exception innerException)
+        : base(message, innerException)
+    {
+        RemoteCommitUncertain = remoteCommitUncertain;
+    }
 }
 
 public interface ITestFixtureManager

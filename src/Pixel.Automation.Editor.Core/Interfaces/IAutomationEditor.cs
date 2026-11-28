@@ -22,6 +22,8 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         bool HasUnsavedFixtureChanges(string fixtureId);
         bool IsFixtureBeingEdited(string fixtureId);
+        bool HasUnsavedTestCaseChanges(string fixtureId, string testCaseId);
+        bool IsTestCaseBeingEdited(string fixtureId, string testCaseId);
         bool HasUnsavedDataSourceChanges(string dataSourceId);
         bool IsDataSourceBeingEdited(string dataSourceId);
         bool HasAnyUnsavedDataSourceChanges { get; }

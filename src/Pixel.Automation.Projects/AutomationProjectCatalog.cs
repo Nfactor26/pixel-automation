@@ -107,6 +107,8 @@ public interface IAutomationProjectManagementService
     Task<AutomationProjectTestCaseDetail> GetTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, CancellationToken cancellationToken = default);
     Task<AutomationProjectTestCaseDetail> CreateTestCaseAsync(string projectId, Version version, string fixtureId, string expectedRevision, AutomationProjectTestCaseCreateRequest request, CancellationToken cancellationToken = default);
     Task<AutomationProjectTestCaseDetail> UpdateTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, AutomationProjectTestCaseUpdateRequest request, CancellationToken cancellationToken = default);
+    Task<AutomationProjectTestCaseDetail> AssignTestCaseDataSourceAsync(string projectId, Version version, string fixtureId,
+        string testCaseId, string dataSourceId, string expectedRevision, CancellationToken cancellationToken = default);
     Task<AutomationProjectVersionDetail> DeleteTestCaseAsync(string projectId, Version version, string fixtureId, string testCaseId, string expectedRevision, string? recoveryCaseId = null, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataModelFileList> ListDataModelFilesAsync(string projectId, Version version, CancellationToken cancellationToken = default);
     Task<AutomationProjectDataModelFileResult> GetDataModelFileAsync(string projectId, Version version, string fileName, CancellationToken cancellationToken = default);

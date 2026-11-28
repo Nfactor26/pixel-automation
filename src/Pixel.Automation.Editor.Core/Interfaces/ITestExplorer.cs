@@ -13,6 +13,8 @@ namespace Pixel.Automation.Editor.Core.Interfaces
 
         bool HasUnsavedChangesForFixture(string fixtureId);
         bool IsFixtureBeingEdited(string fixtureId);
+        bool HasUnsavedChangesForTestCase(string fixtureId, string testCaseId);
+        bool IsTestCaseBeingEdited(string fixtureId, string testCaseId);
 
         Task ApplyPersistedFixtureChangeAsync(TestFixture fixture, bool deleted, ProjectReferences references);
         Task ApplyPersistedTestCaseChangesAsync(TestFixture fixture, IReadOnlyList<TestCase> testCases, ProjectReferences references);

@@ -88,6 +88,12 @@ namespace Pixel.Automation.Designer.ViewModels
 
         public bool IsFixtureBeingEdited(string fixtureId) => this.testExplorer.IsFixtureBeingEdited(fixtureId);
 
+        public bool HasUnsavedTestCaseChanges(string fixtureId, string testCaseId) =>
+            this.testExplorer.HasUnsavedChangesForTestCase(fixtureId, testCaseId);
+
+        public bool IsTestCaseBeingEdited(string fixtureId, string testCaseId) =>
+            this.testExplorer.IsTestCaseBeingEdited(fixtureId, testCaseId);
+
         public bool HasUnsavedDataSourceChanges(string dataSourceId) => this.testDataRepository.HasUnsavedChangesForSource(dataSourceId);
 
         public bool IsDataSourceBeingEdited(string dataSourceId) => this.testDataRepository.IsSourceBeingEdited(dataSourceId);

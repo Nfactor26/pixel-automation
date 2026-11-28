@@ -104,6 +104,79 @@ public sealed class AutomationProjectDataSourceServiceFixture
     }
 
     [Test]
+    public async Task PendingDataSourceCannotBeAssignedUntilItsExactRecoveryCompletes()
+    {
+        using var harness = new Harness();
+        var initial = await harness.Service.ListDataSourcesAsync(harness.Project.ProjectId, harness.Version.Version);
+        var created = await harness.Service.CreateDataSourceAsync(harness.Project.ProjectId, harness.Version.Version,
+            initial.Revision, new AutomationProjectDataSourceCreateRequest("Pending source", DataSource.Code, OrderRowTypeName));
+        var markerPath = Path.Combine(harness.Root, "version", $".datasource-create-{created.DataSourceId}.pending");
+        await File.WriteAllTextAsync(markerPath, "pending");
+
+        var pending = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+            await harness.Service.GetAssignableDataSourceAsync(harness.Project.ProjectId, harness.Version.Version,
+                created.DataSourceId));
+
+        Assert.That(pending!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.DataSourceRecoveryRequired));
+        File.Delete(markerPath);
+        var recovered = await harness.Service.GetAssignableDataSourceAsync(harness.Project.ProjectId, harness.Version.Version,
+            created.DataSourceId);
+        Assert.That(recovered.DataSourceId, Is.EqualTo(created.DataSourceId));
+    }
+
+    [Test]
+    public async Task OnlineCaseAssignmentReadsAuthoritativeSourceBeforeUpdatingCaseMetadata()
+    {
+        using var harness = new Harness(online: true);
+        const string caseId = "case-online";
+        const string sourceId = "source-online";
+        var fixture = new TestFixture { FixtureId = "fixture-1", TestCases = { caseId } };
+        var testCase = new TestCase { TestCaseId = caseId, FixtureId = fixture.FixtureId, DisplayName = "Online case" };
+        var source = new TestDataSource
+        {
+            DataSourceId = sourceId,
+            Name = "Online source",
+            ScriptFile = "TestData/online-source.csx",
+            DataSource = DataSource.Code,
+            MetaData = new DataSourceConfiguration { TargetTypeName = OrderRowTypeName }
+        };
+        harness.CurrentReferences.TestDataSources.Single().Collection.Add(sourceId);
+        harness.RemoteSources.Add(source);
+        harness.Assets.GetTestFixtureIfExistsAsync(fixture.FixtureId).Returns(fixture);
+        harness.Assets.GetTestCaseIfExistsAsync(caseId).Returns(_ => Task.FromResult(testCase));
+        var operations = new List<string>();
+        harness.TestDataRepository.GetAllForProjectAsync(harness.Project.ProjectId, harness.Version.ToString(), Arg.Any<DateTime>())
+            .Returns(_ =>
+            {
+                operations.Add("source-read");
+                return Task.FromResult<IEnumerable<TestDataSource>>(harness.RemoteSources.ToArray());
+            });
+        harness.Assets.AssignTestCaseDataSourceAsync(Arg.Any<TestCase>()).Returns(call =>
+        {
+            operations.Add("case-write");
+            return Task.FromResult(new TestCaseDataSourceAssignmentResult(call.Arg<TestCase>(), RemoteCommitted: true));
+        });
+        var assetsFactory = Substitute.For<IDataManagerFactory>();
+        assetsFactory.CreateProjectAssetsDataManager(Arg.Any<AutomationProject>(), Arg.Any<VersionInfo>(),
+            Arg.Any<IProjectFileSystem>()).Returns(harness.Assets);
+        var settings = new ApplicationSettings { AutomationDirectory = harness.Root, IsOfflineMode = false };
+        var applicationFileSystem = Substitute.For<IApplicationFileSystem>();
+        applicationFileSystem.GetAutomationProjectWorkingDirectory(harness.Project, Arg.Any<VersionInfo>())
+            .Returns(Path.Combine(harness.Root, "version"));
+        var caseService = new AutomationProjectTestCaseService(new AutomationProjectCatalog(harness.ProjectData),
+            harness.ProjectData, assetsFactory, new JsonSerializer(), applicationFileSystem, settings,
+            harness.Coordinator, harness.TestDataRepository);
+        var current = await caseService.GetCaseAsync(harness.Project.ProjectId, harness.Version.Version, fixture.FixtureId, caseId);
+
+        var assigned = await caseService.AssignDataSourceAsync(harness.Project.ProjectId, harness.Version.Version,
+            fixture.FixtureId, caseId, current.Revision, sourceId,
+            validateBeforeWrite: () => { operations.Add("ui-check"); return Task.CompletedTask; });
+
+        Assert.That(assigned.TestDataId, Is.EqualTo(sourceId));
+        Assert.That(operations, Is.EqualTo(new[] { "ui-check", "source-read", "ui-check", "case-write" }));
+    }
+
+    [Test]
     public async Task PartialCreateCanBeRetriedWithTheSameSourceIdentity()
     {
         using var harness = new Harness();
@@ -673,6 +746,7 @@ public sealed class AutomationProjectDataSourceServiceFixture
             var testDataRepository = Substitute.For<ITestDataRepositoryClient>();
             testDataRepository.GetAllForProjectAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DateTime>())
                 .Returns(_ => Task.FromResult<IEnumerable<TestDataSource>>(RemoteSources.ToArray()));
+            TestDataRepository = testDataRepository;
             Coordinator = new AutomationProjectWriteCoordinator();
             Service = new AutomationProjectDataSourceService(catalog, projectData, assetFactory, managerFactory,
                 testDataRepository, modelService, Cases, serializer, fileSystem, settings,
@@ -686,6 +760,7 @@ public sealed class AutomationProjectDataSourceServiceFixture
         public IAutomationProjectTestCaseService Cases { get; }
         public IAutomationProjectDataModelService ModelService { get; }
         public IProjectDataManager ProjectData { get; }
+        public ITestDataRepositoryClient TestDataRepository { get; }
         public ProjectReferences CurrentReferences => references;
         public List<TestDataSource> RemoteSources { get; } = new();
         public IReferenceManager ReferenceManager { get; }

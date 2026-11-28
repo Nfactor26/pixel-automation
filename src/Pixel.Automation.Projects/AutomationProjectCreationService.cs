@@ -270,6 +270,7 @@ public enum AutomationProjectManagementErrorCode
     TestCasePartialFailure,
     TestCaseRecoveryNotFound,
     TestCaseRecoveryIdentityMismatch,
+    TestCaseAssignmentUncertain,
     InvalidDataModelFileName,
     InvalidDataModelFiles,
     DuplicateDataModelFile,

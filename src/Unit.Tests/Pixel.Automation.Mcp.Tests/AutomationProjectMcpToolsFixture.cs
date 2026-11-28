@@ -96,6 +96,8 @@ public sealed class AutomationProjectMcpToolsFixture
             Arg.Any<AutomationProjectTestCaseCreateRequest>(), Arg.Any<CancellationToken>()).Returns(caseDetail);
         managementService.UpdateTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", "case-revision",
             Arg.Any<AutomationProjectTestCaseUpdateRequest>(), Arg.Any<CancellationToken>()).Returns(caseDetail);
+        managementService.AssignTestCaseDataSourceAsync("open-project", new Version(1, 0), "fixture-1", "case-1",
+            "empty-source", "case-revision", Arg.Any<CancellationToken>()).Returns(caseDetail with { TestDataId = "empty-source" });
         managementService.DeleteTestCaseAsync("open-project", new Version(1, 0), "fixture-1", "case-1", "case-revision",
             null, Arg.Any<CancellationToken>()).Returns(createdDetail);
         var modelFiles = new AutomationProjectDataModelFileList("open-project", "1.0", "model-revision",
@@ -154,6 +156,7 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_test_case"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_test_case"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("delete_test_case"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("assign_test_case_data_source"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("list_automation_data_model_files"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_data_model_file"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("add_automation_data_model_files"));
@@ -210,6 +213,14 @@ public sealed class AutomationProjectMcpToolsFixture
         var updatedCase = await client.CallToolAsync("update_test_case", new Dictionary<string, object?>
         { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["testCaseId"] = "case-1", ["expectedRevision"] = "case-revision", ["isMuted"] = true });
         Assert.That(GetStructuredJson(updatedCase).GetProperty("testCaseId").GetString(), Is.EqualTo("case-1"));
+        var assignedCase = await client.CallToolAsync("assign_test_case_data_source", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1",
+            ["testCaseId"] = "case-1", ["dataSourceId"] = "empty-source", ["expectedRevision"] = "case-revision"
+        });
+        Assert.That(GetStructuredJson(assignedCase).GetProperty("testDataId").GetString(), Is.EqualTo("empty-source"));
+        await managementService.Received(1).AssignTestCaseDataSourceAsync("open-project", new Version(1, 0),
+            "fixture-1", "case-1", "empty-source", "case-revision", Arg.Any<CancellationToken>());
         var deletedCase = await client.CallToolAsync("delete_test_case", new Dictionary<string, object?>
         { ["projectId"] = "open-project", ["version"] = "1.0", ["fixtureId"] = "fixture-1", ["testCaseId"] = "case-1", ["expectedRevision"] = "case-revision" });
         Assert.That(deletedCase.IsError, Is.Not.True);
