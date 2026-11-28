@@ -1,8 +1,8 @@
 # Designer MCP endpoint
 
-Designer can expose application and control tools over the official MCP C# SDK's Streamable HTTP transport. The `Pixel.Automation.Mcp` library provides the reusable `McpEndpoint`, application tool adapters, result models and error formatting. Designer registers its existing application services and tools with the endpoint; the endpoint itself only owns HTTP hosting and lifecycle.
+Designer exposes application, control, and automation-project authoring tools over the MCP C# SDK's Streamable HTTP transport. `Pixel.Automation.Mcp` provides the reusable HTTP host, tool adapters, result models, and error formatting. Designer registers the services that perform and persist the operations.
 
-See the [implementation status](DESIGNER-MCP-APPLICATION-PLAN.md#implementation-status) for the full pilot and follow-up review.
+See the [application and control pilot](DESIGNER-MCP-APPLICATION-PLAN.md#implementation-status), the [automation-project architecture](DESIGNER-MCP-AUTOMATION-PROJECT-PLAN.md#architecture), and the [Phase 2 acceptance results](DesignerMcpTask10Acceptance.md).
 
 ## Enable and authenticate
 
@@ -29,6 +29,8 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 
 ## Available tools
 
+### Applications and controls
+
 - `list_application_types`: lists compact installed type summaries. Supply `typeKey` to include its editable settings schema and registered control identity schemas.
 - `list_applications`: lists non-deleted applications with optional name filter and zero-based paging.
 - `get_application`: reads an application by ID, with saved settings and screens.
@@ -38,11 +40,30 @@ Only loopback connections and loopback `Host` values are accepted. Requests with
 - `update_application`: applies an optional name and settings patch if `expectedRevision` still matches the saved application.
 - `add_screen`: validates a screen name, persists it on the application by ID, and refreshes the explorer without changing selection.
 - `add_control`: validates and registers a plugin identity on the requested screen, then refreshes the owning application's explorer projection when Designer is attached.
-- `list_automation_projects`: reads local project metadata and lists available versions, active and published flags, and each project's latest active version.
-- `get_automation_project`: takes an explicit `projectId` and numeric `version`, then reads that project's summary and exact version metadata.
-- `get_automation_project_references` and `update_automation_project_references`: read or partially update editor-reference collections for one exact project version.
-- `list_automation_project_control_references`: reads selected application/control versions for one exact project version.
-- `set_automation_project_control_reference_version`: validates and changes the selected version of an existing control reference.
+
+### Automation projects
+
+| Operation | Tools |
+| --- | --- |
+| [Discover projects and versions](#read-automation-project-metadata) | `list_automation_projects`, `get_automation_project` |
+| [Create, save, and reload](#create-save-and-reload-a-project) | `create_automation_project`, `save_automation_project`, `reload_automation_project` |
+| [Publish](#publish-a-project-version) | `publish_automation_project` |
+| [Manage project and control references](#manage-project-references) | `get_automation_project_references`, `update_automation_project_references`, `list_automation_project_control_references`, `set_automation_project_control_reference_version` |
+| [Manage fixture definitions](#automation-project-fixture-tools) | `list_test_fixtures`, `get_test_fixture`, `create_test_fixture`, `update_test_fixture`, `delete_test_fixture` |
+| [Manage case definitions and assignments](#test-case-definitions) | `list_test_cases`, `get_test_case`, `create_test_case`, `update_test_case`, `delete_test_case`, `assign_test_case_data_source` |
+| [Manage model source files](#c-data-model-files) | `list_automation_data_model_files`, `get_automation_data_model_file`, `add_automation_data_model_files`, `update_automation_data_model_files`, `reconcile_automation_data_model_files` |
+| [Manage data sources](#project-data-sources) | `list_test_data_sources`, `get_test_data_source`, `create_test_data_source`, `update_test_data_source`, `rename_test_data_source`, `delete_test_data_source`, `ensure_test_data_source_empty` |
+| [Manage data-source groups](#project-data-sources) | `list_test_data_source_groups`, `create_test_data_source_group`, `rename_test_data_source_group`, `move_test_data_source` |
+
+### Author an automation project from MCP
+
+1. Call `create_automation_project`, or discover an existing project with `list_automation_projects`. Use its `projectId` and exact editable version for subsequent calls. New projects start at `1.0.0.0`.
+2. Read and update references if needed. Create a fixture with the revision from `get_automation_project_references`, then create a case with the revision from `list_test_cases` for that fixture.
+3. Add a model such as `OrderRow.cs` using the revision from `list_automation_data_model_files`. Read `list_test_data_sources`, then create a CSV or coded source with a saved model type. To use the standard one-row source, call `ensure_test_data_source_empty` instead.
+4. Read `get_test_case` and use its revision plus the saved `dataSourceId` to assign the source. Read the case back and verify `testDataId`.
+5. Use `get_automation_project` to read a fresh project revision before save, reload, or publish. After publishing the latest active version, read the published version and the editable successor by their exact versions.
+
+Treat each revision as an opaque token for the operation that reads or returns it. For example, a source-list revision cannot authorize a case assignment. On a conflict, re-read the relevant state before deciding whether to retry. A committed response can include a `warning` when Designer could not refresh its view. For a partial persistence error, follow that tool's recovery instructions using the reported ID or revision.
 
 ### Read automation project metadata
 
@@ -105,8 +126,6 @@ Publishing the latest active version creates one deterministic editable successo
 
 ### Manage project references
 
-Application-configured whitelist defaults seed a new project's saved references. After creation, the saved project whitelist is authoritative. An explicitly empty `whiteListedReferences` array clears it.
-
 `get_automation_project_references` reads the six editor-reference collections for an exact project version: common, code-editor, script-editor, script-engine, script imports, and whitelisted references. Its revision covers the project version and the authoritative reference snapshot returned by that read, including an online reference-service snapshot. `update_automation_project_references` accepts the same collections as optional inputs. Omitted collections retain their saved values; an explicitly supplied empty array clears that collection. Application-configured whitelist defaults seed a new project's saved references. The saved whitelist is authoritative thereafter, so an empty array clears those entries too and reopening does not restore them. Supply the revision returned by `get_automation_project_references` or the latest successful reference write. Updates preserve control and prefab references, fixture membership, and grouped data-source membership. The remote reference service has no conditional-write API, so an independent remote writer can still race after the snapshot is read and before this update is persisted. For example, this clears script imports while changing only the code-editor assembly list:
 
 ```json
@@ -153,7 +172,7 @@ await using var endpoint = await McpEndpoint.StartAsync(options,
     {
         services.AddApplicationMcpServices(
             applicationTypeRegistry, schemaService, queryService, creationService, updateService, screenCreationService);
-        services.AddAutomationProjectMcpServices(projectCatalog);
+        services.AddAutomationProjectMcpServices(projectCatalog, projectManagementService);
     },
     configureAdditionalTools: serverBuilder => serverBuilder.AddApplicationMcpTools(
         postCreateCallback: refreshCreatedApplication,
@@ -165,7 +184,7 @@ await using var endpoint = await McpEndpoint.StartAsync(options,
 
 `AddApplicationMcpTools` accepts optional post-create, post-update, post-screen-create and post-control-create callbacks. The screen callback receives both the application ID and the assigned screen ID. The control callback also receives the assigned control ID and exact version. Designer reads the committed application, verifies that it contains the requested screen and exact control revision, and only then replaces the explorer model on its dispatcher. Screen and control creation preserve the selected application, screen and unrelated edits; an inactive owning application's cached projection is refreshed by ID. The create-application command can still select its new application. A headless host can omit these callbacks. A host can register other services and tool groups through the endpoint callbacks. `ApplicationMcpTools` and its result models live in `Pixel.Automation.Mcp`.
 
-Designer keeps `DesignerMcpEndpointOptions`, configuration keys, the bearer-token environment variable, and startup and shutdown orchestration. It supplies the optional awaited post-create callback to refresh the explorer on the UI dispatcher without changing selection. `McpToolRunner` handles result serialization, error mapping and logging. Future project and prefab tool groups can register alongside `ApplicationMcpTools` without adding Designer dependencies to `Pixel.Automation.Mcp`.
+Designer keeps `DesignerMcpEndpointOptions`, the configuration keys, and startup and shutdown orchestration. It supplies the application explorer callbacks and the `IAutomationProjectManagementService` implementation that coordinates with active editors. A discovery-only host can register the project catalog alone. `McpToolRunner` handles result serialization, error mapping, and logging.
 
 When a host does not supply callbacks, the tools still persist and return their results. The `explorerUpdated` response field is `null` because no explorer was attached. Designer clients retain its `true`/`false` meaning. If the repository confirms a screen save but the readable local snapshot does not yet contain its assigned ID, the add remains successful, `explorerUpdated` is `false`, and the result keeps both IDs. Any local repair warning is retained alongside the refresh warning; the remote add is never replayed.
 
@@ -181,7 +200,7 @@ The [application and control review](DESIGNER-MCP-APPLICATION-REVIEW.md) added r
 
 The Windows-targeted `DesignerMcpEndpointFixture` separately covers the Designer callback path. It verifies refresh success, and that a refresh failure returns the committed IDs and warning while the application remains readable. It also registers Playwright and Windows controls and reads their identities back through `get_control`. Its host, tool and callback behavior uses test services; it does not launch the full Designer.
 
-The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications and the ASP.NET Core shared framework for hosting the MCP SDK. Both reusable projects target `net10.0`; neither has a Windows desktop framework reference. The dependency check also confirms no `Microsoft.WindowsDesktop.App` entry in either library's resolved assets.
+The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Services.Client. `Pixel.Automation.Mcp` references Applications, Projects, and the ASP.NET Core shared framework for hosting the MCP SDK. The reusable libraries target `net10.0` and can be used by hosts without the Windows desktop framework.
 
 The [follow-up review](DESIGNER-MCP-APPLICATION-REVIEW.md#verification) records the latest focused test and build results. The [offline acceptance run](#task-10-end-to-end-verification-2026-11-25) records the live Designer checks.
 
@@ -476,7 +495,7 @@ For example, explicitly ensure the standard source in a closed project, then lis
 ```json
 {"tool":"ensure_test_data_source_empty","arguments":{"projectId":"project-id","version":"1.0.0.0"}}
 {"tool":"list_test_data_sources","arguments":{"projectId":"project-id","version":"1.0.0.0"}}
-{"tool":"create_test_data_source","arguments":{"projectId":"project-id","version":"1.0.0.0","expectedRevision":"<revision-from-list>","name":"Orders","dataSource":"CsvFile","targetTypeName":"Example.OrderRow","csvFileName":"orders.csv","csvContent":"Id\\n42","hasHeader":true,"delimiter":","}}
+{"tool":"create_test_data_source","arguments":{"projectId":"project-id","version":"1.0.0.0","expectedRevision":"<revision-from-list>","name":"Orders","dataSource":"CsvFile","targetTypeName":"Example.OrderRow","csvFileName":"orders.csv","csvContent":"Id\n42","hasHeader":true,"delimiter":","}}
 ```
 
 The revision covers saved version files, the authoritative reference snapshot, and source metadata used by the operation. The persistence service does not expose conditional remote writes, so independent service-side writers racing after the snapshot check cannot be excluded.

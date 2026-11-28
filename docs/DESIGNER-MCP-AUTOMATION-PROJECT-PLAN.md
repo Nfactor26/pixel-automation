@@ -4,34 +4,37 @@
 
 An MCP client can create an automation project, manage references, add fixtures and test definitions, add C# data-model files, create and assign data sources, save, reload, and publish. The same project can be edited in Designer. Fixture and case creation uses Designer's standard empty scaffolding. Workflow authoring, test execution, and prefab tools are out of scope.
 
+## Implementation status
+
+Tasks 1–10 are implemented. The endpoint guide lists the tools and shows which revision to use at each step of authoring. The offline acceptance covers the Release Designer endpoint across restart, closed-project authoring while another tab holds unsaved work, and preservation of persisted workflows and prefab references. Live service-backed acceptance remains pending. [Endpoint guide](DesignerMcpEndpoint.md#automation-projects) · [Acceptance results](DesignerMcpTask10Acceptance.md)
+
 ## Architecture
 
-- Add shared authoring services in `Pixel.Automation.Projects` with typed requests and results. Reuse existing project, reference, fixture, case, and data-source persistence, along with the existing serializers and compiler. Extract operations from Designer where both callers need them. Designer owns dialogs, UI dispatch, and editor session state.
-- Add thin tool groups in `Pixel.Automation.Mcp` and reuse its runner and error conventions. Address version-specific operations by project ID and explicit version. Discovery returns available versions, publication state, and the latest active version.
-- Reuse the editor session for the exact target version when open. For a closed version, resolve its own files and services without opening a tab. Metadata reads avoid loading the editor or compiling. Operations against another project preserve the user's active tab and pending edits.
-- Persist each successful mutation and refresh the affected open view. Explicit save flushes pending edits through Designer's existing save sequence. Reload reads persisted state and rejects dirty target state. For a closed version, save verifies persisted state and reload refreshes the project context. Coordinate writes by project version, check revisions for updates, and report conflicts when a write would overwrite an unsaved buffer.
-- Keep project file access, editor references, and compilation reusable for future prefab support. Preserve prefab references and usage records in all writes.
+- `Pixel.Automation.Mcp` hosts the transport and exposes `AutomationProjectMcpTools`. The tools bind typed arguments, call service interfaces, and map typed project failures to MCP error codes. Discovery returns available versions, publication state, and the latest active version.
+- `Pixel.Automation.Projects` owns the project catalog and shared authoring services. The services use the existing persistence, serializers, and compiler. `IAutomationProjectWriteCoordinator` serializes writes to the same project version within Designer. When a write takes an expected revision, the service checks it against the state that operation modifies. Independent service-side writers can still race because the persistence API lacks conditional writes.
+- Designer registers `DesignerAutomationProjectManagementService` as the host adapter. It uses the session lookup and Caliburn.Micro's `IPlatformProvider` to dispatch edit guards, save and reload an exact open version, and refresh its views after commit. Closed targets use their own persisted files and services. Background operations preserve the selected tab and unrelated unsaved edits.
+- The Designer project dialog and MCP share project creation. The version manager and MCP share publishing. Test Explorer and MCP use the same awaited data-source assignment operation, which persists before the view changes. Existing prefab references and usage records are preserved when writing project references or publishing.
 
 ## Data-model compilation
 
 Compile on every MCP C# add or update before accepting the change. Stage the proposed changes together and compile the target version's complete source set with its effective code-editor assembly references. A request can contain multiple interdependent files. Return compiler diagnostics with file and line information on failure. Keep the last saved sources and active assembly if compilation fails. If persistence fails after compilation, report the failure and keep the candidate assembly from becoming current.
 
-After a successful save, refresh an open target's data-model assembly and type provider through Designer's reload path. For a closed target, use a project/version-scoped compiler and type resolver. A later type-dependent operation, such as creating a CSV data source, resolves against the saved sources and references. Reuse a successful build only while those inputs match. Rebuild when inputs change, a current build is unavailable, or Designer restarts. Type discovery for a closed project requires neither an open tab nor execution of initialization scripts or workflows.
+After an MCP model write commits, an open target keeps its current assembly and receives a warning to close and reopen the version to activate the new model. Type-dependent operations such as creating a CSV data source resolve types against the saved sources and effective code-editor references through a project/version-scoped compiler and resolver. They work immediately for closed versions. A cached build is reused while its inputs match and rebuilt when those inputs change or Designer restarts. Type discovery for a closed project requires neither an open tab nor execution of initialization scripts or workflows.
 
-Draft compilation supplies types for authoring. Publish uses the existing version-manager flow to build and store the versioned assembly and apply assembly-reference updates to persisted process files.
+Draft compilation supplies types for authoring. The shared publish service builds and stores the versioned assembly, applies assembly-identity updates to persisted process files, and creates an editable successor when publishing the latest active version.
 
 ### Breaking data-model changes
 
 A successful model build verifies the C# source set. Existing data sources, scripts, and saved workflows can still depend on a removed or renamed type, an accessible member, or its signature.
 
-- Compare the candidate model with the current saved model. Report removed types and members and incompatible signature or accessibility changes. Resolve saved data-source target types against the candidate and include affected source IDs and assigned case IDs when known. Use the existing compiler to check dependent scripts where their project references and globals are available. Report which dependents could not be checked.
-- Reject detected breaking changes by default before saving. Allow an explicit `allowBreakingChanges` request on an editable version if the candidate model compiles. Return the same impact report with the accepted revision so the caller can repair dependents separately. Apply the same policy to file deletion and to type or member changes made through file updates. Do not rewrite scripts, workflows, or source assignments automatically.
+- Compare the candidate model with the current saved model. Report removed types and members and incompatible signature or accessibility changes. Resolve saved data-source target types against the candidate and include affected source IDs and assigned case IDs when known. Report dependent scripts and workflows as unchecked during model authoring.
+- Reject detected breaking changes by default before saving. An explicit `allowBreakingChanges` request on an editable version can accept a compiling candidate and returns the impact report with the committed revision. Callers repair dependents separately. MCP supports adding and updating model files, including changes to types and members. File deletion and rename are outside the current tool surface.
 - Let a data-source update explicitly change its target type and update its backing script or CSV configuration in the same operation. Keep the source ID so existing case assignments remain valid. Workflow repairs use Designer in this phase.
 - Recheck the saved project at publish. Block publication on definite unresolved data-source target types and dependent script compilation errors where compile-only validation is available. Report unchecked dependents separately. Compile-only checks do not certify runtime behavior or CSV mapping.
 
-## Task breakdown for Luna
+## Task breakdown and acceptance criteria
 
-Assign one task at a time. Each task includes its contract, focused tests, and endpoint documentation where applicable.
+The implementation was delivered in the following tasks. See the acceptance results for the verification performed.
 
 ### Architecture checkpoint before Task 3
 
@@ -54,10 +57,3 @@ Assign one task at a time. Each task includes its contract, focused tests, and e
 | 8. Assign data sources | Add `assign_test_case_data_source` and route the Designer drop handler through the same awaitable operation. | Assign and reassign work, including the Empty Data Source. Both IDs belong to the target version. The existing restriction for open cases is preserved. Persist before updating the view so a failed write leaves the old assignment visible. |
 | 9. Publish a project version | Share the complete Designer publish operation, including successor creation when publishing the latest active version. Return the published version and any successor. | Compile failures and definite unresolved dependents leave the target editable. Publishing succeeds after the detected dependency is repaired and produces a loadable versioned assembly. A retry after partial persistence or failed successor creation identifies completed work and creates at most one successor. Published versions reject MCP authoring writes. |
 | 10. Verify the full flow | Add a headless MCP scenario, run Designer acceptance, and document offline and service-backed verification. | Create a project, edit references, add fixture and case definitions, add C# code, create and assign a source, save, reload, and publish. Inspect both versions after restart. Repeat a closed-project edit while a different project has unsaved work. Cover a pre-existing project with workflows and prefab references. |
-
-## Existing Designer paths to reuse
-
-- `AutomationEditorViewModel.DoSave` saves Test Explorer before the project manager and handles failures in the UI. Share the awaitable save sequence so MCP receives persistence failures.
-- `ProjectManager.CompileAndCreateDataModel` currently compiles sources and creates the editor's data-model instance. Extract compilation and type discovery so a closed project can resolve types without constructing an editor or running its initialization.
-- `TestDataSourceDropHandler` currently updates the view and starts persistence without awaiting it. Share an assignment operation that awaits persistence before updating the view.
-- `ProjectVersionViewModel` builds and publishes the version. `ProjectVersionManagerViewModel` creates a successor when the published version was the latest active one. Preserve both steps in the shared operation.

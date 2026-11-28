@@ -15,6 +15,10 @@ Pixel Automation is low code open source tool written in C# .net core for creati
  - Observability for each step executed as part of your test cases.
  - Run your test cases on windows, Linux or Docker containers
 
+## Designer MCP
+
+Use the [Designer MCP guide](docs/DesignerMcpEndpoint.md) to enable the local endpoint and manage applications, controls, and automation projects from an MCP client. The [automation-project architecture and task breakdown](docs/DESIGNER-MCP-AUTOMATION-PROJECT-PLAN.md) and [acceptance results](docs/DesignerMcpTask10Acceptance.md) describe the implementation and verification.
+
 # Demo
 [![selenium-demo](https://img.youtube.com/vi/MSPQjDoT3Qg/maxresdefault.jpg)](https://youtu.be/MSPQjDoT3Qg)
  
