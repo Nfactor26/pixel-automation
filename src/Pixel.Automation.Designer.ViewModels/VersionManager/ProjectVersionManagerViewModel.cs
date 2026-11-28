@@ -1,5 +1,6 @@
 ﻿using Caliburn.Micro;
 using Dawn;
+#nullable enable
 using Notifications.Wpf.Core;
 using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
@@ -8,6 +9,8 @@ using Pixel.Automation.Core.TestData;
 using Pixel.Automation.Editor.Core.Helpers;
 using Pixel.Automation.Editor.Core.Interfaces;
 using Pixel.Automation.Editor.Notifications.Notfications;
+using Pixel.Automation.Designer.ViewModels.Mcp;
+using Pixel.Automation.Projects;
 using Pixel.Automation.Reference.Manager.Contracts;
 using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Interfaces;
@@ -24,8 +27,11 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
         private readonly ILogger logger = Log.ForContext<ProjectVersionManagerViewModel>();
 
         private readonly IDataManagerFactory dataManagerFactory;
-        private readonly IWorkspaceManagerFactory workspaceManagerFactory;
+        private readonly IAutomationProjectPublishService projectPublishService;
+        private readonly IAutomationProjectWriteCoordinator projectWriteCoordinator;
         private readonly IReferenceManagerFactory referenceManagerFactory;
+        private readonly IAutomationProjectSessionLookup sessionLookup;
+        private readonly IPlatformProvider platformProvider;
         private readonly IEventAggregator eventAggregator;
         private readonly INotificationManager notificationManager;
         private readonly ISerializer serializer;
@@ -49,15 +55,20 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
         /// <param name="serializer"></param>
         /// <param name="projectDataManager"></param>
         /// <param name="applicationSettings"></param>
-        public ProjectVersionManagerViewModel(AutomationProject automationProject, IWorkspaceManagerFactory workspaceManagerFactory,
-            IReferenceManagerFactory referenceManagerFactory, IApplicationDataManager applicationDataManager, IProjectDataManager projectDataManager,
+        public ProjectVersionManagerViewModel(AutomationProject automationProject, IAutomationProjectPublishService projectPublishService,
+            IAutomationProjectWriteCoordinator projectWriteCoordinator, IReferenceManagerFactory referenceManagerFactory,
+            IAutomationProjectSessionLookup sessionLookup, IPlatformProvider platformProvider,
+            IApplicationDataManager applicationDataManager, IProjectDataManager projectDataManager,
             IDataManagerFactory dataManagerFactory, IPrefabDataManager prefabDataManager,
             ISerializer serializer, IApplicationFileSystem applicationFileSystem,
             IEventAggregator eventAggregator, INotificationManager notificationManager, ApplicationSettings applicationSettings)
         {
             this.DisplayName = "Manage Project Versions";
-            this.workspaceManagerFactory = Guard.Argument(workspaceManagerFactory, nameof(workspaceManagerFactory)).NotNull().Value;
+            this.projectPublishService = Guard.Argument(projectPublishService, nameof(projectPublishService)).NotNull().Value;
+            this.projectWriteCoordinator = Guard.Argument(projectWriteCoordinator, nameof(projectWriteCoordinator)).NotNull().Value;
             this.referenceManagerFactory = Guard.Argument(referenceManagerFactory, nameof(referenceManagerFactory)).NotNull().Value;
+            this.sessionLookup = Guard.Argument(sessionLookup, nameof(sessionLookup)).NotNull().Value;
+            this.platformProvider = Guard.Argument(platformProvider, nameof(platformProvider)).NotNull().Value;
             this.serializer = Guard.Argument(serializer, nameof(serializer)).NotNull().Value;           
             this.applicationFileSystem = Guard.Argument(applicationFileSystem, nameof(applicationFileSystem)).NotNull().Value;
             this.eventAggregator = Guard.Argument(eventAggregator, nameof(eventAggregator)).NotNull().Value;
@@ -72,8 +83,7 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
           
             foreach (var version in this.automationProject.AvailableVersions)
             {
-                IProjectFileSystem projectFileSystem = new ProjectFileSystem(serializer, applicationSettings);
-                AvailableVersions.Add(new ProjectVersionViewModel(this.automationProject, version, projectFileSystem, referenceManagerFactory));
+                AvailableVersions.Add(new ProjectVersionViewModel(this.automationProject, version));
             }
         }
 
@@ -88,14 +98,28 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
                 Guard.Argument(projectVersionViewModel, nameof(projectVersionViewModel)).NotNull();
                 if (!projectVersionViewModel.IsPublished)
                 {
-                    bool isLatestActieVersion = automationProject.LatestActiveVersion.Version.Equals(projectVersionViewModel.Version);
-                    await projectVersionViewModel.PublishAsync(this.workspaceManagerFactory, this.projectDataManager);
-                    if (isLatestActieVersion)
+                    var expectedRevision = projectDataManager.GetProjectVersionRevision(
+                        automationProject.ProjectId, projectVersionViewModel.ProjectVersion);
+                    var result = await projectPublishService.PublishAsync(automationProject.ProjectId,
+                        projectVersionViewModel.Version, expectedRevision,
+                        validateBeforePublish: () => ValidateOpenEditorAsync(projectVersionViewModel.Version));
+                    projectVersionViewModel.ApplyPublishedResult(result);
+                    if (result.SuccessorVersion != null)
                     {
-                        await CloneAsync(projectVersionViewModel);
+                        var successor = new VersionInfo(new Version(result.SuccessorVersion)) { IsActive = true };
+                        if (!automationProject.AvailableVersions.Any(item => item.Version.Equals(successor.Version)))
+                            automationProject.AvailableVersions.Add(successor);
+                        if (!AvailableVersions.Any(item => item.Version.Equals(successor.Version)))
+                            AvailableVersions.Add(new ProjectVersionViewModel(automationProject, successor));
                     }
                     this.wasPublishedOrCloned = true;
-                    logger.Information("Version {0} for project : {1} is published now.", projectVersionViewModel.Version, this.automationProject.Name);
+                    var refreshWarning = await RefreshPublishedEditorAsync(projectVersionViewModel.Version);
+                    var warning = string.IsNullOrWhiteSpace(result.Warning) ? refreshWarning :
+                        string.IsNullOrWhiteSpace(refreshWarning) ? result.Warning : result.Warning + " " + refreshWarning;
+                    if (!string.IsNullOrWhiteSpace(warning))
+                        await notificationManager.ShowWarningNotificationAsync(warning);
+                    logger.Information("Version {ProjectVersion} for project {ProjectId} was published.",
+                        projectVersionViewModel.Version, automationProject.ProjectId);
                 }
             }
             catch (Exception ex)
@@ -118,10 +142,9 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
                 if (projectVersionViewModel.IsPublished)
                 {
                     //Create a new active version from selected version
-                    VersionInfo newVersion = await projectVersionViewModel.CloneAsync(this.projectDataManager);
-                    IProjectFileSystem projectFileSystem = new ProjectFileSystem(serializer, this.applicationSettings);
-                    projectFileSystem.Initialize(this.automationProject, newVersion);
-                    this.AvailableVersions.Add(new ProjectVersionViewModel(this.automationProject, newVersion, projectFileSystem, referenceManagerFactory));
+                    VersionInfo newVersion = await projectWriteCoordinator.ExecuteProjectAsync(automationProject.ProjectId,
+                        () => projectVersionViewModel.CloneAsync(projectDataManager));
+                    this.AvailableVersions.Add(new ProjectVersionViewModel(this.automationProject, newVersion));
                     this.wasPublishedOrCloned = true;
                 }
             }
@@ -130,6 +153,43 @@ namespace Pixel.Automation.Designer.ViewModels.VersionManager
                 logger.Error(ex, "There was an error while trying to clone version : '{0}'", projectVersionViewModel?.Version);
                 await notificationManager.ShowErrorNotificationAsync(ex);
             }           
+        }
+
+        private async Task ValidateOpenEditorAsync(Version version)
+        {
+            AutomationProjectManagementException? conflict = null;
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(automationProject.ProjectId, version);
+                if (editor != null && (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync()))
+                    conflict = new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyPublishConflict,
+                        "The target project version has unsaved editor changes. Save them before publishing.", automationProject.ProjectId);
+            });
+            if (conflict != null) throw conflict;
+        }
+
+        private async Task<string?> RefreshPublishedEditorAsync(Version version)
+        {
+            string? warning = null;
+            try
+            {
+                await platformProvider.OnUIThreadAsync(async () =>
+                {
+                    var editor = sessionLookup.Find(automationProject.ProjectId, version);
+                    if (editor == null) return;
+                    if (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync())
+                    {
+                        warning = "The version was published, but the open editor acquired unsaved changes during publication. Its view was preserved; close or reload it to see the published model.";
+                        return;
+                    }
+                    await editor.ReloadFromPersistedStateAsync();
+                });
+            }
+            catch (Exception exception)
+            {
+                warning = $"The version was published, but its open Designer view could not be refreshed: {exception.Message}";
+            }
+            return warning;
         }
 
         /// <summary>

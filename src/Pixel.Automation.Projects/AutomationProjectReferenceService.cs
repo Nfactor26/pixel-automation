@@ -173,6 +173,9 @@ public sealed class AutomationProjectReferenceService : IAutomationProjectRefere
             return await writeCoordinator.ExecuteAsync(projectId, version, async () =>
             {
                 var (project, versionInfo) = GetProjectVersion(projectId, version);
+                if (!versionInfo.IsActive)
+                    throw Failure(AutomationProjectManagementErrorCode.PublishedVersionNotEditable,
+                        $"Published project version '{version}' cannot be changed.", projectId);
                 var references = await projectDataManager.ReadProjectReferencesAsync(project, versionInfo).ConfigureAwait(false);
                 var currentRevision = GetReferencesRevision(projectId, versionInfo, references);
                 if (string.IsNullOrWhiteSpace(expectedRevision))

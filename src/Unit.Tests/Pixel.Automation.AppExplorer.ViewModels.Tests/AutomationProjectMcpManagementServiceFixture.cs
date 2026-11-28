@@ -103,6 +103,40 @@ public sealed class AutomationProjectMcpManagementServiceFixture
     }
 
     [Test]
+    public async Task PublishRejectsAnUnsavedExactTargetEditorBeforeCallingThePublishOperation()
+    {
+        var project = CreateProject("dirty-publish-project");
+        var version = project.LatestActiveVersion.Version;
+        var editor = CreateEditor(project, hasUnsavedChanges: true);
+        var registry = new DesignerAutomationProjectSessionRegistry();
+        registry.Attach(() => new[] { editor });
+        var projectDataManager = Substitute.For<IProjectDataManager>();
+        projectDataManager.GetProjectById(project.ProjectId).Returns(project);
+        var platformProvider = Substitute.For<IPlatformProvider>();
+        platformProvider.OnUIThreadAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+        var publishService = Substitute.For<IAutomationProjectPublishService>();
+        publishService.PublishAsync(project.ProjectId, version, "revision", Arg.Any<CancellationToken>(),
+            Arg.Any<Func<Task>>()).Returns(async call =>
+        {
+            await call.Arg<Func<Task>>()();
+            return new AutomationProjectPublishResult(project.ProjectId, version.ToString(), "new-revision",
+                "Sample.v1.0", true, null, Array.Empty<string>());
+        });
+        var managementService = new DesignerAutomationProjectManagementService(new AutomationProjectCatalog(projectDataManager),
+            registry, Substitute.For<IAutomationProjectCreationService>(), Substitute.For<IHome>(), platformProvider,
+            new AutomationProjectWriteCoordinator(), Substitute.For<IAutomationProjectReferenceService>(),
+            Substitute.For<IAutomationProjectFixtureService>(), publishService: publishService);
+
+        var conflict = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+            await managementService.PublishProjectAsync(project.ProjectId, version, "revision"));
+
+        Assert.That(conflict!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.DirtyPublishConflict));
+        await editor.DidNotReceive().ReloadFromPersistedStateAsync();
+        await publishService.Received(1).PublishAsync(project.ProjectId, version, "revision",
+            Arg.Any<CancellationToken>(), Arg.Any<Func<Task>>());
+    }
+
+    [Test]
     public async Task DataModelWriteReportsDeferredOpenEditorActivationWithoutRunningReload()
     {
         var project = CreateProject("deferred-model-project");
@@ -493,6 +527,22 @@ public sealed class AutomationProjectMcpManagementServiceFixture
                 new EditorReferencesUpdate(CommonEditorReferences: Array.Empty<string>())));
         Assert.That(stale!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.RevisionConflict));
         await referenceManager.Received(1).SetEditorReferencesAsync(Arg.Any<EditorReferences>());
+    }
+
+    [Test]
+    public async Task ReferenceUpdateRejectsPublishedVersionBeforeWriting()
+    {
+        var project = CreateProject("published-reference-project");
+        var version = project.LatestActiveVersion.Version;
+        var (service, _, referenceManager, _, _) = CreateReferenceService(project, CreateReferences(), "published-revision");
+        project.AvailableVersions.Single().IsActive = false;
+
+        var failure = await Assert.ThrowsAsync<AutomationProjectManagementException>(async () =>
+            await service.UpdateProjectReferencesAsync(project.ProjectId, version,
+                "published-revision", new EditorReferencesUpdate(ScriptImports: Array.Empty<string>())));
+
+        Assert.That(failure!.Code, Is.EqualTo(AutomationProjectManagementErrorCode.PublishedVersionNotEditable));
+        await referenceManager.DidNotReceive().SetEditorReferencesAsync(Arg.Any<EditorReferences>());
     }
 
     [Test]

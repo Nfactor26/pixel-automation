@@ -6,7 +6,9 @@ using Pixel.Automation.Core;
 using Pixel.Automation.Core.Interfaces;
 using Pixel.Automation.Core.Models;
 using Pixel.Automation.Designer.ViewModels.VersionManager;
+using Pixel.Automation.Designer.ViewModels.Mcp;
 using Pixel.Automation.Editor.Core.Interfaces;
+using Pixel.Automation.Projects;
 using Pixel.Automation.Reference.Manager.Contracts;
 using Pixel.Persistence.Services.Client;
 using Pixel.Persistence.Services.Client.Interfaces;
@@ -27,11 +29,18 @@ namespace Pixel.Automation.Designer.ViewModels.Factory
         private readonly IEventAggregator eventAggregator;
         private readonly IApplicationFileSystem applicationFileSystem;
         private readonly ApplicationSettings applicationSettings;
+        private readonly IAutomationProjectPublishService projectPublishService;
+        private readonly IAutomationProjectWriteCoordinator projectWriteCoordinator;
+        private readonly IAutomationProjectSessionLookup sessionLookup;
+        private readonly IPlatformProvider platformProvider;
 
         public VersionManagerFactory(ISerializer serializer, IWorkspaceManagerFactory workspaceManagerFactory, 
             IReferenceManagerFactory referenceManagerFactory, IApplicationDataManager applicationDataManager,
             IPrefabDataManager prefabDataManager, IProjectDataManager projectDataManager, IDataManagerFactory projectAssetsDataManagerFactory,
-            IEventAggregator eventAggregator, INotificationManager notificationManager, ApplicationSettings applicationSettings, IApplicationFileSystem applicationFileSystem)
+            IEventAggregator eventAggregator, INotificationManager notificationManager, ApplicationSettings applicationSettings,
+            IApplicationFileSystem applicationFileSystem, IAutomationProjectPublishService projectPublishService,
+            IAutomationProjectWriteCoordinator projectWriteCoordinator,
+            IAutomationProjectSessionLookup sessionLookup, IPlatformProvider platformProvider)
         {
             this.serializer = Guard.Argument(serializer, nameof(serializer)).NotNull().Value;
             this.workspaceManagerFactory = Guard.Argument(workspaceManagerFactory, nameof(workspaceManagerFactory)).NotNull().Value;
@@ -44,6 +53,10 @@ namespace Pixel.Automation.Designer.ViewModels.Factory
             this.notificationManager = Guard.Argument(notificationManager, nameof(notificationManager)).NotNull().Value;
             this.applicationSettings = Guard.Argument(applicationSettings, nameof(applicationSettings)).NotNull();
             this.applicationFileSystem = Guard.Argument(applicationFileSystem, nameof(applicationFileSystem)).NotNull().Value;
+            this.projectPublishService = Guard.Argument(projectPublishService, nameof(projectPublishService)).NotNull().Value;
+            this.projectWriteCoordinator = Guard.Argument(projectWriteCoordinator, nameof(projectWriteCoordinator)).NotNull().Value;
+            this.sessionLookup = Guard.Argument(sessionLookup, nameof(sessionLookup)).NotNull().Value;
+            this.platformProvider = Guard.Argument(platformProvider, nameof(platformProvider)).NotNull().Value;
         }
 
         public IVersionManager CreatePrefabVersionManager(PrefabProject prefabProject)
@@ -54,7 +67,9 @@ namespace Pixel.Automation.Designer.ViewModels.Factory
 
         public IVersionManager CreateProjectVersionManager(AutomationProject automationProject)
         {           
-            return new ProjectVersionManagerViewModel(automationProject, this.workspaceManagerFactory, this.referenceManagerFactory, 
+            return new ProjectVersionManagerViewModel(automationProject, this.projectPublishService, this.projectWriteCoordinator,
+                this.referenceManagerFactory,
+                this.sessionLookup, this.platformProvider,
                 this.applicationDataManager, this.projectDataManager, this.projectAssetsDataManagerFactory, this.prefabDataManager, this.serializer, applicationFileSystem,
                this.eventAggregator, this.notificationManager, this.applicationSettings);
         }

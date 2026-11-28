@@ -25,6 +25,8 @@ public sealed record AutomationProjectDataModelImpact(IReadOnlyList<string> Brea
     IReadOnlyList<string> UncheckedDependents);
 public sealed record AutomationProjectDataModelWriteResult(string ProjectId, string Version, string Revision,
     IReadOnlyList<string> Files, AutomationProjectDataModelImpact Impact, string? Warning = null);
+public sealed record AutomationProjectPublishModel(string AssemblyName, byte[] AssemblyBytes,
+    IReadOnlyList<string> UnresolvedDataSources, IReadOnlyList<string> UncheckedDependents);
 public sealed record AutomationProjectDataModelFileResult(string ProjectId, string Version, string FileName,
     string Revision, string Content, string? PendingRecoveryId = null, string? Warning = null);
 public sealed class AutomationProjectPendingDataModelWrite
@@ -84,6 +86,8 @@ public interface IAutomationProjectDataModelService
     /// <summary>Resolves against committed source and reference files while the caller holds the shared version coordinator.</summary>
     Task<Type?> ResolveTypeWithinWriteAsync(string projectId, Version version, string typeName,
         CancellationToken cancellationToken = default);
+    Task<AutomationProjectPublishModel> CompileForPublishWithinWriteAsync(string projectId, Version version,
+        ProjectReferences references, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Stages, compiles, and persists C# data-model source for exact project versions.</summary>
@@ -293,6 +297,80 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
         var assembly = GetOrCompile(project, versionInfo, sources, references.EditorReferences.GetCodeEditorReferences(), fingerprint, projectId).Assembly;
         return assembly.GetType(typeName, throwOnError: false, ignoreCase: false) ??
             assembly.GetTypes().FirstOrDefault(candidate => candidate.Name == typeName);
+    }
+
+    public async Task<AutomationProjectPublishModel> CompileForPublishWithinWriteAsync(string projectId, Version version,
+        ProjectReferences references, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(references);
+        var (project, versionInfo, fileSystem) = Resolve(projectId, version);
+        if (ReadPendingWrite(fileSystem) is { } pending)
+            throw ManagementFailure(AutomationProjectManagementErrorCode.DataModelReconciliationRequired,
+                $"Data-model batch '{pending.RecoveryId}' has incomplete persistence. Reconcile that exact batch before publishing.",
+                projectId, pending.RecoveryId);
+
+        var remainingPending = await DownloadSourcesAsync(project, versionInfo, fileSystem, cancellationToken)
+            .ConfigureAwait(false);
+        if (remainingPending != null)
+            throw ManagementFailure(AutomationProjectManagementErrorCode.DataModelReconciliationRequired,
+                $"Data-model batch '{remainingPending.RecoveryId}' has incomplete persistence. Reconcile that exact batch before publishing.",
+                projectId, remainingPending.RecoveryId);
+
+        var sources = ReadSources(fileSystem.DataModelDirectory);
+        var assemblyName = $"{project.Namespace}.v{version.Major}.{version.Minor}";
+        using var compiled = CompileCore(project, sources,
+            references.EditorReferences.GetCodeEditorReferences().ToArray(), projectId, assemblyName);
+
+        var unresolvedSources = new List<string>();
+        var uncheckedDependents = new List<string>();
+        var dataSourceIds = references.TestDataSources.SelectMany(group => group.Collection)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var dataSourceId in dataSourceIds)
+        {
+            var metadataFile = Path.Combine(fileSystem.TestDataRepository, dataSourceId + ".dat");
+            TestDataSource? source;
+            try
+            {
+                if (!File.Exists(metadataFile))
+                {
+                    uncheckedDependents.Add($"Data-source metadata for saved member '{dataSourceId}' is unavailable locally.");
+                    continue;
+                }
+                source = serializer.Deserialize<TestDataSource>(metadataFile);
+            }
+            catch (Exception exception)
+            {
+                uncheckedDependents.Add($"Data-source metadata for saved member '{dataSourceId}' could not be read: {exception.Message}");
+                continue;
+            }
+
+            if (source == null || source.IsDeleted)
+                continue;
+
+            if (!string.Equals(source.DataSourceId, dataSourceId, StringComparison.Ordinal))
+            {
+                uncheckedDependents.Add($"Data-source metadata file '{Path.GetFileName(metadataFile)}' does not match saved member '{dataSourceId}'.");
+                continue;
+            }
+
+            if (source.MetaData?.TargetTypeName is not { Length: > 0 } targetType)
+            {
+                uncheckedDependents.Add($"Data source '{source.DataSourceId}' has no saved target type to validate.");
+                continue;
+            }
+
+            if (compiled.Assembly.GetType(targetType, throwOnError: false, ignoreCase: false) == null &&
+                compiled.Assembly.GetExportedTypes().All(type => !string.Equals(type.Name, targetType, StringComparison.Ordinal)))
+            {
+                unresolvedSources.Add($"Data source '{source.DataSourceId}' targets missing model type '{targetType}'.");
+            }
+
+        }
+
+        uncheckedDependents.Add("Saved workflow expressions and initialization scripts were not checked; publishing never executes them.");
+        return new AutomationProjectPublishModel(assemblyName, compiled.AssemblyBytes, unresolvedSources,
+            uncheckedDependents.Distinct(StringComparer.Ordinal).ToArray());
     }
 
     private async Task<AutomationProjectDataModelWriteResult> WriteFilesAsync(string projectId, Version version,
@@ -509,7 +587,7 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
     }
 
     private CompiledModel CompileCore(AutomationProject project, IReadOnlyDictionary<string, string> sources,
-        IReadOnlyList<string> references, string projectId)
+        IReadOnlyList<string> references, string projectId, string? outputAssemblyName = null)
     {
         if (sources.Count == 0)
             throw ManagementFailure(AutomationProjectManagementErrorCode.InvalidDataModelFiles,
@@ -531,12 +609,17 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
             workspace.AddProject(ProjectName, project.Namespace, Array.Empty<string>());
             foreach (var source in sources)
                 workspace.AddDocument(source.Key, ProjectName, source.Value);
-            using var result = workspace.CompileProject(ProjectName, "AutomationModel_" + Guid.NewGuid().ToString("N"));
+            using var result = workspace.CompileProject(ProjectName,
+                outputAssemblyName ?? "AutomationModel_" + Guid.NewGuid().ToString("N"));
             loadContext = new ModelAssemblyLoadContext("AutomationModel_" + Guid.NewGuid().ToString("N"), effectiveReferences);
+            result.AssemblyStream.Position = 0;
+            using var assemblyImage = new MemoryStream();
+            result.AssemblyStream.CopyTo(assemblyImage);
+            var assemblyBytes = assemblyImage.ToArray();
             result.AssemblyStream.Position = 0;
             result.PdbStream.Position = 0;
             var assembly = loadContext.LoadFromStream(result.AssemblyStream, result.PdbStream);
-            return new CompiledModel(assembly, loadContext);
+            return new CompiledModel(assembly, loadContext, assemblyBytes);
         }
         catch (CompilationErrorException exception)
         {
@@ -931,9 +1014,11 @@ public sealed class AutomationProjectDataModelService : IAutomationProjectDataMo
         }
     }
 
-    private sealed class CompiledModel(Assembly assembly, AssemblyLoadContext loadContext)
+    private sealed class CompiledModel(Assembly assembly, AssemblyLoadContext loadContext, byte[] assemblyBytes) : IDisposable
     {
         public Assembly Assembly { get; } = assembly;
+        public byte[] AssemblyBytes { get; } = assemblyBytes;
         public void Unload() => loadContext.Unload();
+        public void Dispose() => Unload();
     }
 }

@@ -74,6 +74,16 @@ public sealed record AutomationProjectVersionSummary(string Version, bool IsActi
 public sealed record AutomationProjectVersionDetail(AutomationProjectSummary Project,
     AutomationProjectVersionSummary RequestedVersion, string Revision, string? Warning = null);
 
+public sealed record AutomationProjectPublishResult(string ProjectId, string Version, string Revision,
+    string AssemblyName, bool IsPublished, string? SuccessorVersion,
+    IReadOnlyList<string> UncheckedDependents, string? Warning = null);
+
+public interface IAutomationProjectPublishService
+{
+    Task<AutomationProjectPublishResult> PublishAsync(string projectId, Version version, string expectedRevision,
+        CancellationToken cancellationToken = default, Func<Task>? validateBeforePublish = null);
+}
+
 /// <summary>Creates and coordinates mutations for Designer automation projects.</summary>
 public interface IAutomationProjectManagementService
 {
@@ -82,6 +92,8 @@ public interface IAutomationProjectManagementService
         CancellationToken cancellationToken = default);
     Task<AutomationProjectVersionDetail> ReloadProjectAsync(string projectId, Version version, string expectedRevision,
         CancellationToken cancellationToken = default);
+    Task<AutomationProjectPublishResult> PublishProjectAsync(string projectId, Version version,
+        string expectedRevision, CancellationToken cancellationToken = default);
     Task<AutomationProjectReferencesDetail> GetProjectReferencesAsync(string projectId, Version version,
         CancellationToken cancellationToken = default);
     Task<AutomationProjectReferencesDetail> UpdateProjectReferencesAsync(string projectId, Version version,
@@ -146,6 +158,8 @@ public sealed record AutomationProjectControlReference(string ApplicationId, str
 /// <summary>Serializes writes and reloads for an exact project version.</summary>
 public interface IAutomationProjectWriteCoordinator
 {
+    Task<T> ExecuteProjectAsync<T>(string projectId, Func<Task<T>> action,
+        CancellationToken cancellationToken = default);
     Task<T> ExecuteAsync<T>(string projectId, Version version, Func<Task<T>> action,
         CancellationToken cancellationToken = default);
     Task ExecuteAsync(string projectId, Version version, Func<Task> action,
@@ -155,6 +169,18 @@ public interface IAutomationProjectWriteCoordinator
 public sealed class AutomationProjectWriteCoordinator : IAutomationProjectWriteCoordinator
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> versionLocks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> projectLocks = new(StringComparer.Ordinal);
+
+    public async Task<T> ExecuteProjectAsync<T>(string projectId, Func<Task<T>> action,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentNullException.ThrowIfNull(action);
+        var projectLock = projectLocks.GetOrAdd(projectId, _ => new SemaphoreSlim(1, 1));
+        await projectLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await action().ConfigureAwait(false); }
+        finally { projectLock.Release(); }
+    }
 
     public async Task<T> ExecuteAsync<T>(string projectId, Version version, Func<Task<T>> action,
         CancellationToken cancellationToken = default)

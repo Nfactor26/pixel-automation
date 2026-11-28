@@ -7,6 +7,7 @@ using Pixel.Scripting.Common.CSharp;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -49,6 +50,11 @@ namespace Pixel.Scripting.Engine.CSharp
             this.scriptOptions = this.scriptOptions.WithEmitDebugInformation(true);
                 
             logger.Information($"{nameof(ScriptEngineFactory)} created and initialized.");
+        }
+
+        public IScriptEngineFactory CreateIsolatedFactory()
+        {
+            return new ScriptEngineFactory();
         }
 
         /// <summary>
@@ -181,6 +187,18 @@ namespace Pixel.Scripting.Engine.CSharp
                     }                  
                     this.scriptOptions = this.scriptOptions.AddReferences(assembly);
                 }
+                return this;
+            }
+        }
+
+        public IScriptEngineFactory WithAdditionalAssemblyReferenceImage(byte[] assemblyImage)
+        {
+            Guard.Argument(assemblyImage).NotNull().NotEmpty();
+
+            lock (locker)
+            {
+                var metadataReference = MetadataReference.CreateFromImage(ImmutableArray.CreateRange(assemblyImage));
+                this.scriptOptions = this.scriptOptions.AddReferences(metadataReference);
                 return this;
             }
         }

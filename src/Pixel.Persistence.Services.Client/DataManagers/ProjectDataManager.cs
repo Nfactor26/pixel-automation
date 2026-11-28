@@ -339,7 +339,18 @@ public class ProjectDataManager : IProjectDataManager
     {
         if (IsOnlineMode)
         {
-            await this.projectsClient.AddProjectVersionAsync(automationProject.ProjectId, newVersion, versionToClone);
+            // Re-read the server metadata before posting so retrying an acknowledged create does not duplicate a version.
+            var remoteProject = await this.projectsClient.GetByIdAsync(automationProject.ProjectId).ConfigureAwait(false);
+            var remoteVersion = remoteProject.AvailableVersions.SingleOrDefault(candidate =>
+                candidate.Version.Equals(newVersion.Version));
+            if (remoteVersion == null)
+            {
+                remoteVersion = await this.projectsClient.AddProjectVersionAsync(automationProject.ProjectId,
+                    newVersion, versionToClone).ConfigureAwait(false);
+            }
+            newVersion.IsActive = remoteVersion.IsActive;
+            newVersion.DataModelAssembly = remoteVersion.DataModelAssembly;
+            newVersion.PublishedOn = remoteVersion.PublishedOn;
             await DownloadProjectDataFilesAsync(automationProject, newVersion);
         }   
         else
@@ -356,19 +367,38 @@ public class ProjectDataManager : IProjectDataManager
                 // Copy each file into the new directory.
                 foreach (FileInfo fi in source.GetFiles())
                 {
+                    if (Path.GetExtension(fi.Name).Equals(".pending", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                     fi.CopyTo(Path.Combine(target.FullName, fi.Name), true);
                 }
 
                 // Copy each subdirectory using recursion.
                 foreach (DirectoryInfo diSourceSubDir in source.GetDirectories())
                 {
+                    if (diSourceSubDir.Name.Equals(Constants.TemporaryDirectory, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                     DirectoryInfo nextTargetSubDir = target.CreateSubdirectory(diSourceSubDir.Name);
                     CopyAll(diSourceSubDir, nextTargetSubDir);
                 }
             }
         }
 
-        automationProject.AvailableVersions.Add(newVersion);
+        var localVersion = automationProject.AvailableVersions.SingleOrDefault(candidate =>
+            candidate.Version.Equals(newVersion.Version));
+        if (localVersion == null)
+        {
+            automationProject.AvailableVersions.Add(newVersion);
+        }
+        else
+        {
+            localVersion.IsActive = newVersion.IsActive;
+            localVersion.DataModelAssembly = newVersion.DataModelAssembly;
+            localVersion.PublishedOn = newVersion.PublishedOn;
+        }
         string automationProjectsFile =this.applicationFileSystem.GetAutomationProjectFile(automationProject);
         serializer.Serialize(automationProjectsFile, automationProject);
         logger.Information("Added version : '{0}' for automation project : '{1}' cloned from version : '{2}'.", newVersion, automationProject.Name, versionToClone);

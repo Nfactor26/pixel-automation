@@ -26,6 +26,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
     private readonly IAutomationProjectTestCaseService? testCaseService;
     private readonly IAutomationProjectDataModelService? dataModelService;
     private readonly IAutomationProjectDataSourceService? dataSourceService;
+    private readonly IAutomationProjectPublishService? publishService;
 
     public DesignerAutomationProjectManagementService(IAutomationProjectCatalog catalog,
         IAutomationProjectSessionLookup sessionLookup, IAutomationProjectCreationService creationService,
@@ -33,7 +34,8 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         IAutomationProjectReferenceService referenceService, IAutomationProjectFixtureService fixtureService,
         IAutomationProjectTestCaseService? testCaseService = null,
         IAutomationProjectDataModelService? dataModelService = null,
-        IAutomationProjectDataSourceService? dataSourceService = null)
+        IAutomationProjectDataSourceService? dataSourceService = null,
+        IAutomationProjectPublishService? publishService = null)
     {
         this.catalog = catalog;
         this.sessionLookup = sessionLookup;
@@ -46,6 +48,7 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
         this.testCaseService = testCaseService;
         this.dataModelService = dataModelService;
         this.dataSourceService = dataSourceService;
+        this.publishService = publishService;
     }
 
     public async Task<AutomationProjectVersionDetail> CreateProjectAsync(string name,
@@ -74,6 +77,50 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
                     "The target project version has unsaved process, fixture, or case edits.", projectId);
             await editor.ReloadFromPersistedStateAsync();
         }, cancellationToken);
+
+    public async Task<AutomationProjectPublishResult> PublishProjectAsync(string projectId, Version version,
+        string expectedRevision, CancellationToken cancellationToken = default)
+    {
+        async Task ValidateTargetEditorAsync()
+        {
+            AutomationProjectManagementException? conflict = null;
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor != null && (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync()))
+                    conflict = new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyPublishConflict,
+                        "The target project version has unsaved process, test, or data-model edits. Save them before publishing.", projectId);
+            });
+            if (conflict != null) throw conflict;
+        }
+
+        var result = await (publishService ?? throw new InvalidOperationException("Project publish service is unavailable."))
+            .PublishAsync(projectId, version, expectedRevision, cancellationToken, ValidateTargetEditorAsync)
+            .ConfigureAwait(false);
+
+        string? warning = result.Warning;
+        try
+        {
+            await platformProvider.OnUIThreadAsync(async () =>
+            {
+                var editor = sessionLookup.Find(projectId, version);
+                if (editor == null) return;
+                if (editor.HasUnsavedChanges || await editor.HasUnsavedDataModelChangesAsync())
+                {
+                    warning = JoinWarnings(warning,
+                        "Publishing committed, but the exact open editor acquired new unsaved edits during publication. Its view was left intact; close or reload this version to see the published model.");
+                    return;
+                }
+                await editor.ReloadFromPersistedStateAsync();
+            });
+        }
+        catch (Exception exception)
+        {
+            warning = JoinWarnings(warning, $"Publishing committed, but Designer could not refresh the open version: {exception.Message}");
+            logger.Warning(exception, "Published {ProjectId} version {ProjectVersion}; exact editor refresh failed", projectId, version);
+        }
+        return result with { Warning = warning };
+    }
 
     public Task<AutomationProjectReferencesDetail> GetProjectReferencesAsync(string projectId, Version version,
         CancellationToken cancellationToken = default) => referenceService.GetReferencesAsync(projectId, version, cancellationToken);
@@ -389,6 +436,9 @@ public sealed class DesignerAutomationProjectManagementService : IAutomationProj
 
     private IAutomationProjectDataModelService RequireDataModelService() => dataModelService ??
         throw new InvalidOperationException("Data-model service is unavailable.");
+
+    private static string? JoinWarnings(string? first, string second) =>
+        string.IsNullOrWhiteSpace(first) ? second : first + " " + second;
 
     private async Task EnsureDataModelCanChangeAsync(string projectId, Version version)
     {

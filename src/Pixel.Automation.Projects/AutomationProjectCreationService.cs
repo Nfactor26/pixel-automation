@@ -297,5 +297,9 @@ public enum AutomationProjectManagementErrorCode
     DataSourceRecoveryIdentityMismatch,
     UnknownDataSourceTargetType,
     InvalidDataSourceTargetType,
-    UnsavedDataSourceConflict
+    UnsavedDataSourceConflict,
+    PublishValidationFailed,
+    PublishPartialFailure,
+    PublishRecoveryRequired,
+    DirtyPublishConflict
 }

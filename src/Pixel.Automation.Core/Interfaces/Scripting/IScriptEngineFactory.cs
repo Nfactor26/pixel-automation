@@ -5,6 +5,9 @@ namespace Pixel.Automation.Core
 {
     public interface IScriptEngineFactory
     {
+        /// <summary>Create an isolated factory with the standard defaults and no project-specific mutations.</summary>
+        IScriptEngineFactory CreateIsolatedFactory();
+
         /// <summary>
         /// Add directories relative to base directory where #r and #load references can be resolved
         /// </summary>     
@@ -48,6 +51,9 @@ namespace Pixel.Automation.Core
         /// </summary>
         /// <param name="assemblyReferences"></param>
         IScriptEngineFactory WithAdditionalAssemblyReferences(IEnumerable<string> assemblyReferences);
+
+        /// <summary>Add a compiler-only assembly reference from an in-memory PE image.</summary>
+        IScriptEngineFactory WithAdditionalAssemblyReferenceImage(byte[] assemblyImage);
 
 
         /// <summary>

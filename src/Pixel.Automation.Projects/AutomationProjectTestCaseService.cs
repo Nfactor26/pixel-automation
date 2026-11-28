@@ -387,6 +387,9 @@ public sealed class AutomationProjectTestCaseService : IAutomationProjectTestCas
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var (project, info) = Resolve(projectId, version);
+                if (!info.IsActive)
+                    throw Failure(AutomationProjectManagementErrorCode.PublishedVersionNotEditable,
+                        $"Published project version '{version}' cannot be changed.", projectId);
                 var refs = await projectDataManager.ReadProjectReferencesAsync(project, info).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(expectedRevision))
                     throw Failure(AutomationProjectManagementErrorCode.RevisionRequired,

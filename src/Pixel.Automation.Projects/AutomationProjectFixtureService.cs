@@ -387,6 +387,9 @@ public sealed class AutomationProjectFixtureService : IAutomationProjectFixtureS
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var (project, versionInfo) = Resolve(projectId, version!);
+                if (!versionInfo.IsActive)
+                    throw Failure(AutomationProjectManagementErrorCode.PublishedVersionNotEditable,
+                        $"Published project version '{version}' cannot be changed.", projectId);
                 var references = await projectDataManager.ReadProjectReferencesAsync(project, versionInfo).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(expectedRevision))
                     throw Failure(AutomationProjectManagementErrorCode.RevisionRequired,

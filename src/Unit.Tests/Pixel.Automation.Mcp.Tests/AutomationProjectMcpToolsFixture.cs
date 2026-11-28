@@ -51,6 +51,9 @@ public sealed class AutomationProjectMcpToolsFixture
                 "Initial asset persistence failed.", "partial-project"));
         managementService.SaveProjectAsync("open-project", new Version(1, 0), "revision-open-1.0",
             Arg.Any<CancellationToken>()).Returns(createdDetail);
+        managementService.PublishProjectAsync("open-project", new Version(1, 0), "revision-open-1.0",
+            Arg.Any<CancellationToken>()).Returns(new AutomationProjectPublishResult("open-project", "1.0",
+                "published-revision", "Sample.v1.0", true, null, Array.Empty<string>()));
         managementService.ReloadProjectAsync("open-project", new Version(1, 0), "revision-open-1.0",
             Arg.Any<CancellationToken>()).Returns<Task<AutomationProjectVersionDetail>>(_ =>
                 throw new AutomationProjectManagementException(AutomationProjectManagementErrorCode.DirtyReloadConflict,
@@ -141,6 +144,7 @@ public sealed class AutomationProjectMcpToolsFixture
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("create_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("save_automation_project"));
+        Assert.That(tools.Select(tool => tool.Name), Does.Contain("publish_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("reload_automation_project"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("get_automation_project_references"));
         Assert.That(tools.Select(tool => tool.Name), Does.Contain("update_automation_project_references"));
@@ -292,6 +296,17 @@ public sealed class AutomationProjectMcpToolsFixture
         });
         Assert.That(savedProject.IsError, Is.Not.True);
         Assert.That(GetStructuredJson(savedProject).GetProperty("revision").GetString(), Is.EqualTo("created-revision"));
+
+        var publishedProject = await client.CallToolAsync("publish_automation_project", new Dictionary<string, object?>
+        {
+            ["projectId"] = "open-project",
+            ["version"] = "1.0",
+            ["expectedRevision"] = "revision-open-1.0"
+        });
+        Assert.That(publishedProject.IsError, Is.Not.True);
+        Assert.That(GetStructuredJson(publishedProject).GetProperty("assemblyName").GetString(), Is.EqualTo("Sample.v1.0"));
+        await managementService.Received(1).PublishProjectAsync("open-project", new Version(1, 0),
+            "revision-open-1.0", Arg.Any<CancellationToken>());
 
         var readReferences = await client.CallToolAsync("get_automation_project_references", new Dictionary<string, object?>
         {

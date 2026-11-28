@@ -89,6 +89,20 @@ Example response for that read-only request:
 }
 ```
 
+### Publish a project version
+
+`publish_automation_project` takes the exact `projectId`, numeric `version`, and `expectedRevision` returned by `get_automation_project` or the last successful authoring write. It compiles the saved model using the version's effective code-editor references, verifies authoritative data-source membership and saved target types, and compile-checks saved data-source scripts when their metadata, script files, and compiler references are available. Definite script compile errors block publication; unavailable script inputs are returned as unchecked dependents. It stages the versioned assembly and process assembly-identity changes, and then publishes the version. It never executes initialization scripts, data-source scripts, workflows, or tests. A dirty target editor or any incomplete project write recovery blocks publication.
+
+Publishing the latest active version creates one deterministic editable successor cloned from the published version. Publishing a different active version creates no successor. A partial persistence error returns a recovery ID and the original revision; retry `publish_automation_project` for the same project/version with that original revision to replay the exact staged publication. Recovery verifies the saved validation inputs and authoritative reference snapshot before changing staged files, and skips asset uploads already confirmed in its marker. If version publication commits but successor creation or editor refresh is incomplete, the tool returns the committed publication with a warning and an actionable retry instruction; it reports a successor only after project metadata confirms it. The persistence API has no conditional multi-file write, so independent remote writers can still race after input validation. Saved workflow expressions remain unchecked; publication never executes them.
+
+```json
+{
+  "projectId": "sample-project-id",
+  "version": "1.0.0.0",
+  "expectedRevision": "revision-from-get_automation_project"
+}
+```
+
 ### Manage project references
 
 Application-configured whitelist defaults seed a new project's saved references. After creation, the saved project whitelist is authoritative. An explicitly empty `whiteListedReferences` array clears it.

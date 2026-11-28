@@ -98,6 +98,17 @@ public sealed class AutomationProjectMcpTools
             RequireManagementService().SaveProjectAsync(projectId, ParseVersion(version, projectId), expectedRevision,
                 cancellationToken));
 
+    [McpServerTool(Name = "publish_automation_project", UseStructuredContent = true),
+        Description("Publish the saved project version after validation and model compilation. Publishing the latest active version also creates its next editable successor. Publish does not execute project scripts or workflows.")]
+    public Task<CallToolResult> PublishAutomationProject(
+        [Description("Automation project ID.")] string projectId,
+        [Description("Exact numeric project version, for example 1.0.0.0.")] string version,
+        [Description("Revision returned by get_automation_project or the last successful project write.")] string expectedRevision,
+        CancellationToken cancellationToken = default) =>
+        RunManagementAsync("publish_automation_project", projectId, () =>
+            RequireManagementService().PublishProjectAsync(projectId, ParseVersion(version, projectId), expectedRevision,
+                cancellationToken));
+
     [McpServerTool(Name = "reload_automation_project", UseStructuredContent = true),
         Description("Reload one exact project version when it has no unsaved edits and the expected revision is current.")]
     public Task<CallToolResult> ReloadAutomationProject(
@@ -460,6 +471,10 @@ public sealed class AutomationProjectMcpTools
         AutomationProjectManagementErrorCode.TestCaseRecoveryNotFound => "TestCaseRecoveryNotFound",
         AutomationProjectManagementErrorCode.TestCaseRecoveryIdentityMismatch => "TestCaseRecoveryIdentityMismatch",
         AutomationProjectManagementErrorCode.TestCaseAssignmentUncertain => "TestCaseAssignmentUncertain",
+        AutomationProjectManagementErrorCode.PublishValidationFailed => "PublishValidationFailed",
+        AutomationProjectManagementErrorCode.PublishPartialFailure => "PublishPartialFailure",
+        AutomationProjectManagementErrorCode.PublishRecoveryRequired => "PublishRecoveryRequired",
+        AutomationProjectManagementErrorCode.DirtyPublishConflict => "DirtyPublishConflict",
         AutomationProjectManagementErrorCode.InvalidDataModelFileName => "InvalidDataModelFileName",
         AutomationProjectManagementErrorCode.InvalidDataModelFiles => "InvalidDataModelFiles",
         AutomationProjectManagementErrorCode.DuplicateDataModelFile => "DuplicateDataModelFile",
