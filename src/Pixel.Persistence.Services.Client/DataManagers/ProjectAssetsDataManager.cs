@@ -495,14 +495,8 @@ public class TestAndFixtureAndTestDataManager : IProjectAssetsDataManager
         try
         {
             this.serializer.Serialize(temporaryFile, testCase);
-            if (File.Exists(destinationFile))
-            {
-                File.Replace(temporaryFile, destinationFile, null);
-            }
-            else
-            {
-                File.Move(temporaryFile, destinationFile);
-            }
+            // The temporary file is beside the case document, so overwrite publication stays on one volume.
+            File.Move(temporaryFile, destinationFile, overwrite: true);
         }
         finally
         {

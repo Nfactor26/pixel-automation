@@ -185,6 +185,8 @@ The `Pixel.Automation.Applications` dependency graph is Core plus Persistence.Se
 
 The [follow-up review](DESIGNER-MCP-APPLICATION-REVIEW.md#verification) records the latest focused test and build results. The [offline acceptance run](#task-10-end-to-end-verification-2026-11-25) records the live Designer checks.
 
+Phase 2 automation-project Task 10 acceptance, including the SDK full-flow regression and the Release Designer composition-root run, is documented in [DesignerMcpTask10Acceptance.md](DesignerMcpTask10Acceptance.md).
+
 A live Designer smoke run used a disposable offline data directory. It opened with no automation project, connected an SDK client, discovered all six tools, created Playwright and Windows applications, queried each saved application, showed both in the explorer, saved a UI rename and read the new name through MCP. Closing the window released the configured port. The process remained alive without a window after graceful close and required explicit termination; investigate that process lifetime separately if a fully clean process exit is required.
 
 ## Example C# client

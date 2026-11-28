@@ -32,13 +32,6 @@ public interface IAutomationProjectFixtureService
         Func<Task>? validateBeforeWrite = null);
 }
 
-/// <summary>Prevents fixture writes from racing with an active Designer edit of that fixture.</summary>
-public interface IAutomationProjectFixtureMutationGuard
-{
-    Task EnsureFixtureCanChangeAsync(string projectId, Version version, string fixtureId,
-        CancellationToken cancellationToken = default);
-}
-
 public sealed record AutomationProjectFixtureList(string ProjectId, string Version, string Revision,
     IReadOnlyList<AutomationProjectFixtureSummary> Items);
 
@@ -71,13 +64,12 @@ public sealed class AutomationProjectFixtureService : IAutomationProjectFixtureS
     private readonly IApplicationFileSystem applicationFileSystem;
     private readonly ApplicationSettings applicationSettings;
     private readonly IAutomationProjectWriteCoordinator writeCoordinator;
-    private readonly IAutomationProjectFixtureMutationGuard? mutationGuard;
     private readonly ILogger logger = Log.ForContext<AutomationProjectFixtureService>();
 
     public AutomationProjectFixtureService(IAutomationProjectCatalog catalog, IProjectDataManager projectDataManager,
         IDataManagerFactory assetsFactory, IReferenceManagerFactory referenceManagerFactory, ISerializer serializer,
         IApplicationFileSystem applicationFileSystem, ApplicationSettings applicationSettings,
-        IAutomationProjectWriteCoordinator writeCoordinator, IAutomationProjectFixtureMutationGuard? mutationGuard = null)
+        IAutomationProjectWriteCoordinator writeCoordinator)
     {
         this.catalog = catalog;
         this.projectDataManager = projectDataManager;
@@ -87,7 +79,6 @@ public sealed class AutomationProjectFixtureService : IAutomationProjectFixtureS
         this.applicationFileSystem = applicationFileSystem;
         this.applicationSettings = applicationSettings;
         this.writeCoordinator = writeCoordinator;
-        this.mutationGuard = mutationGuard;
     }
 
     public async Task<AutomationProjectFixtureList> ListFixturesAsync(string projectId, Version version,
